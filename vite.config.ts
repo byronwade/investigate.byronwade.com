@@ -33,6 +33,11 @@ export default defineConfig({
   plugins: [
     devtools(),
     nitro({
+      // Vercel builds keep Nitro's automatic Vercel preset; every other build
+      // (the Cloudflare deploy) targets the Workers module preset.
+      ...(process.env.VERCEL
+        ? {}
+        : { preset: 'cloudflare_module', cloudflare: { deployConfig: false } }),
       rollupConfig: {
         external: [/^@sentry\//],
       },
