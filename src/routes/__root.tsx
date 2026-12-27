@@ -1,4 +1,5 @@
 import { TanStackDevtools } from '@tanstack/react-devtools';
+import type { ErrorComponentProps } from '@tanstack/react-router';
 import {
   createRootRoute,
   HeadContent,
@@ -165,7 +166,7 @@ function NotFound() {
   );
 }
 
-function RootError({ error }: { error: Error }) {
+function RootError({ error }: ErrorComponentProps) {
   return (
     <div className="container-narrow py-20">
       <p className="text-sm font-semibold uppercase tracking-wide text-[var(--color-danger)]">
@@ -177,7 +178,7 @@ function RootError({ error }: { error: Error }) {
       </p>
       {import.meta.env.DEV ? (
         <pre className="mt-6 overflow-auto rounded-[var(--radius-md)] bg-[var(--color-neutral-900)] p-4 text-sm text-[var(--color-neutral-50)]">
-          {error.message}
+          {error instanceof Error ? error.message : String(error)}
         </pre>
       ) : null}
     </div>
