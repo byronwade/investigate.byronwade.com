@@ -41,3 +41,9 @@ actions-runner
 # Misc
 *.tsbuildinfo
 count.txt
+
+# cloudflare wrangler state and local secrets
+.wrangler
+.dev.vars
+.env.vercel
+secrets.json
