@@ -881,6 +881,56 @@ mod tests {
             .unverified_numbers
             .iter()
             .any(|n| n == "1000"));
+
+        let no_right_citation_comma_bad = verify_citations_against_excerpts(
+            "[ev-a] billed $9,000,disputed by counsel.",
+            &excerpts,
+        );
+        assert!(!no_right_citation_comma_bad.all_verified);
+        assert!(no_right_citation_comma_bad
+            .unverified_numbers
+            .iter()
+            .any(|n| n == "9000"));
+
+        let slash_suffix_bad = verify_citations_against_excerpts(
+            "[ev-a] billed $9,000.00/month by counsel.",
+            &excerpts,
+        );
+        assert!(!slash_suffix_bad.all_verified);
+        assert!(slash_suffix_bad
+            .unverified_numbers
+            .iter()
+            .any(|n| n == "9000"));
+
+        let colon_suffix_bad =
+            verify_citations_against_excerpts("[ev-a] billed $9,000:disputed.", &excerpts);
+        assert!(!colon_suffix_bad.all_verified);
+        assert!(colon_suffix_bad
+            .unverified_numbers
+            .iter()
+            .any(|n| n == "9000"));
+
+        let joint_followed_by_while_valid = verify_citations_against_excerpts(
+            "$9,000.00 [ev-a], [ev-b], and\u{00a0}[ev-c], while [ev-b] billed $2,000.00.",
+            &three_excerpts,
+        );
+        assert!(joint_followed_by_while_valid.all_verified);
+
+        let joint_followed_by_and_valid = verify_citations_against_excerpts(
+            "$9,000.00 [ev-a], [ev-b], and\u{00a0}[ev-c], and [ev-b] billed $2,000.00.",
+            &three_excerpts,
+        );
+        assert!(joint_followed_by_and_valid.all_verified);
+
+        let joint_followed_by_while_bad = verify_citations_against_excerpts(
+            "$9,000.00 [ev-a], [ev-b], and\u{00a0}[ev-c], while [ev-b] billed $1,000.00.",
+            &three_excerpts,
+        );
+        assert!(!joint_followed_by_while_bad.all_verified);
+        assert!(joint_followed_by_while_bad
+            .unverified_numbers
+            .iter()
+            .any(|n| n == "1000"));
     }
 
     #[tokio::test]

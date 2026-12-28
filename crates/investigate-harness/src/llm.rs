@@ -183,11 +183,34 @@ fn parse_numeric_or_date_word(raw_word: &str) -> Option<String> {
     None
 }
 
+fn is_numeric_token_delim(text: &str, idx: usize, ch: char) -> bool {
+    if ch.is_whitespace()
+        || matches!(
+            ch,
+            '[' | ']' | '(' | ')' | ';' | '/' | '"' | '\'' | '–' | '—'
+        )
+    {
+        return true;
+    }
+    let bytes = text.as_bytes();
+    if ch == ',' {
+        return !is_numeric_comma_at(text, idx);
+    }
+    if ch == ':' {
+        return !(idx > 0
+            && bytes[idx - 1].is_ascii_digit()
+            && bytes.get(idx + 1).is_some_and(u8::is_ascii_digit));
+    }
+    if ch == '.' {
+        return !bytes.get(idx + 1).is_some_and(u8::is_ascii_digit);
+    }
+    false
+}
+
 fn extract_numeric_date_tokens(text: &str) -> Vec<String> {
-    let cleaned = strip_bracket_sections(text);
-    cleaned
-        .split_whitespace()
-        .filter_map(parse_numeric_or_date_word)
+    extract_numeric_date_tokens_with_pos(text)
+        .into_iter()
+        .map(|(_, _, tok)| tok)
         .collect()
 }
 
@@ -341,7 +364,10 @@ fn is_numeric_comma_at(line: &str, comma_idx: usize) -> bool {
     let mut left = comma_idx;
     for (idx, ch) in line[..comma_idx].char_indices().rev() {
         if ch.is_whitespace()
-            || matches!(ch, '[' | ']' | '(' | ')' | ';' | '.')
+            || matches!(
+                ch,
+                '[' | ']' | '(' | ')' | ';' | '.' | '/' | ':' | '"' | '\'' | '–' | '—'
+            )
             || (ch == ',' && (idx == 0 || !bytes[idx - 1].is_ascii_digit()))
         {
             break;
@@ -356,8 +382,12 @@ fn is_numeric_comma_at(line: &str, comma_idx: usize) -> bool {
     for (rel_idx, ch) in line[comma_idx + 1..].char_indices() {
         let abs_next = comma_idx + 1 + rel_idx + ch.len_utf8();
         if ch.is_whitespace()
-            || matches!(ch, '[' | ']' | '(' | ')' | ';')
+            || matches!(
+                ch,
+                '[' | ']' | '(' | ')' | ';' | '/' | ':' | '"' | '\'' | '–' | '—'
+            )
             || (ch == ',' && (seen_dot || !bytes.get(abs_next).is_some_and(u8::is_ascii_digit)))
+            || (ch == '.' && !bytes.get(abs_next).is_some_and(u8::is_ascii_digit))
         {
             break;
         }
@@ -437,11 +467,145 @@ fn split_into_sentences(text: &str) -> Vec<&str> {
     sentences
 }
 
+fn starts_with_citation_list_tail(segment: &str) -> bool {
+    let s = segment.trim_start();
+    let Some(after_open) = s.strip_prefix('[') else {
+        return false;
+    };
+    let Some(rel_close) = after_open.find(']') else {
+        return false;
+    };
+    let rest = after_open[rel_close + 1..].trim_start();
+    if rest.is_empty() {
+        return true;
+    }
+    if let Some(after_comma) = rest.strip_prefix(',') {
+        let after_ws = after_comma.trim_start();
+        return match_conjunction_after(after_ws, &["and", "while", "whereas", "but"]).is_some();
+    }
+    if rest.starts_with('(') {
+        return true;
+    }
+    match_conjunction_after(rest, &["and", "while", "whereas", "but", "yet"]).is_some()
+}
+
+fn split_on_major_clause_boundaries(text: &str) -> Vec<&str> {
+    let major_comma_conjunctions = ["while", "whereas", "but"];
+    let major_bare_conjunctions = ["while", "whereas", "but", "yet"];
+    let mut major = Vec::new();
+    for line in split_into_sentences(text) {
+        let mut start = 0_usize;
+        let mut in_quotes = false;
+        let mut i = 0_usize;
+        while i < line.len() {
+            let Some(ch) = line[i..].chars().next() else {
+                break;
+            };
+            let next_i = i + ch.len_utf8();
+            if ch == '"' {
+                in_quotes = !in_quotes;
+                i = next_i;
+                continue;
+            }
+            if !in_quotes && ch == ',' {
+                let after_comma = &line[next_i..];
+                let ws_len = after_comma
+                    .chars()
+                    .take_while(|c| c.is_whitespace())
+                    .map(char::len_utf8)
+                    .sum::<usize>();
+                if ws_len > 0 {
+                    if let Some(kw_len) =
+                        match_conjunction_after(&after_comma[ws_len..], &major_comma_conjunctions)
+                    {
+                        let seg = line[start..i].trim();
+                        if !seg.is_empty() {
+                            major.push(seg);
+                        }
+                        i = next_i + ws_len + kw_len;
+                        start = i;
+                        continue;
+                    }
+                    if let Some(kw_len) = match_conjunction_after(&after_comma[ws_len..], &["and"])
+                    {
+                        let seg = line[start..i].trim();
+                        let right = line[next_i + ws_len + kw_len..].trim_start();
+                        if !is_citation_only_prefix(seg)
+                            && right_has_non_citation_content(right)
+                            && !starts_with_citation_list_tail(right)
+                        {
+                            if !seg.is_empty() {
+                                major.push(seg);
+                            }
+                            i = next_i + ws_len + kw_len;
+                            start = i;
+                            continue;
+                        }
+                    }
+                }
+            }
+            if !in_quotes && ch.is_whitespace() {
+                let after_ws = &line[next_i..];
+                if let Some(after_paren) = after_ws.strip_prefix('(') {
+                    let left = line[start..i].trim();
+                    let right = after_paren.trim_start();
+                    if has_bracket_citation(left)
+                        && !is_citation_only_prefix(left)
+                        && has_bracket_citation(right)
+                    {
+                        if !left.is_empty() {
+                            major.push(left);
+                        }
+                        i = next_i + 1;
+                        start = i;
+                        continue;
+                    }
+                }
+                if let Some(kw_len) = match_conjunction_after(after_ws, &major_bare_conjunctions) {
+                    let left = line[start..i].trim();
+                    let right = line[next_i + kw_len..].trim_start();
+                    if has_bracket_citation(left) && has_bracket_citation(right) {
+                        if !left.is_empty() {
+                            major.push(left);
+                        }
+                        i = next_i + kw_len;
+                        start = i;
+                        continue;
+                    }
+                }
+                if let Some(kw_len) = match_conjunction_after(after_ws, &["and"]) {
+                    let left = line[start..i].trim();
+                    let right = line[next_i + kw_len..].trim_start();
+                    if has_bracket_citation(left)
+                        && !is_citation_only_prefix(left)
+                        && has_bracket_citation(right)
+                        && right_has_non_citation_content(right)
+                        && !starts_with_citation_list_tail(right)
+                    {
+                        if !left.is_empty() {
+                            major.push(left);
+                        }
+                        i = next_i + kw_len;
+                        start = i;
+                        continue;
+                    }
+                }
+            }
+            i = next_i;
+        }
+        let tail = line[start..].trim();
+        if !tail.is_empty() {
+            major.push(tail);
+        }
+    }
+    major
+}
+
 fn split_into_clauses(text: &str) -> Vec<&str> {
     let comma_conjunctions = ["while", "whereas", "but", "and"];
     let bare_conjunctions = ["while", "whereas", "but", "yet", "and"];
     let mut clauses = Vec::new();
-    for line in split_into_sentences(text) {
+    for line in split_on_major_clause_boundaries(text) {
         let mut start = 0_usize;
         let mut in_quotes = false;
         let mut i = 0_usize;
@@ -684,14 +848,14 @@ fn extract_numeric_date_tokens_with_pos(text: &str) -> Vec<(usize, usize, String
             i += len;
             continue;
         }
-        if bracket_depth > 0 || ch.is_whitespace() {
+        if bracket_depth > 0 || is_numeric_token_delim(text, i, ch) {
             i += len;
             continue;
         }
         let start = i;
         while i < bytes.len() {
             let cur = text[i..].chars().next().unwrap_or(' ');
-            if cur.is_whitespace() || cur == '[' || cur == ']' {
+            if cur == '[' || cur == ']' || is_numeric_token_delim(text, i, cur) {
                 break;
             }
             i += cur.len_utf8();

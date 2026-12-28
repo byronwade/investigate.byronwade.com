@@ -295,15 +295,15 @@ export function WorkspaceShell(): React.JSX.Element {
     const gen = caseGenRef.current;
     const convoGen = ++convoGenRef.current;
     setCreatingChat(false);
+    activeConvoIdRef.current = convoId;
+    setActiveConvoId(convoId);
+    setMessages([]);
+    setSection('chat');
+    setMobileDrawerOpen(false);
     try {
-      activeConvoIdRef.current = convoId;
-      setActiveConvoId(convoId);
-      setMessages([]);
       const msgs = await desktopBridge.getConversationMessages(convoId);
       if (gen !== caseGenRef.current || convoGen !== convoGenRef.current) return;
       setMessages(msgs);
-      setSection('chat');
-      setMobileDrawerOpen(false);
     } catch (err) {
       if (gen !== caseGenRef.current || convoGen !== convoGenRef.current) return;
       setMessages([]);

@@ -338,4 +338,106 @@ describe('WorkspaceShell', () => {
 
     expect(screen.queryByRole('tab', { name: /Stale Case A Artifact/i })).not.toBeInTheDocument();
   });
+
+  it('navigates back to chat immediately when returning-conversation reconciliation supersedes selection fetch', async () => {
+    const user = userEvent.setup();
+    const existingConvos = await desktopBridge.listConversations('case-northridge-demo');
+    const existing = existingConvos[0];
+    expect(existing).toBeDefined();
+    if (!existing) return;
+    const priorMsgs = await desktopBridge.getConversationMessages(existing.id);
+
+    const now = new Date().toISOString();
+    const turnUserMsg: ChatMessageDto = {
+      id: 'msg-nav-user',
+      conversationId: existing.id,
+      role: 'user',
+      content: 'Nav reconciliation prompt',
+      steps: [],
+      citations: [],
+      epistemicStatus: null,
+      createdAt: now,
+    };
+    const turnAssistantMsg: ChatMessageDto = {
+      id: 'msg-nav-assistant',
+      conversationId: existing.id,
+      role: 'assistant',
+      content: 'Nav reconciliation reply',
+      steps: [],
+      citations: [],
+      epistemicStatus: 'reported',
+      createdAt: now,
+    };
+
+    let convoACalls = 0;
+    let resolveSelection!: (msgs: ChatMessageDto[]) => void;
+    let resolveSend!: (resp: HarnessRunResponseDto) => void;
+
+    vi.spyOn(desktopBridge, 'getConversationMessages').mockImplementation(async (convoId) => {
+      if (convoId !== existing.id) return [];
+      convoACalls += 1;
+      if (convoACalls === 2) {
+        return new Promise<ChatMessageDto[]>((resolve) => {
+          resolveSelection = resolve;
+        });
+      }
+      if (convoACalls >= 3) {
+        return [...priorMsgs, turnUserMsg, turnAssistantMsg];
+      }
+      return [...priorMsgs];
+    });
+    vi.spyOn(desktopBridge, 'sendHarnessMessage').mockImplementation(
+      () =>
+        new Promise<HarnessRunResponseDto>((resolve) => {
+          resolveSend = resolve;
+        }),
+    );
+
+    render(<WorkspaceShell />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: existing.title })).toBeInTheDocument();
+      expect(convoACalls).toBe(1);
+    });
+
+    const input = screen.getByRole('textbox', { name: /Investigative objective/i });
+    await user.type(input, 'Nav reconciliation prompt');
+    await user.click(screen.getByRole('button', { name: /^Run$/i }));
+
+    await user.click(screen.getByRole('button', { name: /^Connections$/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: /Engines & connections/i })).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: existing.title }));
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('heading', { name: /Engines & connections/i }),
+      ).not.toBeInTheDocument();
+      expect(screen.getByRole('textbox', { name: /Investigative objective/i })).toBeInTheDocument();
+      expect(convoACalls).toBe(2);
+    });
+
+    resolveSend({
+      userMessage: turnUserMsg,
+      assistantMessage: turnAssistantMsg,
+      openedArtifacts: [],
+      providerUsed: 'preview-local',
+      policyBlockedExternal: false,
+    });
+
+    await waitFor(() => {
+      expect(convoACalls).toBe(3);
+      expect(screen.getAllByText('Nav reconciliation prompt')).toHaveLength(1);
+      expect(screen.getAllByText('Nav reconciliation reply')).toHaveLength(1);
+    });
+
+    resolveSelection([...priorMsgs]);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(screen.getByRole('textbox', { name: /Investigative objective/i })).toBeInTheDocument();
+    expect(screen.getAllByText('Nav reconciliation prompt')).toHaveLength(1);
+    expect(screen.getAllByText('Nav reconciliation reply')).toHaveLength(1);
+  });
 });
