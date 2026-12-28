@@ -311,6 +311,7 @@ mod tests {
             allen_relation(&mk(20, 25), &mk(10, 15)),
             AllenRelation::After
         );
+        assert_eq!(allen_relation(&mk(1, 1), &mk(1, 1)), AllenRelation::Equals);
     }
 
     #[test]
@@ -387,12 +388,27 @@ mod tests {
         assert_eq!(result.inconsistency_scores.get("h2"), Some(&3));
         assert_eq!(result.least_inconsistent_hypothesis.as_deref(), Some("h1"));
         assert_eq!(result.diagnostic_evidence_ids, vec!["e-diag".to_string()]);
+
+        let dup_hyp = vec!["A".to_string(), "A".to_string(), "B".to_string()];
+        let dup_ev = vec![AchEvidenceItem {
+            id: "e1".to_string(),
+            ratings: BTreeMap::from([
+                ("A".to_string(), AchCell::Inconsistent),
+                ("B".to_string(), AchCell::Inconsistent),
+            ]),
+        }];
+        let dup_res = evaluate_ach_matrix(&dup_hyp, &dup_ev);
+        assert_eq!(dup_res.inconsistency_scores.get("A"), Some(&1));
+        assert_eq!(dup_res.inconsistency_scores.get("B"), Some(&1));
     }
 
     #[test]
     fn ocr_normalized_similarity_should_collapse_homoglyphs() {
         let sim = ocr_normalized_similarity("M1chael 0'Conne11", "Michael O'Connell");
         assert!(sim >= 0.99);
+        assert_eq!(ocr_normalized_similarity("田中", "佐藤"), 0.0);
+        assert_eq!(ocr_normalized_similarity("---", "..."), 0.0);
+        assert_eq!(ocr_normalized_similarity("Иван Петров", "Иван Петров"), 1.0);
     }
 
     #[test]
@@ -459,6 +475,22 @@ mod tests {
         let cand = score_entity_pair(&a, &candidate_b);
         assert_eq!(cand.classification, LinkClassification::CandidateLink);
         assert!(cand.requires_human_approval);
+
+        let blank_kind_a = EntityMention {
+            mention_id: "k1".to_string(),
+            name: "Jordan Ellis".to_string(),
+            dob: None,
+            city: None,
+            verified_identifier: Some("1234".to_string()),
+            identifier_kind: Some("   ".to_string()),
+            location_window: None,
+        };
+        let blank_kind_b = EntityMention {
+            mention_id: "k2".to_string(),
+            ..blank_kind_a.clone()
+        };
+        let blank_res = score_entity_pair(&blank_kind_a, &blank_kind_b);
+        assert_ne!(blank_res.classification, LinkClassification::ExactIdentity);
     }
 
     #[test]

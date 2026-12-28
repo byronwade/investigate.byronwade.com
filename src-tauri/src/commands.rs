@@ -205,6 +205,7 @@ pub fn update_provider_config(
         .lock()
         .map_err(|_| "provider config lock poisoned".to_string())?;
     *cfg_guard = cfg.clone();
+    state.storage.search.bump_policy_epoch();
     Ok(cfg)
 }
 
@@ -256,6 +257,7 @@ pub fn create_case(
     };
     state.storage.db.create_case(&case).map_err(map_err)?;
     state.grant_case_access(&case.id)?;
+    state.storage.search.bump_policy_epoch();
     let _ = state.storage.db.append_audit_record(
         Some(&case.id),
         &ctx.actor_id,
@@ -425,13 +427,18 @@ pub async fn ingest_evidence_files(
                                 completed_at: Utc::now(),
                             };
                             let _ = storage.db.save_ocr_result(&ocr_doc);
+                            let court_sealed = item
+                                .metadata_json
+                                .get("courtSealed")
+                                .and_then(serde_json::Value::as_bool)
+                                .unwrap_or(false);
                             let _ = storage.search.index_ocr_pages_with_policy(
                                 &case_id,
                                 &ev_id,
                                 &filename,
                                 &source,
                                 item.sensitivity,
-                                false,
+                                court_sealed,
                                 &ocr_doc.pages,
                             );
                             item.ocr_status = OcrStatus::Completed;
@@ -468,19 +475,26 @@ pub async fn ingest_evidence_files(
                                 completed_at: Utc::now(),
                             };
                             let _ = storage.db.save_ocr_result(&ocr_doc);
+                            let court_sealed = item
+                                .metadata_json
+                                .get("courtSealed")
+                                .and_then(serde_json::Value::as_bool)
+                                .unwrap_or(false);
                             let _ = storage.search.index_ocr_pages_with_policy(
                                 &case_id,
                                 &ev_id,
                                 &filename,
                                 &source,
                                 item.sensitivity,
-                                false,
+                                court_sealed,
                                 &ocr_doc.pages,
                             );
                             item.ocr_status = OcrStatus::Completed;
                             item.metadata_json = serde_json::json!({
                                 "deduplicated": write.deduplicated,
                                 "entityHints": doc.entity_hints,
+                                "pdfWarnings": doc.pdf_warnings,
+                                "tables": doc.tables,
                                 "ocrPagesRun": doc.ocr_pages_run,
                             });
                             let _ = storage.db.update_evidence_analysis(
@@ -522,6 +536,7 @@ pub async fn ingest_evidence_files(
             ingested.push(item);
         }
 
+        storage.search.bump_policy_epoch();
         let _ = on_progress.send(ProgressEvent {
             job_id,
             phase: "complete".to_string(),
@@ -583,19 +598,36 @@ pub async fn run_batch_ocr(
                 done: false,
             });
             let t0 = Instant::now();
+            let mut updated_meta = item.metadata_json.clone();
             let pages = if item.media_kind == MediaKind::Image {
                 vec![ocr_router
                     .recognize_image_bytes(&bytes, 1)
                     .map_err(map_err)?]
             } else {
-                extract_document(
+                let extracted = extract_document(
                     &bytes,
                     &item.original_filename,
                     &item.mime_type,
                     &ocr_router,
                 )
-                .map_err(map_err)?
-                .pages
+                .map_err(map_err)?;
+                if let Some(obj) = updated_meta.as_object_mut() {
+                    obj.insert(
+                        "entityHints".to_string(),
+                        serde_json::to_value(&extracted.entity_hints)
+                            .unwrap_or(serde_json::json!([])),
+                    );
+                    obj.insert(
+                        "pdfWarnings".to_string(),
+                        serde_json::to_value(&extracted.pdf_warnings)
+                            .unwrap_or(serde_json::json!([])),
+                    );
+                    obj.insert(
+                        "tables".to_string(),
+                        serde_json::to_value(&extracted.tables).unwrap_or(serde_json::json!([])),
+                    );
+                }
+                extracted.pages
             };
             let word_count = pages
                 .iter()
@@ -622,21 +654,23 @@ pub async fn run_batch_ocr(
                 completed_at: Utc::now(),
             };
             storage.db.save_ocr_result(&doc).map_err(map_err)?;
+            let court_sealed = updated_meta
+                .get("courtSealed")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
             let _ = storage.search.index_ocr_pages_with_policy(
                 &case_id,
                 eid,
                 &item.original_filename,
                 &item.source_attribution,
                 item.sensitivity,
-                false,
+                court_sealed,
                 &doc.pages,
             );
-            let _ = storage.db.update_evidence_analysis(
-                eid,
-                OcrStatus::Completed,
-                None,
-                &item.metadata_json,
-            );
+            let _ =
+                storage
+                    .db
+                    .update_evidence_analysis(eid, OcrStatus::Completed, None, &updated_meta);
             results.push(doc);
         }
         let _ = on_progress.send(ProgressEvent {
@@ -681,6 +715,9 @@ pub fn get_evidence_detail(
         .map_err(map_err)?;
     let ctx = state.current_auth()?;
     authorize_case_access(&ctx, &item.case_id, "read_evidence").map_err(map_err)?;
+    if item.sensitivity == SensitivityLevel::BiometricRestricted {
+        authorize_biometric_review(&ctx, &item.case_id).map_err(map_err)?;
+    }
     let ocr_result = state
         .storage
         .db
@@ -699,6 +736,14 @@ pub fn get_evidence_detail(
         .db
         .list_custody_events(&item.case_id, Some(&evidence_id))
         .map_err(map_err)?;
+    let _ = state.storage.db.append_audit_record(
+        Some(&item.case_id),
+        &ctx.actor_id,
+        "read_evidence",
+        &evidence_id,
+        "ok",
+        serde_json::json!({}),
+    );
     Ok(EvidenceDetailResponse {
         item,
         ocr_result,
@@ -759,16 +804,26 @@ pub fn get_evidence_preview_data_url(
     if bytes.len() > 25 * 1024 * 1024 {
         return Err("file exceeds 25 MiB inline preview limit".to_string());
     }
-    if mime_type.starts_with("image/") && bytes.len() > 1024 * 1024 {
+    let data_url = if mime_type.starts_with("image/") && bytes.len() > 1024 * 1024 {
         let img = investigate_media::decode_image_bounded(&bytes).map_err(map_err)?;
         let thumb = img.thumbnail(1600, 1600);
         let mut png = Vec::new();
         thumb
             .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
             .map_err(map_err)?;
-        return Ok(format!("data:image/png;base64,{}", BASE64.encode(png)));
-    }
-    Ok(format!("data:{mime_type};base64,{}", BASE64.encode(bytes)))
+        format!("data:image/png;base64,{}", BASE64.encode(png))
+    } else {
+        format!("data:{mime_type};base64,{}", BASE64.encode(bytes))
+    };
+    let _ = state.storage.db.append_audit_record(
+        Some(&case_id),
+        &ctx.actor_id,
+        "preview_evidence",
+        &evidence_id,
+        "ok",
+        serde_json::json!({}),
+    );
+    Ok(data_url)
 }
 
 #[tauri::command]
@@ -989,6 +1044,21 @@ pub fn verify_case_integrity(
     })
 }
 
+fn authorize_case_biometric_export(
+    state: &State<'_, AppState>,
+    ctx: &investigate_core::CaseAuthContext,
+    case_id: &str,
+) -> Result<(), String> {
+    let items = state.storage.db.list_evidence(case_id).map_err(map_err)?;
+    if items
+        .iter()
+        .any(|ev| ev.sensitivity == SensitivityLevel::BiometricRestricted)
+    {
+        authorize_biometric_review(ctx, case_id).map_err(map_err)?;
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn export_custody_manifest(
     state: State<'_, AppState>,
@@ -996,6 +1066,7 @@ pub fn export_custody_manifest(
 ) -> Result<CustodyManifest, String> {
     let ctx = state.current_auth()?;
     authorize_case_access(&ctx, &case_id, "export_manifest").map_err(map_err)?;
+    authorize_case_biometric_export(&state, &ctx, &case_id)?;
     let manifest = state
         .storage
         .db
@@ -1023,6 +1094,7 @@ pub fn export_case_uco_jsonld(
 ) -> Result<serde_json::Value, String> {
     let ctx = state.current_auth()?;
     authorize_case_access(&ctx, &case_id, "export_case_uco_jsonld").map_err(map_err)?;
+    authorize_case_biometric_export(&state, &ctx, &case_id)?;
     let bundle = state
         .storage
         .db
@@ -1047,17 +1119,41 @@ pub fn record_human_review(
     let ctx = state.current_auth()?;
     authorize_case_access(&ctx, &input.case_id, "record_human_review").map_err(map_err)?;
 
+    let msg = state
+        .storage
+        .db
+        .get_message(&input.message_id)
+        .map_err(map_err)?;
+    if msg.role != "assistant" {
+        return Err("human review can only adjudicate an assistant message".to_string());
+    }
+    let convo = state
+        .storage
+        .db
+        .get_conversation(&msg.conversation_id)
+        .map_err(map_err)?;
+    if convo.case_id != input.case_id {
+        return Err(format!(
+            "unauthorized: message '{}' does not belong to case '{}'",
+            input.message_id, input.case_id
+        ));
+    }
+    let required_evidence_ids = msg.citations.clone();
+    if required_evidence_ids.is_empty() {
+        return Err("assistant message has no persisted citations to adjudicate".to_string());
+    }
+
     validate_human_review_gate(&HumanReviewRequest {
         case_id: input.case_id.clone(),
         message_id: input.message_id.clone(),
-        required_evidence_ids: input.required_evidence_ids.clone(),
+        required_evidence_ids: required_evidence_ids.clone(),
         viewed_evidence_ids: input.viewed_evidence_ids.clone(),
         rationale: input.rationale.clone(),
         epistemic_status: input.epistemic_status,
     })
     .map_err(map_err)?;
 
-    for ev_id in &input.required_evidence_ids {
+    for ev_id in &required_evidence_ids {
         let ev = state.storage.db.get_evidence(ev_id).map_err(map_err)?;
         if ev.case_id != input.case_id {
             return Err(format!(
@@ -1068,38 +1164,38 @@ pub fn record_human_review(
         if ev.sensitivity == SensitivityLevel::BiometricRestricted {
             authorize_biometric_review(&ctx, &input.case_id).map_err(map_err)?;
         }
+        let has_receipt = state
+            .storage
+            .db
+            .has_evidence_view_receipt(&input.case_id, &ctx.actor_id, ev_id)
+            .map_err(map_err)?;
+        if !has_receipt {
+            return Err(format!(
+                "evidence '{ev_id}' has no verified view receipt for actor '{}'",
+                ctx.actor_id
+            ));
+        }
     }
 
     let trimmed_rationale = input.rationale.trim().to_string();
     let (_, rationale_sha256) = dual_hash_bytes(trimmed_rationale.as_bytes());
+    let id_seed = format!("{}|{}", input.case_id, input.message_id);
+    let (_, id_hash) = dual_hash_bytes(id_seed.as_bytes());
     let finding = FindingRecord {
-        id: Uuid::new_v4().to_string(),
+        id: format!("review-{}", &id_hash[..24]),
         case_id: input.case_id.clone(),
         summary: trimmed_rationale,
         epistemic_status: input.epistemic_status,
-        evidence_ids: input.required_evidence_ids.clone(),
+        evidence_ids: required_evidence_ids,
         methodology: "cognitive-forcing-human-review".to_string(),
         created_by: ctx.actor_id.clone(),
         requires_human_review: false,
         created_at: Utc::now(),
     };
-    state.storage.db.insert_finding(&finding).map_err(map_err)?;
     state
         .storage
         .db
-        .append_audit_record(
-            Some(&input.case_id),
-            &ctx.actor_id,
-            "record_human_review",
-            &input.message_id,
-            "ok",
-            serde_json::json!({
-                "findingId": finding.id,
-                "evidenceIds": finding.evidence_ids,
-                "epistemicStatus": finding.epistemic_status,
-                "rationaleSha256": rationale_sha256,
-            }),
-        )
+        .record_human_review_atomic(&finding, &input.message_id, &rationale_sha256)
         .map_err(map_err)?;
     Ok(finding)
 }
@@ -1111,7 +1207,23 @@ pub fn list_case_findings(
 ) -> Result<Vec<FindingRecord>, String> {
     let ctx = state.current_auth()?;
     authorize_case_access(&ctx, &case_id, "list_findings").map_err(map_err)?;
-    state.storage.db.list_findings(&case_id).map_err(map_err)
+    let findings = state.storage.db.list_findings(&case_id).map_err(map_err)?;
+    if ctx.biometric_authorized {
+        return Ok(findings);
+    }
+    let bio_ids: std::collections::BTreeSet<String> = state
+        .storage
+        .db
+        .list_evidence(&case_id)
+        .map_err(map_err)?
+        .into_iter()
+        .filter(|ev| ev.sensitivity == SensitivityLevel::BiometricRestricted)
+        .map(|ev| ev.id)
+        .collect();
+    Ok(findings
+        .into_iter()
+        .filter(|f| f.evidence_ids.iter().all(|id| !bio_ids.contains(id)))
+        .collect())
 }
 
 #[tauri::command]
@@ -1254,7 +1366,7 @@ pub fn search_case_index(
         authorized_case_ids,
         max_sensitivity_rank,
         allow_court_sealed: false,
-        required_policy_epoch: None,
+        required_policy_epoch: Some(state.storage.search.policy_epoch()),
     };
     state
         .storage
@@ -1433,6 +1545,18 @@ pub fn list_artifact_annotations(
         .map_err(map_err)
 }
 
+fn build_ocr_inspector_payload(
+    ocr: Option<&OcrDocumentResult>,
+    metadata: &serde_json::Value,
+) -> serde_json::Value {
+    serde_json::json!({
+        "ocr": ocr,
+        "entityHints": metadata.get("entityHints").cloned().unwrap_or_else(|| serde_json::json!([])),
+        "pdfWarnings": metadata.get("pdfWarnings").cloned().unwrap_or_else(|| serde_json::json!([])),
+        "tables": metadata.get("tables").cloned().unwrap_or_else(|| serde_json::json!([])),
+    })
+}
+
 #[tauri::command]
 pub fn open_artifact_for_evidence(
     state: State<'_, AppState>,
@@ -1463,7 +1587,7 @@ pub fn open_artifact_for_evidence(
                 .db
                 .get_ocr_result(&evidence_id)
                 .map_err(map_err)?;
-            serde_json::json!({ "ocr": ocr })
+            build_ocr_inspector_payload(ocr.as_ref(), &item.metadata_json)
         }
         ArtifactKind::PhotoLab => {
             let insp = item
@@ -1493,10 +1617,10 @@ pub fn open_artifact_for_evidence(
     };
     let art = WorkspaceArtifact {
         id: format!("{:?}-{evidence_id}", kind).to_ascii_lowercase(),
-        case_id,
+        case_id: case_id.clone(),
         kind,
         title: format!("{} · {}", artifact_prefix(kind), item.original_filename),
-        evidence_id: Some(evidence_id),
+        evidence_id: Some(evidence_id.clone()),
         payload_json: payload,
         created_at: now,
         updated_at: now,
@@ -1506,6 +1630,14 @@ pub fn open_artifact_for_evidence(
         .db
         .upsert_workspace_artifact(&art)
         .map_err(map_err)?;
+    let _ = state.storage.db.append_audit_record(
+        Some(&case_id),
+        &ctx.actor_id,
+        "open_artifact",
+        &evidence_id,
+        "ok",
+        serde_json::json!({ "kind": kind }),
+    );
     Ok(art)
 }
 

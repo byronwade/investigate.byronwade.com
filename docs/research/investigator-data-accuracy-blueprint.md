@@ -1,7 +1,7 @@
 # Investigator Data Accuracy Blueprint
 
-**Maturity:** Design / Literature Synthesis — Zero Local Runs Executed Yet  
-**Date:** 2026-12-27  
+**Maturity:** Design / Literature Synthesis — Zero Local Runs Executed Yet
+**Date:** 2026-12-27
 **Target Platform:** Investigate (`investigate.byronwade.com` web console, Tauri v2 + Rust desktop workspace, citation-backed chat assistant, and 4-layer `research/` engine)
 
 > **Epistemic legend** (aligned with `RESEARCH.md` and `research/RECORDS.md`):

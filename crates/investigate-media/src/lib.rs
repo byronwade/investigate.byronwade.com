@@ -4,8 +4,8 @@ pub mod video_audio;
 
 pub use document_intel::{
     compute_pdf_stream_quality, compute_token_jaccard_divergence, evaluate_pdf_dual_layer,
-    extract_document, extract_numeric_date_tokens, parse_csv_rows, DocumentExtraction, EntityHint,
-    PdfPageWarning, PdfStreamQuality, StructuredTable,
+    extract_document, extract_numeric_date_tokens, parse_csv_rows, parse_csv_rows_bounded,
+    DocumentExtraction, EntityHint, PdfPageWarning, PdfStreamQuality, StructuredTable,
 };
 pub use image_intel::{
     apply_enhancement_recipe, compute_dhash, decode_image_bounded, dhash_hamming_distance,
@@ -241,5 +241,110 @@ mod tests {
         assert_eq!(docx_ext.tables[0].headers, vec!["ID", "Amount"]);
         assert_eq!(docx_ext.tables[0].rows, vec![vec!["DE-1183", "$1,000.00"]]);
         assert!(docx_ext.pages[0].full_text.contains("Exhibit Summary"));
+    }
+
+    #[test]
+    fn pdf_guardrail_should_detect_indirect_resources_and_full_currency_tokens() {
+        assert_eq!(extract_numeric_date_tokens("$1234"), vec!["$1234"]);
+        assert_eq!(extract_numeric_date_tokens("$1239"), vec!["$1239"]);
+        let (_, _, mismatch_warn) = evaluate_pdf_dual_layer(
+            1,
+            "Total due $1234 today.",
+            Some("Total due $1239 today."),
+            false,
+        );
+        let w = mismatch_warn.unwrap();
+        assert!(w.flags.iter().any(|f| f == "numeric_mismatch"));
+        assert_eq!(w.embedded_numeric_tokens, vec!["$1234"]);
+        assert_eq!(w.visual_numeric_tokens, vec!["$1239"]);
+
+        // Build a minimal PDF where the page's /Resources dictionary is an indirect object
+        // referencing an /XObject /Image stream.
+        use lopdf::dictionary;
+        let mut doc = lopdf::Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let font_id = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+        });
+        let img_stream = lopdf::Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Image",
+                "Width" => 1,
+                "Height" => 1,
+                "ColorSpace" => "DeviceGray",
+                "BitsPerComponent" => 8,
+            },
+            vec![0_u8],
+        );
+        let img_id = doc.add_object(img_stream);
+        let xobj_id = doc.add_object(dictionary! {
+            "Im0" => img_id,
+        });
+        let resources_id = doc.add_object(dictionary! {
+            "Font" => dictionary! { "F1" => font_id },
+            "XObject" => xobj_id,
+        });
+        let content_id = doc.add_object(lopdf::Stream::new(
+            dictionary! {},
+            b"BT /F1 12 Tf 72 720 Td (This embedded line has well over twenty chars.) Tj ET"
+                .to_vec(),
+        ));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Resources" => resources_id,
+            "Contents" => content_id,
+        });
+        doc.objects.insert(
+            pages_id,
+            lopdf::Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![page_id.into()],
+                "Count" => 1,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+        let mut pdf_bytes = Vec::new();
+        doc.save_to(&mut pdf_bytes).unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let router = OcrRouter::new(dir.path());
+        let ext = extract_document(&pdf_bytes, "indirect.pdf", "application/pdf", &router).unwrap();
+        assert!(ext
+            .pdf_warnings
+            .iter()
+            .any(|w| w.flags.iter().any(|f| f == "high_raster_coverage")));
+    }
+
+    #[test]
+    fn csv_extraction_should_bound_wide_rows_and_preserve_whitespace_and_searchable_tail() {
+        let dir = tempfile::tempdir().unwrap();
+        let router = OcrRouter::new(dir.path());
+
+        let mut csv = String::new();
+        let wide_header: Vec<String> = (0..100).map(|i| format!("col{i}")).collect();
+        csv.push_str(&wide_header.join(","));
+        csv.push('\n');
+        csv.push_str("  keep spaces  ,row1\n");
+        csv.push('\n');
+        for i in 2..520 {
+            csv.push_str(&format!("entry{i},needle_{i}\n"));
+        }
+
+        let ext = extract_document(csv.as_bytes(), "wide.csv", "text/csv", &router).unwrap();
+        assert_eq!(ext.tables.len(), 1);
+        assert_eq!(ext.tables[0].headers.len(), 64);
+        assert!(ext.tables[0].truncated);
+        assert_eq!(ext.tables[0].rows[0][0], "  keep spaces  ");
+        assert!(ext.pages[0].full_text.contains("  keep spaces  "));
+        assert!(ext.pages[0].full_text.contains("needle_519"));
     }
 }

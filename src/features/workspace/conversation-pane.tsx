@@ -58,7 +58,7 @@ export function ConversationPane({
   onRemoveAttachment: (id: string) => void;
   onSend: (prompt: string) => Promise<void>;
   onCancel: () => void;
-  onOpenEvidenceCitation: (evidenceId: string) => void;
+  onOpenEvidenceCitation: (evidenceId: string) => Promise<boolean>;
   onRecordHumanReview?: (input: HumanReviewInputDto) => Promise<FindingRecordDto | undefined>;
 }): React.JSX.Element {
   const [draft, setDraft] = useState('');
@@ -80,9 +80,16 @@ export function ConversationPane({
     });
   }
 
-  function handleInspectCitation(msgId: string, citationId: string) {
-    markCitationViewed(msgId, citationId);
-    onOpenEvidenceCitation(citationId);
+  async function handleInspectCitation(msgId: string, citationId: string) {
+    const opened = await onOpenEvidenceCitation(citationId);
+    if (opened) {
+      markCitationViewed(msgId, citationId);
+    } else {
+      setErrorByMsg((prev) => ({
+        ...prev,
+        [msgId]: `Unable to open evidence ${citationId} for inspection.`,
+      }));
+    }
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -235,7 +242,9 @@ export function ConversationPane({
                           <button
                             key={cid}
                             type="button"
-                            onClick={() => handleInspectCitation(msg.id, cid)}
+                            onClick={() => {
+                              void handleInspectCitation(msg.id, cid);
+                            }}
                             aria-label={`${ev?.originalFilename ?? cid.slice(0, 10)}${inspected ? ' (inspected)' : ''}`}
                             className="console-filter inline-flex items-center gap-1 font-[family-name:var(--console-font-mono)] text-[11px]"
                           >
@@ -302,7 +311,9 @@ export function ConversationPane({
                                   <button
                                     key={cid}
                                     type="button"
-                                    onClick={() => handleInspectCitation(msg.id, cid)}
+                                    onClick={() => {
+                                      void handleInspectCitation(msg.id, cid);
+                                    }}
                                     className="console-filter font-[family-name:var(--console-font-mono)] text-[11px]"
                                   >
                                     Inspect {label}

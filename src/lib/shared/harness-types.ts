@@ -202,6 +202,7 @@ export const structuredTableSchema = z.object({
   pageNumber: z.number(),
   headers: z.array(z.string()),
   rows: z.array(z.array(z.string())),
+  truncated: z.boolean().optional(),
 });
 export type StructuredTableDto = z.infer<typeof structuredTableSchema>;
 

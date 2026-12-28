@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use investigate_core::{CoreError, CoreResult, OcrPageResult, SensitivityLevel};
 use serde::{Deserialize, Serialize};
-use tantivy::collector::TopDocs;
+use tantivy::collector::{DocSetCollector, TopDocs};
 use tantivy::query::{BooleanQuery, Occur, Query, QueryParser, RangeQuery, TermQuery};
 use tantivy::schema::{
     Field, IndexRecordOption, Schema, Value, FAST, INDEXED, STORED, STRING, TEXT,
@@ -23,6 +23,7 @@ const DENSE_MIN_COSINE: f32 = 0.22;
 const RERANK_TERM_BONUS: f32 = 0.05;
 const EMBED_DIM: usize = 128;
 const DEFAULT_CHUNK_MAX_CHARS: usize = 1200;
+const MAX_DENSE_SCAN_DOCS: usize = 20_000;
 
 const CONCEPT_CLUSTERS: &[(&str, &[&str])] = &[
     (
@@ -327,8 +328,7 @@ pub fn extract_exact_identifiers(text: &str) -> Vec<String> {
             let token = raw.trim_matches('-');
             let has_digit = token.chars().any(|c| c.is_ascii_digit());
             let has_letter = token.chars().any(|c| c.is_ascii_alphabetic());
-            let has_hyphen = token.contains('-');
-            if token.len() >= 3 && has_digit && (has_hyphen || has_letter) {
+            if token.len() >= 3 && has_digit && has_letter {
                 ids.insert(token.to_ascii_uppercase());
             }
             continue;
@@ -402,6 +402,84 @@ fn build_schema() -> (
 
 impl SearchIndex {
     pub fn open(dir: &Path) -> CoreResult<Self> {
+        Self::open_internal(dir, None)
+    }
+
+    /// Open the Tantivy index, migrating any legacy schema cleanly via a sibling staging
+    /// directory reindexed from persisted SQLite OCR rows so coverage is never destroyed.
+    pub fn open_with_db_migration(dir: &Path, db: &crate::Database) -> CoreResult<Self> {
+        Self::open_internal(dir, Some(db))
+    }
+
+    fn schema_is_current(index: &Index) -> bool {
+        let existing_schema = index.schema();
+        existing_schema.get_field("exact_ids").is_ok()
+            && existing_schema.get_field("sensitivity_rank").is_ok()
+            && existing_schema.get_field("court_sealed").is_ok()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn write_ocr_pages_to_writer(
+        writer: &mut IndexWriter,
+        f_doc_id: Field,
+        f_case_id: Field,
+        f_evidence_id: Field,
+        f_kind: Field,
+        f_title: Field,
+        f_body: Field,
+        f_page_number: Field,
+        f_source_label: Field,
+        f_exact_ids: Field,
+        f_sensitivity_rank: Field,
+        f_court_sealed: Field,
+        case_id: &str,
+        evidence_id: &str,
+        title: &str,
+        source_label: &str,
+        sensitivity: SensitivityLevel,
+        court_sealed: bool,
+        pages: &[OcrPageResult],
+    ) -> CoreResult<()> {
+        writer.delete_term(Term::from_field_text(f_evidence_id, evidence_id));
+        for page in pages {
+            let chunks = chunk_page_with_breadcrumbs(
+                title,
+                page.page_number,
+                &page.full_text,
+                DEFAULT_CHUNK_MAX_CHARS,
+            );
+            let multi_chunk = chunks.len() > 1;
+            for (chunk_idx, chunk_text) in chunks.iter().enumerate() {
+                let doc_id = if multi_chunk {
+                    format!("{evidence_id}:p{}:c{}", page.page_number, chunk_idx + 1)
+                } else {
+                    format!("{evidence_id}:p{}", page.page_number)
+                };
+                let mut tdoc = doc!(
+                    f_doc_id => doc_id,
+                    f_case_id => case_id,
+                    f_evidence_id => evidence_id,
+                    f_kind => "ocr_page",
+                    f_title => title,
+                    f_body => chunk_text.as_str(),
+                    f_page_number => u64::from(page.page_number),
+                    f_source_label => source_label,
+                    f_sensitivity_rank => u64::from(sensitivity.rank()),
+                    f_court_sealed => u64::from(u8::from(court_sealed)),
+                );
+                let combined = format!("{title} {chunk_text}");
+                for id_tok in extract_exact_identifiers(&combined) {
+                    tdoc.add_text(f_exact_ids, &id_tok);
+                }
+                writer
+                    .add_document(tdoc)
+                    .map_err(|e| CoreError::Internal(format!("tantivy add ocr page: {e}")))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn open_internal(dir: &Path, db: Option<&crate::Database>) -> CoreResult<Self> {
         fs::create_dir_all(dir)?;
         let (
             schema,
@@ -418,31 +496,102 @@ impl SearchIndex {
             f_court_sealed,
         ) = build_schema();
 
-        let mut index = if dir.join("meta.json").exists() {
-            Index::open_in_dir(dir)
-                .map_err(|e| CoreError::Internal(format!("tantivy open: {e}")))?
+        let index = if dir.join("meta.json").exists() {
+            let existing = Index::open_in_dir(dir)
+                .map_err(|e| CoreError::Internal(format!("tantivy open: {e}")))?;
+            if Self::schema_is_current(&existing) {
+                existing
+            } else {
+                drop(existing);
+                let Some(database) = db else {
+                    return Err(CoreError::Internal(
+                        "legacy tantivy schema requires SearchIndex::open_with_db_migration to preserve search coverage".to_string(),
+                    ));
+                };
+                let dir_name = dir
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("tantivy_index");
+                let staging_dir = dir.with_file_name(format!("{dir_name}.migrating"));
+                let backup_dir = dir.with_file_name(format!("{dir_name}.legacy-bak"));
+                if staging_dir.exists() {
+                    fs::remove_dir_all(&staging_dir)?;
+                }
+                fs::create_dir_all(&staging_dir)?;
+
+                let migrate_result = (|| -> CoreResult<()> {
+                    let staging_index = Index::create_in_dir(&staging_dir, schema.clone())
+                        .map_err(|e| CoreError::Internal(format!("tantivy staging create: {e}")))?;
+                    let mut staging_writer = staging_index
+                        .writer(32_000_000)
+                        .map_err(|e| CoreError::Internal(format!("tantivy staging writer: {e}")))?;
+                    let records = database.list_all_ocr_results_with_evidence()?;
+                    for (evidence, ocr_doc) in &records {
+                        let court_sealed = evidence
+                            .metadata_json
+                            .get("courtSealed")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false);
+                        Self::write_ocr_pages_to_writer(
+                            &mut staging_writer,
+                            f_doc_id,
+                            f_case_id,
+                            f_evidence_id,
+                            f_kind,
+                            f_title,
+                            f_body,
+                            f_page_number,
+                            f_source_label,
+                            f_exact_ids,
+                            f_sensitivity_rank,
+                            f_court_sealed,
+                            &evidence.case_id,
+                            &evidence.id,
+                            &evidence.original_filename,
+                            &evidence.source_attribution,
+                            evidence.sensitivity,
+                            court_sealed,
+                            &ocr_doc.pages,
+                        )?;
+                    }
+                    staging_writer
+                        .commit()
+                        .map_err(|e| CoreError::Internal(format!("tantivy staging commit: {e}")))?;
+                    drop(staging_writer);
+                    let verify_reader = staging_index
+                        .reader_builder()
+                        .reload_policy(ReloadPolicy::Manual)
+                        .try_into()
+                        .map_err(|e| CoreError::Internal(format!("tantivy staging reader: {e}")))?;
+                    let _ = verify_reader.searcher().num_docs();
+                    drop(verify_reader);
+                    drop(staging_index);
+                    Ok(())
+                })();
+
+                if let Err(err) = migrate_result {
+                    let _ = fs::remove_dir_all(&staging_dir);
+                    return Err(err);
+                }
+
+                if backup_dir.exists() {
+                    fs::remove_dir_all(&backup_dir)?;
+                }
+                fs::rename(dir, &backup_dir)?;
+                if let Err(swap_err) = fs::rename(&staging_dir, dir) {
+                    let _ = fs::rename(&backup_dir, dir);
+                    let _ = fs::remove_dir_all(&staging_dir);
+                    return Err(CoreError::Io(swap_err));
+                }
+                let reopened = Index::open_in_dir(dir)
+                    .map_err(|e| CoreError::Internal(format!("tantivy reopened: {e}")))?;
+                let _ = fs::remove_dir_all(&backup_dir);
+                reopened
+            }
         } else {
-            Index::create_in_dir(dir, schema.clone())
+            Index::create_in_dir(dir, schema)
                 .map_err(|e| CoreError::Internal(format!("tantivy create: {e}")))?
         };
-
-        let existing_schema = index.schema();
-        let schema_current = existing_schema.get_field("exact_ids").is_ok()
-            && existing_schema.get_field("sensitivity_rank").is_ok()
-            && existing_schema.get_field("court_sealed").is_ok();
-        if !schema_current {
-            for entry in fs::read_dir(dir)? {
-                let entry = entry?;
-                let path = entry.path();
-                if path.is_dir() {
-                    fs::remove_dir_all(&path)?;
-                } else {
-                    fs::remove_file(&path)?;
-                }
-            }
-            index = Index::create_in_dir(dir, schema)
-                .map_err(|e| CoreError::Internal(format!("tantivy recreate: {e}")))?;
-        }
 
         let reader = index
             .reader_builder()
@@ -525,6 +674,46 @@ impl SearchIndex {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(crate) fn index_text_documents_batch_for_test(
+        &self,
+        items: &[(IndexDocument<'_>, SensitivityLevel, bool)],
+    ) -> CoreResult<()> {
+        let mut writer = self
+            .writer
+            .lock()
+            .map_err(|_| CoreError::Internal("search writer mutex poisoned".to_string()))?;
+        for &(item, sensitivity, court_sealed) in items {
+            writer.delete_term(Term::from_field_text(self.f_doc_id, item.doc_id));
+            let mut tdoc = doc!(
+                self.f_doc_id => item.doc_id,
+                self.f_case_id => item.case_id,
+                self.f_evidence_id => item.evidence_id,
+                self.f_kind => item.kind,
+                self.f_title => item.title,
+                self.f_body => item.body,
+                self.f_page_number => item.page_number,
+                self.f_source_label => item.source_label,
+                self.f_sensitivity_rank => u64::from(sensitivity.rank()),
+                self.f_court_sealed => u64::from(u8::from(court_sealed)),
+            );
+            let combined = format!("{} {}", item.title, item.body);
+            for id_tok in extract_exact_identifiers(&combined) {
+                tdoc.add_text(self.f_exact_ids, &id_tok);
+            }
+            writer
+                .add_document(tdoc)
+                .map_err(|e| CoreError::Internal(format!("tantivy add doc: {e}")))?;
+        }
+        writer
+            .commit()
+            .map_err(|e| CoreError::Internal(format!("tantivy batch commit: {e}")))?;
+        self.reader
+            .reload()
+            .map_err(|e| CoreError::Internal(format!("tantivy batch reload: {e}")))?;
+        Ok(())
+    }
+
     pub fn index_ocr_pages(
         &self,
         case_id: &str,
@@ -559,42 +748,27 @@ impl SearchIndex {
             .writer
             .lock()
             .map_err(|_| CoreError::Internal("search writer mutex poisoned".to_string()))?;
-        writer.delete_term(Term::from_field_text(self.f_evidence_id, evidence_id));
-        for page in pages {
-            let chunks = chunk_page_with_breadcrumbs(
-                title,
-                page.page_number,
-                &page.full_text,
-                DEFAULT_CHUNK_MAX_CHARS,
-            );
-            let multi_chunk = chunks.len() > 1;
-            for (chunk_idx, chunk_text) in chunks.iter().enumerate() {
-                let doc_id = if multi_chunk {
-                    format!("{evidence_id}:p{}:c{}", page.page_number, chunk_idx + 1)
-                } else {
-                    format!("{evidence_id}:p{}", page.page_number)
-                };
-                let mut tdoc = doc!(
-                    self.f_doc_id => doc_id,
-                    self.f_case_id => case_id,
-                    self.f_evidence_id => evidence_id,
-                    self.f_kind => "ocr_page",
-                    self.f_title => title,
-                    self.f_body => chunk_text.as_str(),
-                    self.f_page_number => u64::from(page.page_number),
-                    self.f_source_label => source_label,
-                    self.f_sensitivity_rank => u64::from(sensitivity.rank()),
-                    self.f_court_sealed => u64::from(u8::from(court_sealed)),
-                );
-                let combined = format!("{title} {chunk_text}");
-                for id_tok in extract_exact_identifiers(&combined) {
-                    tdoc.add_text(self.f_exact_ids, &id_tok);
-                }
-                writer
-                    .add_document(tdoc)
-                    .map_err(|e| CoreError::Internal(format!("tantivy add ocr page: {e}")))?;
-            }
-        }
+        Self::write_ocr_pages_to_writer(
+            &mut writer,
+            self.f_doc_id,
+            self.f_case_id,
+            self.f_evidence_id,
+            self.f_kind,
+            self.f_title,
+            self.f_body,
+            self.f_page_number,
+            self.f_source_label,
+            self.f_exact_ids,
+            self.f_sensitivity_rank,
+            self.f_court_sealed,
+            case_id,
+            evidence_id,
+            title,
+            source_label,
+            sensitivity,
+            court_sealed,
+            pages,
+        )?;
         writer
             .commit()
             .map_err(|e| CoreError::Internal(format!("tantivy commit ocr: {e}")))?;
@@ -622,20 +796,19 @@ impl SearchIndex {
     fn build_acl_clause(&self, filter: &SearchAuthFilter) -> Box<dyn Query> {
         let mut musts: Vec<(Occur, Box<dyn Query>)> = Vec::new();
 
-        if !filter.authorized_case_ids.is_empty() {
-            let case_shoulds: Vec<(Occur, Box<dyn Query>)> = filter
-                .authorized_case_ids
-                .iter()
-                .map(|cid| {
-                    let q = TermQuery::new(
-                        Term::from_field_text(self.f_case_id, cid),
-                        IndexRecordOption::Basic,
-                    );
-                    (Occur::Should, Box::new(q) as Box<dyn Query>)
-                })
-                .collect();
-            musts.push((Occur::Must, Box::new(BooleanQuery::new(case_shoulds))));
-        }
+        // Fail closed when authorized_case_ids is empty: an empty BooleanQuery matches 0 docs.
+        let case_shoulds: Vec<(Occur, Box<dyn Query>)> = filter
+            .authorized_case_ids
+            .iter()
+            .map(|cid| {
+                let q = TermQuery::new(
+                    Term::from_field_text(self.f_case_id, cid),
+                    IndexRecordOption::Basic,
+                );
+                (Occur::Should, Box::new(q) as Box<dyn Query>)
+            })
+            .collect();
+        musts.push((Occur::Must, Box::new(BooleanQuery::new(case_shoulds))));
 
         let sens_range = RangeQuery::new(
             Bound::Included(Term::from_field_u64(self.f_sensitivity_rank, 0)),
@@ -672,9 +845,9 @@ impl SearchIndex {
 
         let trimmed = query_text.trim();
         let started = Instant::now();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() || filter.authorized_case_ids.is_empty() {
             return Ok(SearchResponse {
-                query: String::new(),
+                query: trimmed.to_string(),
                 total_hits: 0,
                 latency_us: started.elapsed().as_micros() as u64,
                 hits: Vec::new(),
@@ -727,20 +900,25 @@ impl SearchIndex {
             )
             .map_err(|e| CoreError::Internal(format!("tantivy search: {e}")))?;
 
-        // Lane 3: Local signed-hash dense semantic retrieval strictly inside authorized ACL pool
-        let acl_pool_docs: Vec<(f32, DocAddress)> = searcher
-            .search(
-                &acl_clause,
-                &TopDocs::with_limit(pool_limit).order_by_score(),
-            )
+        // Lane 3: Local signed-hash dense semantic retrieval across the full authorized ACL set
+        // (deterministically capped at MAX_DENSE_SCAN_DOCS to bound memory on huge corpora).
+        let acl_pool_docs = searcher
+            .search(&acl_clause, &DocSetCollector)
             .map_err(|e| CoreError::Internal(format!("tantivy acl pool scan: {e}")))?;
         let mut candidate_addrs: BTreeSet<(u32, u32)> = BTreeSet::new();
-        for (_, addr) in exact_docs
-            .iter()
-            .chain(bm25_docs.iter())
-            .chain(acl_pool_docs.iter())
-        {
+        for (_, addr) in exact_docs.iter().chain(bm25_docs.iter()) {
             candidate_addrs.insert((addr.segment_ord, addr.doc_id));
+        }
+        let mut acl_sorted: Vec<(u32, u32)> = acl_pool_docs
+            .into_iter()
+            .map(|addr| (addr.segment_ord, addr.doc_id))
+            .collect();
+        acl_sorted.sort_unstable();
+        for key in acl_sorted {
+            if candidate_addrs.len() >= MAX_DENSE_SCAN_DOCS {
+                break;
+            }
+            candidate_addrs.insert(key);
         }
 
         let terms: Vec<String> = trimmed

@@ -423,6 +423,11 @@ export function OcrInspectorArtifact({
                       >
                         <div className="border-b border-[var(--console-hairline)] bg-[var(--console-strip)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--console-ink)]">
                           {table.title}
+                          {table.truncated ? (
+                            <span className="ml-1.5 text-[11px] font-normal text-[var(--console-muted)]">
+                              (truncated)
+                            </span>
+                          ) : null}
                         </div>
                         <div className="overflow-x-auto">
                           <table className="w-full border-collapse text-left font-[family-name:var(--console-font-mono)] text-[11px]">

@@ -79,7 +79,7 @@ const messages: ChatMessageDto[] = [
 describe('ConversationPane', () => {
   it('surfaces warning alerts and enforces cognitive-forcing human review gating', async () => {
     const user = userEvent.setup();
-    const onOpenEvidenceCitation = vi.fn();
+    const onOpenEvidenceCitation = vi.fn().mockResolvedValue(true);
     const onRecordHumanReview = vi.fn().mockResolvedValue(undefined);
     const evidenceMap = new Map<string, EvidenceItemDto>([
       [ev1.id, ev1],
@@ -121,7 +121,7 @@ describe('ConversationPane', () => {
     expect(onOpenEvidenceCitation).toHaveBeenCalledWith('ev-1');
     expect(submitBtn).toBeDisabled();
 
-    await user.click(screen.getByRole('button', { name: /Inspect manifest\.csv/i }));
+    await user.click(await screen.findByRole('button', { name: /Inspect manifest\.csv/i }));
     expect(onOpenEvidenceCitation).toHaveBeenCalledWith('ev-2');
     expect(submitBtn).toBeDisabled();
 
@@ -140,9 +140,43 @@ describe('ConversationPane', () => {
       rationale: 'Verified invoice amount and manifest totals match primary scan pixels.',
       epistemicStatus: 'conflicting',
     });
-    expect(screen.getByRole('status')).toHaveTextContent(
+    expect(await screen.findByRole('status')).toHaveTextContent(
       /Human review recorded \(Conflicting · 2 citations inspected/i,
     );
+  });
+
+  it('does not mark a citation inspected when opening evidence fails', async () => {
+    const user = userEvent.setup();
+    const onOpenEvidenceCitation = vi.fn().mockResolvedValue(false);
+    const singleMsg = messages[1] ? [messages[1]] : [];
+
+    render(
+      <ConversationPane
+        activeCase={activeCase}
+        messages={singleMsg}
+        evidenceMap={
+          new Map([
+            [ev1.id, ev1],
+            [ev2.id, ev2],
+          ])
+        }
+        attachedIds={[]}
+        progress={null}
+        busy={false}
+        onAttachFiles={vi.fn()}
+        onRemoveAttachment={vi.fn()}
+        onSend={vi.fn().mockResolvedValue(undefined)}
+        onCancel={vi.fn()}
+        onOpenEvidenceCitation={onOpenEvidenceCitation}
+      />,
+    );
+
+    await user.click(screen.getByRole('button', { name: /Human review gate/i }));
+    await user.click(screen.getByRole('button', { name: /Inspect invoice-8812\.pdf/i }));
+
+    expect(await screen.findByText(/Unable to open evidence ev-1 for inspection/i)).toBeVisible();
+    expect(screen.getByText(/Uninspected citations \(2 remaining\)/i)).toBeVisible();
+    expect(screen.getByRole('button', { name: /Record human review/i })).toBeDisabled();
   });
 
   it('surfaces contra-factual premise and cross-document conflict alerts', () => {
@@ -172,7 +206,7 @@ describe('ConversationPane', () => {
         onRemoveAttachment={vi.fn()}
         onSend={vi.fn().mockResolvedValue(undefined)}
         onCancel={vi.fn()}
-        onOpenEvidenceCitation={vi.fn()}
+        onOpenEvidenceCitation={vi.fn().mockResolvedValue(true)}
       />,
     );
 

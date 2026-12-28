@@ -128,6 +128,8 @@ impl HarnessOrchestrator {
         let mut citations = Vec::new();
         let mut excerpts = Vec::new();
         let mut summary_lines = Vec::new();
+        let mut trusted_obs_lines = Vec::new();
+        let mut integrity_verified = false;
 
         on_progress(ProgressEvent {
             job_id: job_id.clone(),
@@ -271,13 +273,18 @@ impl HarnessOrchestrator {
                             completed_at: Utc::now(),
                         };
                         let _ = self.storage.db.save_ocr_result(&ocr_doc);
+                        let court_sealed = item
+                            .metadata_json
+                            .get("courtSealed")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false);
                         let _ = self.storage.search.index_ocr_pages_with_policy(
                             case_id,
                             &item.id,
                             &item.original_filename,
                             &item.source_attribution,
                             item.sensitivity,
-                            false,
+                            court_sealed,
                             &ocr_doc.pages,
                         );
                         let _ = self.storage.db.update_evidence_analysis(
@@ -364,20 +371,42 @@ impl HarnessOrchestrator {
                             completed_at: Utc::now(),
                         };
                         let _ = self.storage.db.save_ocr_result(&ocr_doc);
+                        let court_sealed = item
+                            .metadata_json
+                            .get("courtSealed")
+                            .and_then(serde_json::Value::as_bool)
+                            .unwrap_or(false);
                         let _ = self.storage.search.index_ocr_pages_with_policy(
                             case_id,
                             &item.id,
                             &item.original_filename,
                             &item.source_attribution,
                             item.sensitivity,
-                            false,
+                            court_sealed,
                             &ocr_doc.pages,
                         );
+                        let mut doc_meta = item.metadata_json.clone();
+                        if let Some(obj) = doc_meta.as_object_mut() {
+                            obj.insert(
+                                "entityHints".to_string(),
+                                serde_json::to_value(&doc.entity_hints)
+                                    .unwrap_or(serde_json::json!([])),
+                            );
+                            obj.insert(
+                                "pdfWarnings".to_string(),
+                                serde_json::to_value(&doc.pdf_warnings)
+                                    .unwrap_or(serde_json::json!([])),
+                            );
+                            obj.insert(
+                                "tables".to_string(),
+                                serde_json::to_value(&doc.tables).unwrap_or(serde_json::json!([])),
+                            );
+                        }
                         let _ = self.storage.db.update_evidence_analysis(
                             &item.id,
                             OcrStatus::Completed,
                             None,
-                            &item.metadata_json,
+                            &doc_meta,
                         );
                         steps.push(ExecutionStep {
                             id: Uuid::new_v4().to_string(),
@@ -557,6 +586,13 @@ impl HarnessOrchestrator {
                 .collect();
             let chain = self.storage.db.verify_custody_chain(case_id)?;
             let passed = checks.iter().filter(|c| c.ok).count();
+            integrity_verified = passed == checks.len() && chain.valid;
+            trusted_obs_lines.push(format!(
+                "vault_integrity: {passed}/{} passed, custody_chain_valid={}, events={}",
+                checks.len(),
+                chain.valid,
+                chain.event_count
+            ));
             steps.push(ExecutionStep {
                 id: Uuid::new_v4().to_string(),
                 label: "Verify vault BLAKE3/SHA-256 & custody chain".to_string(),
@@ -613,7 +649,7 @@ impl HarnessOrchestrator {
                 SensitivityLevel::Restricted.rank()
             },
             allow_court_sealed: false,
-            required_policy_epoch: None,
+            required_policy_epoch: Some(self.storage.search.policy_epoch()),
         };
         let search_resp = self
             .storage
@@ -635,6 +671,10 @@ impl HarnessOrchestrator {
                 "- **Tantivy search** ({} µs): {} matching page(s) in this case.",
                 search_resp.latency_us, search_resp.total_hits
             ));
+            trusted_obs_lines.push(format!(
+                "tantivy_search: {} hit(s) in {} us",
+                search_resp.total_hits, search_resp.latency_us
+            ));
             for hit in search_resp.hits.iter().take(4) {
                 if !citations.contains(&hit.evidence_id) {
                     citations.push(hit.evidence_id.clone());
@@ -643,19 +683,17 @@ impl HarnessOrchestrator {
                     "  - `{}` p.{}: {}",
                     hit.title, hit.page_number, hit.snippet
                 ));
-                if excerpts.len() < 6 {
-                    let sens = case_evidence
-                        .iter()
-                        .find(|e| e.id == hit.evidence_id)
-                        .map(|e| e.sensitivity)
-                        .unwrap_or(investigate_core::SensitivityLevel::Restricted);
-                    excerpts.push(EvidenceExcerpt {
-                        evidence_id: hit.evidence_id.clone(),
-                        label: hit.title.clone(),
-                        sensitivity: sens,
-                        content: hit.snippet.clone(),
-                    });
-                }
+                let sens = case_evidence
+                    .iter()
+                    .find(|e| e.id == hit.evidence_id)
+                    .map(|e| e.sensitivity)
+                    .unwrap_or(investigate_core::SensitivityLevel::Restricted);
+                excerpts.push(EvidenceExcerpt {
+                    evidence_id: hit.evidence_id.clone(),
+                    label: hit.title.clone(),
+                    sensitivity: sens,
+                    content: hit.snippet.clone(),
+                });
             }
             let art = WorkspaceArtifact {
                 id: format!("search-{case_id}"),
@@ -731,6 +769,26 @@ impl HarnessOrchestrator {
             )
         };
 
+        let trusted_observations = {
+            let mut obs = vec![format!(
+                "case_evidence_count={}, analyzed_targets={}, steps_completed={}, conflict_flagged={has_conflict}",
+                case_evidence.len(),
+                target_items.len(),
+                steps.len()
+            )];
+            for item in &target_items {
+                obs.push(format!(
+                    "target id={} kind={} bytes={} blake3_prefix={}",
+                    item.id,
+                    item.media_kind.as_str(),
+                    item.byte_size,
+                    &item.blake3_hex[..12.min(item.blake3_hex.len())]
+                ));
+            }
+            obs.extend(trusted_obs_lines);
+            obs.join("\n")
+        };
+
         let synthesis = synthesize_with_policy(
             ctx,
             case_id,
@@ -739,12 +797,13 @@ impl HarnessOrchestrator {
             prompt,
             &excerpts,
             &deterministic_summary,
+            &trusted_observations,
         )
         .await?;
 
-        let epistemic = if has_conflict {
+        let epistemic = if has_conflict || !synthesis.citation_verification.all_verified {
             EpistemicStatus::Conflicting
-        } else if wants_integrity && !summary_lines.is_empty() {
+        } else if wants_integrity && integrity_verified && synthesis.policy_note.is_none() {
             EpistemicStatus::Verified
         } else if !citations.is_empty() {
             EpistemicStatus::Reported

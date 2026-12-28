@@ -152,6 +152,7 @@ describe('OcrInspectorArtifact', () => {
           pageNumber: 1,
           headers: ['Item', 'Amount'],
           rows: [['Dock Fee', '$1,000.00']],
+          truncated: true,
         },
       ],
     });
@@ -159,6 +160,7 @@ describe('OcrInspectorArtifact', () => {
     render(<OcrInspectorArtifact artifact={artifact} evidence={undefined} onStatus={vi.fn()} />);
 
     expect(screen.getByText(/Structured tables \(1\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/\(truncated\)/i)).toBeInTheDocument();
     expect(screen.getByRole('columnheader', { name: 'Item' })).toBeInTheDocument();
     expect(screen.getByRole('columnheader', { name: 'Amount' })).toBeInTheDocument();
     expect(screen.getByRole('cell', { name: 'Dock Fee' })).toBeInTheDocument();

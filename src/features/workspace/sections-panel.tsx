@@ -6,7 +6,7 @@ import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
 import { ShieldCheck } from '@phosphor-icons/react/dist/csr/ShieldCheck';
 import { UploadSimple } from '@phosphor-icons/react/dist/csr/UploadSimple';
 import type * as React from 'react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { Badge } from '#/components/ui/badge';
 import { Button } from '#/components/ui/button';
@@ -35,16 +35,11 @@ import {
 function subjectsToMentions(subjects: ReadonlyArray<SubjectRecordDto>): EntityMentionDto[] {
   return subjects.map((subject) => {
     const dobMatch = subject.notes.match(/dob\s*:\s*(\d{4}-\d{2}-\d{2})/i);
-    const idMatch = subject.notes.match(/\bid\s*:\s*([A-Z0-9-]{3,24})/i);
     const mention: EntityMentionDto = {
       mentionId: subject.id,
       name: subject.displayName,
     };
     if (dobMatch?.[1]) mention.dob = dobMatch[1];
-    if (idMatch?.[1]) {
-      mention.verifiedIdentifier = idMatch[1];
-      mention.identifierKind = 'case_id';
-    }
     return mention;
   });
 }
@@ -122,23 +117,39 @@ export function SectionsPanel({
   const [subjRole, setSubjRole] = useState('');
   const [linkageReport, setLinkageReport] = useState<EntityResolutionReportDto | null>(null);
   const [checkingLinks, setCheckingLinks] = useState(false);
+  const linkageReqIdRef = useRef(0);
+  const linkageScopeKey = `${activeCase?.id ?? ''}:${subjects.map((s) => `${s.id}:${s.displayName}:${s.notes}`).join('|')}`;
+  const prevLinkageScopeRef = useRef(linkageScopeKey);
+
+  useEffect(() => {
+    if (prevLinkageScopeRef.current === linkageScopeKey) return;
+    prevLinkageScopeRef.current = linkageScopeKey;
+    linkageReqIdRef.current += 1;
+    setLinkageReport(null);
+    setCheckingLinks(false);
+  }, [linkageScopeKey]);
 
   async function handleCheckEntityLinks() {
     if (!activeCase || subjects.length < 2) return;
+    const reqId = ++linkageReqIdRef.current;
     setCheckingLinks(true);
     try {
       const report = await desktopBridge.resolveEntityMentions(
         activeCase.id,
         subjectsToMentions(subjects),
       );
+      if (reqId !== linkageReqIdRef.current) return;
       setLinkageReport(report);
       onStatus(
         `Checked ${report.links.length} subject pair(s): ${report.clusters.length} cluster(s)`,
       );
     } catch (err) {
+      if (reqId !== linkageReqIdRef.current) return;
       onStatus(err instanceof Error ? err.message : 'Entity linkage check failed');
     } finally {
-      setCheckingLinks(false);
+      if (reqId === linkageReqIdRef.current) {
+        setCheckingLinks(false);
+      }
     }
   }
 
@@ -354,8 +365,8 @@ export function SectionsPanel({
                     Correlation-safe entity linkage check
                   </h2>
                   <p className="console-meta">
-                    Scores Fellegi-Sunter weights and hard must-not-link constraints (`DOB:` / `ID:`
-                    in notes) without auto-merging records.
+                    Scores Fellegi-Sunter weights and hard must-not-link constraints (`DOB:` in
+                    notes) without treating free-text note IDs as verified identity or auto-merging.
                   </p>
                 </div>
                 <Button

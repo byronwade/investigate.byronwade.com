@@ -15,6 +15,9 @@ describe('entity-linkage', () => {
     expect(jaroWinklerSimilarity('', 'abc')).toBe(0);
     expect(ocrNormalizedSimilarity('Curti5 Vanc3', 'Curtis Vance')).toBeGreaterThan(0.85);
     expect(ocrNormalizedSimilarity('01ive H0ward', 'Olive Howard')).toBe(1);
+    expect(ocrNormalizedSimilarity('田中', '佐藤')).toBe(0);
+    expect(ocrNormalizedSimilarity('---', '...')).toBe(0);
+    expect(ocrNormalizedSimilarity('Иван Петров', 'Иван Петров')).toBe(1);
   });
 
   it('enforces hard must-not-link constraints for distinct ID, DOB, and location overlap', () => {
@@ -69,6 +72,35 @@ describe('entity-linkage', () => {
       { mentionId: 'm6', name: 'Robert Green', city: 'Seattle' },
     );
     expect(nonMatch.classification).toBe('non_match');
+
+    const missingKind = scoreEntityPair(
+      { mentionId: 'm7', name: 'Curtis Vance', verifiedIdentifier: '1234' },
+      { mentionId: 'm8', name: 'Curtis Vance', verifiedIdentifier: '1234' },
+    );
+    expect(missingKind.classification).not.toBe('exact_identity');
+    expect(missingKind.requiresHumanApproval).toBe(false);
+
+    const blankKind = scoreEntityPair(
+      {
+        mentionId: 'm9',
+        name: 'Curtis Vance',
+        verifiedIdentifier: '1234',
+        identifierKind: '   ',
+      },
+      {
+        mentionId: 'm10',
+        name: 'Curtis Vance',
+        verifiedIdentifier: '1234',
+        identifierKind: '   ',
+      },
+    );
+    expect(blankKind.classification).not.toBe('exact_identity');
+
+    const distinctNonLatin = scoreEntityPair(
+      { mentionId: 'm11', name: '田中太郎', dob: '1988-05-10', city: '東京' },
+      { mentionId: 'm12', name: '佐藤花子', dob: '1988-05-10', city: '大阪' },
+    );
+    expect(distinctNonLatin.classification).toBe('non_match');
   });
 
   it('blocks homonym snowball merges that transitive closure commits', () => {

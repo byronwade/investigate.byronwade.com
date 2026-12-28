@@ -67,6 +67,7 @@ describe('temporal-algebra', () => {
     expect(allenRelation(iv(4, 7), iv(3, 6))).toBe('overlapped_by');
     expect(allenRelation(iv(6, 8), iv(3, 6))).toBe('met_by');
     expect(allenRelation(iv(7, 8), iv(3, 6))).toBe('after');
+    expect(allenRelation(iv(1, 1), iv(1, 1))).toBe('equals');
   });
 
   it('eliminates false-alibi contradictions under skewed clocks while keeping provable ones', () => {
@@ -154,5 +155,16 @@ describe('temporal-algebra', () => {
     expect(ach.inconsistencyScores).toEqual({ H1_present: 2, H2_absent: 0 });
     expect(ach.leastInconsistentHypothesis).toBe('H2_absent');
     expect(ach.diagnosticEvidenceIds).toEqual(['EV-0091']);
+
+    const deduped = evaluateAchMatrix({
+      hypotheses: ['A', 'A', 'B'],
+      evidenceItems: [
+        {
+          id: 'E1',
+          ratings: { A: 'inconsistent', B: 'inconsistent' },
+        },
+      ],
+    });
+    expect(deduped.inconsistencyScores).toEqual({ A: 1, B: 1 });
   });
 });

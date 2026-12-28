@@ -679,8 +679,9 @@ export const desktopBridge = {
       );
     }
     const now = new Date().toISOString();
+    const deterministicId = `review-${input.caseId}-${input.messageId}`;
     const finding: FindingRecordDto = {
-      id: makeId('finding'),
+      id: deterministicId,
       caseId: input.caseId,
       summary: input.rationale.trim(),
       epistemicStatus: input.epistemicStatus,
@@ -690,7 +691,14 @@ export const desktopBridge = {
       requiresHumanReview: false,
       createdAt: now,
     };
-    previewState.findings = [finding, ...previewState.findings];
+    const existingIdx = previewState.findings.findIndex((f) => f.id === deterministicId);
+    if (existingIdx >= 0) {
+      const next = [...previewState.findings];
+      next[existingIdx] = finding;
+      previewState.findings = next;
+    } else {
+      previewState.findings = [finding, ...previewState.findings];
+    }
     previewState.audit = [
       {
         seq: previewState.audit.length + 1,
@@ -1001,9 +1009,25 @@ export const desktopBridge = {
     const existing = previewState.artifacts.find(
       (a) => a.caseId === caseId && a.evidenceId === evidenceId && a.kind === kind,
     );
+    const now = new Date().toISOString();
+    previewState.audit = [
+      {
+        seq: previewState.audit.length + 1,
+        id: makeId('audit'),
+        caseId,
+        actor: 'Local Investigator',
+        action: 'open_artifact',
+        resource: evidenceId,
+        outcome: 'ok',
+        detailsJson: { kind },
+        prevHash: previewState.audit[0]?.recordHash ?? '0'.repeat(64),
+        recordHash: 'b'.repeat(64),
+        timestamp: now,
+      },
+      ...previewState.audit,
+    ];
     if (existing) return existing;
     const ev = previewState.evidence.find((e) => e.id === evidenceId);
-    const now = new Date().toISOString();
     const art: WorkspaceArtifactDto = {
       id: `${kind}-${evidenceId}`,
       caseId,

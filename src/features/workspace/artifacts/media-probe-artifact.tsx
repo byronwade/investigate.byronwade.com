@@ -14,6 +14,7 @@ import type {
   AlibiEvaluationDto,
   MediaProbeResultDto,
   SearchResponseDto,
+  TzCertaintyDto,
   WorkspaceArtifactDto,
 } from '#/lib/shared/harness-types';
 
@@ -40,28 +41,38 @@ export function MediaProbeArtifact({
   const timestamps = Array.isArray(probe.timestamps) ? probe.timestamps : [];
   const conflicts = Array.isArray(probe.timestampConflicts) ? probe.timestampConflicts : [];
 
+  const sourceAInputId = useId();
+  const sourceBInputId = useId();
+  const tzInputId = useId();
   const offsetInputId = useId();
   const uncertaintyInputId = useId();
   const travelInputId = useId();
+  const [sourceAIdx, setSourceAIdx] = useState(0);
+  const [sourceBIdx, setSourceBIdx] = useState(1);
+  const [tzCertainty, setTzCertainty] = useState<TzCertaintyDto>('explicit_utc');
   const [offsetMs, setOffsetMs] = useState('0');
   const [uncertaintyMs, setUncertaintyMs] = useState('15000');
-  const [requiredTravelMs, setRequiredTravelMs] = useState('180000');
+  const [requiredTravelMs, setRequiredTravelMs] = useState('0');
   const [alibiResult, setAlibiResult] = useState<AlibiEvaluationDto | null>(null);
   const [alibiError, setAlibiError] = useState<string | null>(null);
   const [evaluating, setEvaluating] = useState(false);
 
   async function handleEvaluateAlibi() {
     setAlibiError(null);
-    const tsA = timestamps[0];
-    const tsB = timestamps[1];
+    if (sourceAIdx === sourceBIdx) {
+      setAlibiError('Choose two distinct timestamp sources before calibrating intervals.');
+      return;
+    }
+    const tsA = timestamps[sourceAIdx];
+    const tsB = timestamps[sourceBIdx];
     if (!tsA || !tsB) {
-      setAlibiError('At least two documented timestamp sources are required.');
+      setAlibiError('Selected timestamp sources are unavailable.');
       return;
     }
     const epochA = Date.parse(tsA.value);
     const epochB = Date.parse(tsB.value);
     if (!Number.isFinite(epochA) || !Number.isFinite(epochB)) {
-      setAlibiError('First two timestamps must be valid ISO/date strings to calibrate intervals.');
+      setAlibiError('Selected timestamps must be valid ISO/date strings to calibrate intervals.');
       return;
     }
     const parsedOffset = Number(offsetMs);
@@ -85,7 +96,7 @@ export function MediaProbeArtifact({
           rawTimestampStr: tsA.value,
           nominalEpochMs: epochA,
           precisionWindowMs: 1000,
-          tzCertainty: 'explicit_utc',
+          tzCertainty,
           skewModel: {
             sourceClockId: tsA.source,
             offsetMs: 0,
@@ -98,7 +109,7 @@ export function MediaProbeArtifact({
           rawTimestampStr: tsB.value,
           nominalEpochMs: epochB,
           precisionWindowMs: 1000,
-          tzCertainty: 'explicit_utc',
+          tzCertainty,
           skewModel: {
             sourceClockId: tsB.source,
             offsetMs: parsedOffset,
@@ -183,12 +194,74 @@ export function MediaProbeArtifact({
                 id="clock-skew-check-heading"
                 className="text-[12px] font-semibold text-[var(--console-ink)]"
               >
-                Clock-skew interval check
+                Clock-skew interval calibration
               </h3>
               <p className="console-meta">
-                Compare calibrated Allen intervals between the first two timestamp sources before
-                flagging an alibi contradiction.
+                Same-file timestamps often compare container metadata and filesystem creation time —
+                they do not by themselves represent human travel events. Select explicit sources,
+                timezone certainty, and any verified travel gap before evaluating.
               </p>
+            </div>
+            <div className="grid gap-2 sm:grid-cols-3">
+              <div className="space-y-1">
+                <label
+                  htmlFor={sourceAInputId}
+                  className="block text-[11px] font-medium text-[var(--console-ink)]"
+                >
+                  Source A
+                </label>
+                <select
+                  id={sourceAInputId}
+                  value={sourceAIdx}
+                  onChange={(e) => setSourceAIdx(Number(e.target.value))}
+                  className="console-field h-8 w-full rounded-md border border-[var(--console-hairline)] bg-[var(--console-ground)] px-2 text-[12px] text-[var(--console-ink)]"
+                >
+                  {timestamps.map((ts, idx) => (
+                    <option key={`${ts.source}-${ts.value}`} value={idx}>
+                      {ts.source}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label
+                  htmlFor={sourceBInputId}
+                  className="block text-[11px] font-medium text-[var(--console-ink)]"
+                >
+                  Source B
+                </label>
+                <select
+                  id={sourceBInputId}
+                  value={sourceBIdx}
+                  onChange={(e) => setSourceBIdx(Number(e.target.value))}
+                  className="console-field h-8 w-full rounded-md border border-[var(--console-hairline)] bg-[var(--console-ground)] px-2 text-[12px] text-[var(--console-ink)]"
+                >
+                  {timestamps.map((ts, idx) => (
+                    <option key={`${ts.source}-${ts.value}`} value={idx}>
+                      {ts.source}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label
+                  htmlFor={tzInputId}
+                  className="block text-[11px] font-medium text-[var(--console-ink)]"
+                >
+                  Timezone certainty
+                </label>
+                <select
+                  id={tzInputId}
+                  value={tzCertainty}
+                  onChange={(e) => setTzCertainty(e.target.value as TzCertaintyDto)}
+                  className="console-field h-8 w-full rounded-md border border-[var(--console-hairline)] bg-[var(--console-ground)] px-2 text-[12px] text-[var(--console-ink)]"
+                >
+                  <option value="explicit_utc">Explicit UTC</option>
+                  <option value="explicit_offset">Explicit offset</option>
+                  <option value="local_ambiguous_dst">Ambiguous DST (±1h)</option>
+                  <option value="unknown_tz">Unknown timezone (±12h)</option>
+                </select>
+              </div>
             </div>
             <div className="grid gap-2 sm:grid-cols-3">
               <div className="space-y-1">

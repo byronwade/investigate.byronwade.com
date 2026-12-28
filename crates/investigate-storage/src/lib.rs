@@ -27,7 +27,10 @@ impl Storage {
     pub fn open(data_dir: &Path) -> CoreResult<Self> {
         let db = Arc::new(Database::open(&data_dir.join("investigate.sqlite3"))?);
         let vault = Arc::new(EvidenceVault::open(data_dir.join("vault"))?);
-        let search = Arc::new(SearchIndex::open(&data_dir.join("tantivy_index"))?);
+        let search = Arc::new(SearchIndex::open_with_db_migration(
+            &data_dir.join("tantivy_index"),
+            &db,
+        )?);
         Ok(Self { db, vault, search })
     }
 }
@@ -553,5 +556,245 @@ mod tests {
         assert!(chunks[0].starts_with("[report.pdf · p.3 · c1] "));
         assert!(chunks[1].starts_with("[report.pdf · p.3 · c2] "));
         assert!(chunks[2].starts_with("[report.pdf · p.3 · c3] "));
+    }
+
+    #[test]
+    fn search_should_fail_closed_when_authorized_case_ids_is_empty() {
+        use std::collections::BTreeSet;
+
+        let dir = tempfile::tempdir().unwrap();
+        let idx = SearchIndex::open(&dir.path().join("idx")).unwrap();
+        idx.index_text_document(&IndexDocument {
+            doc_id: "doc-1",
+            case_id: "case-secret",
+            evidence_id: "ev-secret",
+            kind: "text",
+            title: "Restricted File",
+            body: "harbor manifest needle",
+            page_number: 1,
+            source_label: "secret",
+        })
+        .unwrap();
+
+        let empty_filter = SearchAuthFilter {
+            authorized_case_ids: BTreeSet::new(),
+            max_sensitivity_rank: investigate_core::SensitivityLevel::BiometricRestricted.rank(),
+            allow_court_sealed: true,
+            required_policy_epoch: None,
+        };
+        assert_eq!(
+            idx.search_authorized(&empty_filter, "needle", 10)
+                .unwrap()
+                .total_hits,
+            0
+        );
+        assert_eq!(idx.search(None, "needle", 10).unwrap().total_hits, 0);
+    }
+
+    #[test]
+    fn extract_exact_identifiers_should_exclude_iso_dates_and_keep_prefixed_codes() {
+        let ids = extract_exact_identifiers("Filed 2026-01-01 invoice DE-1183 ref #4455 §99-1");
+        assert!(!ids.iter().any(|id| id == "2026-01-01"));
+        assert!(ids.iter().any(|id| id == "DE-1183"));
+        assert!(ids.iter().any(|id| id == "#4455"));
+        assert!(ids.iter().any(|id| id == "§99-1"));
+    }
+
+    #[test]
+    fn search_lane3_should_scan_beyond_200_filler_documents() {
+        use std::collections::BTreeSet;
+
+        let dir = tempfile::tempdir().unwrap();
+        let idx = SearchIndex::open(&dir.path().join("idx")).unwrap();
+        let fillers: Vec<(String, String)> = (0..220_u32)
+            .map(|i| (format!("filler-{i}"), format!("ev-filler-{i}")))
+            .collect();
+        let mut batch: Vec<(IndexDocument<'_>, investigate_core::SensitivityLevel, bool)> = fillers
+            .iter()
+            .map(|(doc_id, ev_id)| {
+                (
+                    IndexDocument {
+                        doc_id,
+                        case_id: "case-a",
+                        evidence_id: ev_id,
+                        kind: "text",
+                        title: "Routine Log",
+                        body: "routine patrol status unchanged sector seven",
+                        page_number: 1,
+                        source_label: "log",
+                    },
+                    investigate_core::SensitivityLevel::Internal,
+                    false,
+                )
+            })
+            .collect();
+        // Paraphrase-only match using maritime/finance concept clusters without exact query words
+        batch.push((
+            IndexDocument {
+                doc_id: "target-para",
+                case_id: "case-a",
+                evidence_id: "ev-para",
+                kind: "text",
+                title: "Harbor Wire Invoice",
+                body: "Harbor wire invoice settlement at dock berth",
+                page_number: 1,
+                source_label: "para",
+            },
+            investigate_core::SensitivityLevel::Internal,
+            false,
+        ));
+        idx.index_text_documents_batch_for_test(&batch).unwrap();
+
+        let filter = SearchAuthFilter {
+            authorized_case_ids: BTreeSet::from(["case-a".to_string()]),
+            max_sensitivity_rank: investigate_core::SensitivityLevel::Restricted.rank(),
+            allow_court_sealed: false,
+            required_policy_epoch: Some(idx.policy_epoch()),
+        };
+        let resp = idx
+            .search_authorized(&filter, "maritime payment record", 10)
+            .unwrap();
+        assert!(
+            resp.hits.iter().any(|h| h.evidence_id == "ev-para"),
+            "expected paraphrase match beyond 200 filler docs"
+        );
+    }
+
+    #[test]
+    fn legacy_tantivy_index_should_migrate_from_sqlite_without_losing_coverage() {
+        use chrono::Utc;
+        use investigate_core::{
+            CustodyState, EvidenceItem, MediaKind, OcrDocumentResult, OcrPageResult, OcrStatus,
+            SensitivityLevel,
+        };
+        use std::collections::BTreeSet;
+        use tantivy::schema::{Schema, STORED, STRING, TEXT};
+        use tantivy::{doc, Index};
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("investigate.sqlite3")).unwrap();
+        let now = Utc::now();
+        db.insert_evidence(&EvidenceItem {
+            id: "ev-mig-1".to_string(),
+            case_id: "case-northridge-demo".to_string(),
+            original_filename: "migrated.pdf".to_string(),
+            mime_type: "application/pdf".to_string(),
+            byte_size: 128,
+            blake3_hex: "a".repeat(64),
+            sha256_hex: "b".repeat(64),
+            vault_rel_path: "originals/aa/mig".to_string(),
+            media_kind: MediaKind::Pdf,
+            sensitivity: SensitivityLevel::Confidential,
+            custody_state: CustodyState::Sealed,
+            collected_at: now,
+            collected_by: "det-1".to_string(),
+            source_attribution: "test".to_string(),
+            metadata_json: serde_json::json!({ "courtSealed": true }),
+            perceptual_hash: None,
+            ocr_status: OcrStatus::Completed,
+            is_synthetic_demo: true,
+            created_at: now,
+        })
+        .unwrap();
+        db.save_ocr_result(&OcrDocumentResult {
+            evidence_id: "ev-mig-1".to_string(),
+            case_id: "case-northridge-demo".to_string(),
+            engine: "test".to_string(),
+            total_duration_ms: 1,
+            page_count: 1,
+            word_count: 4,
+            pages: vec![OcrPageResult {
+                page_number: 1,
+                width: 100,
+                height: 100,
+                engine: "test".to_string(),
+                extraction_method: "embedded".to_string(),
+                duration_ms: 1,
+                text_angle_deg: None,
+                full_text: "Migrated warrant ZEPHYR-901 record".to_string(),
+                lines: Vec::new(),
+            }],
+            completed_at: now,
+        })
+        .unwrap();
+
+        // Create a pre-upgrade Tantivy index missing exact_ids / sensitivity_rank / court_sealed
+        let idx_dir = dir.path().join("tantivy_index");
+        fs::create_dir_all(&idx_dir).unwrap();
+        let mut legacy_schema = Schema::builder();
+        let f_id = legacy_schema.add_text_field("doc_id", STRING | STORED);
+        let f_body = legacy_schema.add_text_field("body", TEXT | STORED);
+        let legacy_idx = Index::create_in_dir(&idx_dir, legacy_schema.build()).unwrap();
+        let mut legacy_writer = legacy_idx.writer(16_000_000).unwrap();
+        legacy_writer
+            .add_document(doc!(f_id => "old-1", f_body => "legacy"))
+            .unwrap();
+        legacy_writer.commit().unwrap();
+        drop(legacy_writer);
+        drop(legacy_idx);
+
+        // Opening standalone without DB must refuse to wipe
+        assert!(SearchIndex::open(&idx_dir).is_err());
+
+        // Migrating with DB must preserve OCR coverage and apply courtSealed metadata
+        let migrated = SearchIndex::open_with_db_migration(&idx_dir, &db).unwrap();
+        let no_sealed = SearchAuthFilter {
+            authorized_case_ids: BTreeSet::from(["case-northridge-demo".to_string()]),
+            max_sensitivity_rank: SensitivityLevel::Restricted.rank(),
+            allow_court_sealed: false,
+            required_policy_epoch: Some(migrated.policy_epoch()),
+        };
+        assert_eq!(
+            migrated
+                .search_authorized(&no_sealed, "ZEPHYR-901", 5)
+                .unwrap()
+                .total_hits,
+            0
+        );
+        let allow_sealed = SearchAuthFilter {
+            allow_court_sealed: true,
+            ..no_sealed
+        };
+        assert_eq!(
+            migrated
+                .search_authorized(&allow_sealed, "ZEPHYR-901", 5)
+                .unwrap()
+                .hits[0]
+                .evidence_id,
+            "ev-mig-1"
+        );
+    }
+
+    #[test]
+    fn record_human_review_atomic_should_be_idempotent_and_keep_audit_chain_valid() {
+        use chrono::Utc;
+        use investigate_core::{EpistemicStatus, FindingRecord};
+
+        let db = Database::open_in_memory().unwrap();
+        let finding = FindingRecord {
+            id: "review-deterministic-1".to_string(),
+            case_id: "case-northridge-demo".to_string(),
+            summary: "Verified primary exhibit.".to_string(),
+            epistemic_status: EpistemicStatus::Verified,
+            evidence_ids: vec!["ev-1".to_string()],
+            methodology: "cognitive-forcing-human-review".to_string(),
+            created_by: "det-1".to_string(),
+            requires_human_review: false,
+            created_at: Utc::now(),
+        };
+
+        db.record_human_review_atomic(&finding, "msg-1", &"c".repeat(64))
+            .unwrap();
+        let updated = FindingRecord {
+            summary: "Updated verified primary exhibit.".to_string(),
+            ..finding
+        };
+        db.record_human_review_atomic(&updated, "msg-1", &"d".repeat(64))
+            .unwrap();
+
+        let findings = db.list_findings("case-northridge-demo").unwrap();
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].summary, "Updated verified primary exhibit.");
+        assert!(db.verify_audit_chain().unwrap().valid);
     }
 }

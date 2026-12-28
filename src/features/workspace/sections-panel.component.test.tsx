@@ -134,4 +134,75 @@ describe('SectionsPanel', () => {
     expect(screen.getByText('Must not link')).toBeInTheDocument();
     expect(screen.getByText(/distinct_dob/i)).toBeInTheDocument();
   });
+
+  it('does not treat free-text ID notes as verified exact identity and clears report on case switch', async () => {
+    const user = userEvent.setup();
+    const baseProps = {
+      section: 'subjects' as const,
+      cases: [],
+      evidence: [],
+      artifacts: [],
+      audit: [],
+      systemStatus: null,
+      onCreateCase: vi.fn().mockResolvedValue(undefined),
+      onCreateSubject: vi.fn().mockResolvedValue(undefined),
+      onImportFiles: vi.fn(),
+      onRunOcrAll: vi.fn(),
+      onOpenArtifact: vi.fn(),
+      onOpenEvidenceArtifact: vi.fn(),
+      onVerifyIntegrity: vi.fn(),
+      onProviderUpdated: vi.fn().mockResolvedValue(undefined),
+      onStatus: vi.fn(),
+    };
+    const caseA = {
+      id: 'case-a',
+      number: 'CASE-A',
+      title: 'Case A',
+      description: '',
+      caseType: 'fraud',
+      status: 'open' as const,
+      sensitivity: 'confidential' as const,
+      authorizationScope: 'local',
+      isSyntheticDemo: true,
+      leadInvestigator: 'Det. Test',
+      createdAt: '2026-07-01T00:00:00Z',
+      updatedAt: '2026-07-01T00:00:00Z',
+    };
+    const subjects = [
+      {
+        id: 'subj-1',
+        caseId: 'case-a',
+        displayName: 'Alice Brown',
+        roleLabel: 'Witness',
+        notes: 'ID: 1234',
+        verificationStatus: 'reported' as const,
+        createdAt: '2026-07-01T00:00:00Z',
+      },
+      {
+        id: 'subj-2',
+        caseId: 'case-a',
+        displayName: 'Robert Green',
+        roleLabel: 'Vendor',
+        notes: 'ID: 1234',
+        verificationStatus: 'reported' as const,
+        createdAt: '2026-07-01T00:00:00Z',
+      },
+    ];
+
+    const { rerender } = render(
+      <SectionsPanel {...baseProps} activeCase={caseA} subjects={subjects} />,
+    );
+    await user.click(screen.getByRole('button', { name: /Check candidate links/i }));
+    expect(await screen.findByText('Non-match')).toBeInTheDocument();
+    expect(screen.queryByText('Exact identity')).not.toBeInTheDocument();
+
+    rerender(
+      <SectionsPanel
+        {...baseProps}
+        activeCase={{ ...caseA, id: 'case-b', number: 'CASE-B', title: 'Case B' }}
+        subjects={subjects.map((s) => ({ ...s, caseId: 'case-b' }))}
+      />,
+    );
+    expect(screen.queryByText('Non-match')).not.toBeInTheDocument();
+  });
 });

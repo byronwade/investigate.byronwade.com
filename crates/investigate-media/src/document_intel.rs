@@ -62,6 +62,8 @@ pub struct StructuredTable {
     pub page_number: u32,
     pub headers: Vec<String>,
     pub rows: Vec<Vec<String>>,
+    #[serde(default)]
+    pub truncated: bool,
 }
 
 /// Extracted document intelligence payload across PDF, DOCX, spreadsheets, and text files.
@@ -182,7 +184,7 @@ pub fn compute_pdf_stream_quality(text: &str) -> PdfStreamQuality {
 #[must_use]
 pub fn extract_numeric_date_tokens(text: &str) -> Vec<String> {
     let Ok(re) = Regex::new(
-        r"(?:\$\d{1,3}(?:,\d{3})*(?:\.\d{2})?|\$\d+(?:\.\d{2})?|\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}/\d{1,2}/\d{2,4}\b|\b\d{3,}\b)",
+        r"(?:(?:\$\d{1,3}(?:,\d{3})+(?:\.\d{2})?|\$\d+(?:\.\d{2})?)\b|\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}/\d{1,2}/\d{2,4}\b|\b\d{3,}\b)",
     ) else {
         return Vec::new();
     };
@@ -321,10 +323,17 @@ pub fn evaluate_pdf_dual_layer(
     (method, selected_text, warning)
 }
 
-fn page_has_embedded_images(doc: &lopdf::Document, page_id: lopdf::ObjectId) -> bool {
-    let Ok((Some(resources), _)) = doc.get_page_resources(page_id) else {
+const MAX_FORM_RESOURCE_DEPTH: usize = 4;
+
+fn resources_dict_has_image(
+    doc: &lopdf::Document,
+    resources: &lopdf::Dictionary,
+    depth: usize,
+    visited: &mut BTreeSet<lopdf::ObjectId>,
+) -> bool {
+    if depth > MAX_FORM_RESOURCE_DEPTH {
         return false;
-    };
+    }
     let Ok(xobj_obj) = resources.get(b"XObject") else {
         return false;
     };
@@ -337,21 +346,71 @@ fn page_has_embedded_images(doc: &lopdf::Document, page_id: lopdf::ObjectId) -> 
         return false;
     };
     for (_, val) in xobjects.iter() {
-        let stream_dict = match val {
-            lopdf::Object::Stream(s) => Some(&s.dict),
+        let (stream_dict, ref_id) = match val {
+            lopdf::Object::Stream(s) => (Some(&s.dict), None),
             lopdf::Object::Reference(id) => match doc.get_object(*id) {
-                Ok(lopdf::Object::Stream(s)) => Some(&s.dict),
-                Ok(lopdf::Object::Dictionary(d)) => Some(d),
-                _ => None,
+                Ok(lopdf::Object::Stream(s)) => (Some(&s.dict), Some(*id)),
+                Ok(lopdf::Object::Dictionary(d)) => (Some(d), Some(*id)),
+                _ => (None, Some(*id)),
             },
-            lopdf::Object::Dictionary(d) => Some(d),
-            _ => None,
+            lopdf::Object::Dictionary(d) => (Some(d), None),
+            _ => (None, None),
         };
-        if let Some(d) = stream_dict {
-            if let Ok(subtype) = d.get(b"Subtype").and_then(lopdf::Object::as_name) {
-                if subtype == b"Image" {
-                    return true;
+        if let Some(id) = ref_id {
+            if !visited.insert(id) {
+                continue;
+            }
+        }
+        let Some(d) = stream_dict else {
+            continue;
+        };
+        let Ok(subtype) = d.get(b"Subtype").and_then(lopdf::Object::as_name) else {
+            continue;
+        };
+        if subtype == b"Image" {
+            return true;
+        }
+        if subtype == b"Form" {
+            if let Ok(nested_obj) = d.get(b"Resources") {
+                let nested_dict = match nested_obj {
+                    lopdf::Object::Dictionary(nd) => Some(nd),
+                    lopdf::Object::Reference(nid) => {
+                        if visited.insert(*nid) {
+                            doc.get_dictionary(*nid).ok()
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(nd) = nested_dict {
+                    if resources_dict_has_image(doc, nd, depth + 1, visited) {
+                        return true;
+                    }
                 }
+            }
+        }
+    }
+    false
+}
+
+fn page_has_embedded_images(doc: &lopdf::Document, page_id: lopdf::ObjectId) -> bool {
+    let Ok((direct_resources, indirect_resource_ids)) = doc.get_page_resources(page_id) else {
+        return false;
+    };
+    let mut visited = BTreeSet::new();
+    if let Some(resources) = direct_resources {
+        if resources_dict_has_image(doc, resources, 0, &mut visited) {
+            return true;
+        }
+    }
+    for res_id in indirect_resource_ids {
+        if !visited.insert(res_id) {
+            continue;
+        }
+        if let Ok(resources) = doc.get_dictionary(res_id) {
+            if resources_dict_has_image(doc, resources, 0, &mut visited) {
+                return true;
             }
         }
     }
@@ -452,27 +511,108 @@ fn extract_pdf(
 }
 
 const MAX_TABLE_ROWS: usize = 501;
+const MAX_TABLE_COLS: usize = 64;
+const MAX_TABLE_CELLS: usize = 16_000;
+const MAX_TABLE_BYTES: usize = 2 * 1024 * 1024;
 
 /// Parse RFC 4180 CSV content handling quoted fields, escaped quotes (`""`), and CRLF/LF.
-/// Caps output at 501 rows (1 header row + 500 data rows).
+/// Preserves raw cell whitespace and empty records; applies optional row/column/byte bounds
+/// and returns `(rows, truncated)`.
 #[must_use]
-pub fn parse_csv_rows(input: &str) -> Vec<Vec<String>> {
+pub fn parse_csv_rows_bounded(
+    input: &str,
+    max_rows: Option<usize>,
+    max_cols: Option<usize>,
+    max_bytes: Option<usize>,
+) -> (Vec<Vec<String>>, bool) {
     let mut rows: Vec<Vec<String>> = Vec::new();
     let mut row: Vec<String> = Vec::new();
     let mut cell = String::new();
     let mut in_quotes = false;
+    let mut total_bytes = 0_usize;
+    let mut truncated = false;
+    let mut skip_rest_of_row = false;
     let mut chars = input.chars().peekable();
+
+    let push_cell = |row: &mut Vec<String>,
+                     cell: &mut String,
+                     total_bytes: &mut usize,
+                     skip_rest_of_row: &mut bool,
+                     truncated: &mut bool|
+     -> bool {
+        if *skip_rest_of_row {
+            cell.clear();
+            return true;
+        }
+        if let Some(cap_cols) = max_cols {
+            if row.len() >= cap_cols {
+                *skip_rest_of_row = true;
+                *truncated = true;
+                cell.clear();
+                return true;
+            }
+        }
+        if let Some(cap_bytes) = max_bytes {
+            let next_bytes = total_bytes.saturating_add(cell.len());
+            if next_bytes > cap_bytes {
+                *truncated = true;
+                cell.clear();
+                return false;
+            }
+            *total_bytes = next_bytes;
+        } else {
+            *total_bytes = total_bytes.saturating_add(cell.len());
+        }
+        row.push(std::mem::take(cell));
+        true
+    };
+
+    let finish_row = |rows: &mut Vec<Vec<String>>,
+                      row: &mut Vec<String>,
+                      skip_rest_of_row: &mut bool,
+                      truncated: &mut bool|
+     -> bool {
+        *skip_rest_of_row = false;
+        if let Some(cap_rows) = max_rows {
+            if rows.len() >= cap_rows {
+                *truncated = true;
+                row.clear();
+                return false;
+            }
+        }
+        rows.push(std::mem::take(row));
+        true
+    };
 
     while let Some(ch) = chars.next() {
         if in_quotes {
             if ch == '"' {
                 if chars.peek() == Some(&'"') {
                     chars.next();
-                    cell.push('"');
+                    if !skip_rest_of_row {
+                        if let Some(cap_bytes) = max_bytes {
+                            if total_bytes.saturating_add(cell.len()).saturating_add(1) > cap_bytes
+                            {
+                                truncated = true;
+                                break;
+                            }
+                        }
+                        cell.push('"');
+                    }
                 } else {
                     in_quotes = false;
                 }
-            } else {
+            } else if !skip_rest_of_row {
+                if let Some(cap_bytes) = max_bytes {
+                    if total_bytes
+                        .saturating_add(cell.len())
+                        .saturating_add(ch.len_utf8())
+                        > cap_bytes
+                    {
+                        truncated = true;
+                        break;
+                    }
+                }
                 cell.push(ch);
             }
             continue;
@@ -482,77 +622,159 @@ pub fn parse_csv_rows(input: &str) -> Vec<Vec<String>> {
                 in_quotes = true;
             }
             ',' => {
-                row.push(cell.trim().to_string());
-                cell.clear();
+                if !push_cell(
+                    &mut row,
+                    &mut cell,
+                    &mut total_bytes,
+                    &mut skip_rest_of_row,
+                    &mut truncated,
+                ) {
+                    break;
+                }
             }
             '\r' => {
                 if chars.peek() == Some(&'\n') {
                     chars.next();
                 }
-                row.push(cell.trim().to_string());
-                cell.clear();
-                if row.iter().any(|c| !c.is_empty()) {
-                    rows.push(std::mem::take(&mut row));
-                    if rows.len() >= MAX_TABLE_ROWS {
-                        return rows;
-                    }
-                } else {
-                    row.clear();
+                if !push_cell(
+                    &mut row,
+                    &mut cell,
+                    &mut total_bytes,
+                    &mut skip_rest_of_row,
+                    &mut truncated,
+                ) {
+                    break;
+                }
+                if !finish_row(&mut rows, &mut row, &mut skip_rest_of_row, &mut truncated) {
+                    break;
                 }
             }
             '\n' => {
-                row.push(cell.trim().to_string());
-                cell.clear();
-                if row.iter().any(|c| !c.is_empty()) {
-                    rows.push(std::mem::take(&mut row));
-                    if rows.len() >= MAX_TABLE_ROWS {
-                        return rows;
-                    }
-                } else {
-                    row.clear();
+                if !push_cell(
+                    &mut row,
+                    &mut cell,
+                    &mut total_bytes,
+                    &mut skip_rest_of_row,
+                    &mut truncated,
+                ) {
+                    break;
+                }
+                if !finish_row(&mut rows, &mut row, &mut skip_rest_of_row, &mut truncated) {
+                    break;
                 }
             }
             _ => {
-                cell.push(ch);
+                if !skip_rest_of_row {
+                    if let Some(cap_bytes) = max_bytes {
+                        if total_bytes
+                            .saturating_add(cell.len())
+                            .saturating_add(ch.len_utf8())
+                            > cap_bytes
+                        {
+                            truncated = true;
+                            break;
+                        }
+                    }
+                    cell.push(ch);
+                }
             }
         }
     }
 
-    if !cell.is_empty() || !row.is_empty() {
-        row.push(cell.trim().to_string());
-        if row.iter().any(|c| !c.is_empty()) && rows.len() < MAX_TABLE_ROWS {
-            rows.push(row);
+    if (!cell.is_empty() || !row.is_empty()) && !truncated {
+        if push_cell(
+            &mut row,
+            &mut cell,
+            &mut total_bytes,
+            &mut skip_rest_of_row,
+            &mut truncated,
+        ) {
+            let _ = finish_row(&mut rows, &mut row, &mut skip_rest_of_row, &mut truncated);
+        }
+    } else if !cell.is_empty() || !row.is_empty() {
+        // Handle final truncated row cleanly without discarding already parsed cells if under row cap.
+        let can_push = max_rows.is_none_or(|cap| rows.len() < cap);
+        if can_push && !skip_rest_of_row {
+            let can_add_col = max_cols.is_none_or(|cap| row.len() < cap);
+            if can_add_col && !cell.is_empty() {
+                row.push(cell);
+            }
+            if !row.is_empty() {
+                rows.push(row);
+            }
         }
     }
 
-    rows
+    (rows, truncated)
+}
+
+/// Parse RFC 4180 CSV content handling quoted fields, escaped quotes (`""`), and CRLF/LF.
+/// Caps output at bounded display table limits while preserving raw cell whitespace and empty records.
+#[must_use]
+pub fn parse_csv_rows(input: &str) -> Vec<Vec<String>> {
+    parse_csv_rows_bounded(
+        input,
+        Some(MAX_TABLE_ROWS),
+        Some(MAX_TABLE_COLS),
+        Some(MAX_TABLE_BYTES),
+    )
+    .0
 }
 
 fn build_structured_table(
     title: String,
     page_number: u32,
     raw_rows: Vec<Vec<String>>,
+    initial_truncated: bool,
 ) -> Option<StructuredTable> {
-    let mut non_empty: Vec<Vec<String>> = raw_rows
-        .into_iter()
-        .filter(|r| r.iter().any(|c| !c.trim().is_empty()))
-        .take(MAX_TABLE_ROWS)
-        .collect();
-    if non_empty.is_empty() {
+    if raw_rows.is_empty() {
         return None;
     }
-    let width = non_empty.iter().map(Vec::len).max().unwrap_or(0);
-    for r in &mut non_empty {
-        if r.len() < width {
-            r.resize(width, String::new());
+    let mut truncated = initial_truncated;
+    let mut bounded_rows: Vec<Vec<String>> = Vec::with_capacity(raw_rows.len().min(MAX_TABLE_ROWS));
+    let mut total_bytes = 0_usize;
+    let mut max_width = 0_usize;
+
+    for mut row in raw_rows {
+        if bounded_rows.len() >= MAX_TABLE_ROWS {
+            truncated = true;
+            break;
+        }
+        if row.len() > MAX_TABLE_COLS {
+            row.truncate(MAX_TABLE_COLS);
+            truncated = true;
+        }
+        let next_width = max_width.max(row.len());
+        let next_row_count = bounded_rows.len() + 1;
+        if next_width > 0 && next_row_count.saturating_mul(next_width) > MAX_TABLE_CELLS {
+            truncated = true;
+            break;
+        }
+        let row_bytes: usize = row.iter().map(String::len).sum();
+        if total_bytes.saturating_add(row_bytes) > MAX_TABLE_BYTES {
+            truncated = true;
+            break;
+        }
+        total_bytes = total_bytes.saturating_add(row_bytes);
+        max_width = next_width;
+        bounded_rows.push(row);
+    }
+
+    if bounded_rows.is_empty() {
+        return None;
+    }
+    for r in &mut bounded_rows {
+        if r.len() < max_width {
+            r.resize(max_width, String::new());
         }
     }
-    let headers = non_empty.remove(0);
+    let headers = bounded_rows.remove(0);
     Some(StructuredTable {
         title,
         page_number,
         headers,
-        rows: non_empty,
+        rows: bounded_rows,
+        truncated,
     })
 }
 
@@ -664,9 +886,12 @@ fn extract_docx(bytes: &[u8]) -> CoreResult<(Vec<OcrPageResult>, Vec<StructuredT
                 "w:tbl" => {
                     if table_depth == 1 {
                         let title = format!("Table {}", tables.len() + 1);
-                        if let Some(table) =
-                            build_structured_table(title, 1, std::mem::take(&mut current_table))
-                        {
+                        if let Some(table) = build_structured_table(
+                            title,
+                            1,
+                            std::mem::take(&mut current_table),
+                            false,
+                        ) {
                             tables.push(table);
                         }
                     }
@@ -711,15 +936,23 @@ fn extract_spreadsheet(
             bytes
         };
         let raw = String::from_utf8_lossy(slice);
-        let parsed_rows = parse_csv_rows(&raw);
-        let text = parsed_rows
+        let (index_rows, _) =
+            parse_csv_rows_bounded(&raw, None, None, Some(MAX_TEXT_PREVIEW_BYTES));
+        let text = index_rows
             .iter()
             .map(|r| r.join(" | "))
             .collect::<Vec<_>>()
             .join("\n");
-        let tables = build_structured_table(filename.to_string(), 1, parsed_rows)
-            .into_iter()
-            .collect();
+        let (display_rows, display_truncated) = parse_csv_rows_bounded(
+            &raw,
+            Some(MAX_TABLE_ROWS),
+            Some(MAX_TABLE_COLS),
+            Some(MAX_TABLE_BYTES),
+        );
+        let tables =
+            build_structured_table(filename.to_string(), 1, display_rows, display_truncated)
+                .into_iter()
+                .collect();
         return Ok((
             vec![OcrPageResult {
                 page_number: 1,
@@ -729,7 +962,7 @@ fn extract_spreadsheet(
                 extraction_method: "structured_table".to_string(),
                 duration_ms: 0,
                 text_angle_deg: None,
-                full_text: text.trim().to_string(),
+                full_text: text,
                 lines: Vec::new(),
             }],
             tables,
@@ -745,15 +978,20 @@ fn extract_spreadsheet(
         if let Ok(range) = workbook.worksheet_range(&name) {
             let mut text = format!("# Sheet: {name}\n");
             let mut sheet_rows: Vec<Vec<String>> = Vec::new();
-            for row in range.rows().take(1000) {
+            let mut sheet_truncated = false;
+            for (row_idx, row) in range.rows().take(1000).enumerate() {
                 let cells: Vec<String> = row.iter().map(|c| c.to_string()).collect();
                 text.push_str(&cells.join("\t"));
                 text.push('\n');
-                if sheet_rows.len() < MAX_TABLE_ROWS {
+                if row_idx < MAX_TABLE_ROWS {
                     sheet_rows.push(cells);
+                } else {
+                    sheet_truncated = true;
                 }
             }
-            if let Some(table) = build_structured_table(name, page_number, sheet_rows) {
+            if let Some(table) =
+                build_structured_table(name, page_number, sheet_rows, sheet_truncated)
+            {
                 tables.push(table);
             }
             pages.push(OcrPageResult {

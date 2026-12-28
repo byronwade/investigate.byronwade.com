@@ -35,10 +35,19 @@ describe('MediaProbeArtifact', () => {
     const user = userEvent.setup();
     render(<MediaProbeArtifact caseId="case-1" artifact={buildMediaArtifact()} />);
 
+    const sourceA = screen.getByLabelText(/Source A/i);
+    const sourceB = screen.getByLabelText(/Source B/i);
+    const tzSelect = screen.getByLabelText(/Timezone certainty/i);
     const offsetInput = screen.getByLabelText(/Clock B offset/i);
     const uncertaintyInput = screen.getByLabelText(/Clock B uncertainty/i);
     const travelInput = screen.getByLabelText(/Required travel gap/i);
     const evalBtn = screen.getByRole('button', { name: /Evaluate interval alibi/i });
+
+    expect(sourceA).toHaveValue('0');
+    expect(sourceB).toHaveValue('1');
+    expect(tzSelect).toHaveValue('explicit_utc');
+    expect(travelInput).toHaveValue(0);
+    expect(screen.getByText(/Clock-skew interval calibration/i)).toBeInTheDocument();
 
     await user.clear(offsetInput);
     await user.type(offsetInput, '300000');

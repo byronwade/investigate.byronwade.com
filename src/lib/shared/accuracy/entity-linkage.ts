@@ -104,28 +104,44 @@ function normalizeOcrString(input: string): string {
     .replace(/[1l]/g, 'i')
     .replace(/5/g, 's')
     .replace(/8/g, 'b')
-    .replace(/[^a-z\s]/g, ' ')
+    .replace(/[^\p{L}\s]/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
 
 export function ocrNormalizedSimilarity(a: string, b: string): number {
-  return jaroWinklerSimilarity(normalizeOcrString(a), normalizeOcrString(b));
+  const normA = normalizeOcrString(a);
+  const normB = normalizeOcrString(b);
+  if (normA.length === 0 || normB.length === 0) {
+    return 0;
+  }
+  return jaroWinklerSimilarity(normA, normB);
+}
+
+function nonEmptyTrimmed(value: string | undefined): string | undefined {
+  if (value === undefined) {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
 }
 
 export function checkMustNotLink(a: EntityMention, b: EntityMention): string[] {
   const reasons: string[] = [];
 
+  const idA = nonEmptyTrimmed(a.verifiedIdentifier);
+  const idB = nonEmptyTrimmed(b.verifiedIdentifier);
+  const kindA = nonEmptyTrimmed(a.identifierKind);
+  const kindB = nonEmptyTrimmed(b.identifierKind);
   if (
-    a.verifiedIdentifier !== undefined &&
-    b.verifiedIdentifier !== undefined &&
-    a.verifiedIdentifier.trim().length > 0 &&
-    b.verifiedIdentifier.trim().length > 0 &&
-    a.identifierKind !== undefined &&
-    a.identifierKind === b.identifierKind &&
-    a.verifiedIdentifier.trim().toUpperCase() !== b.verifiedIdentifier.trim().toUpperCase()
+    idA !== undefined &&
+    idB !== undefined &&
+    kindA !== undefined &&
+    kindB !== undefined &&
+    kindA === kindB &&
+    idA.toUpperCase() !== idB.toUpperCase()
   ) {
-    reasons.push(`distinct_verified_id:${a.identifierKind}`);
+    reasons.push(`distinct_verified_id:${kindA}`);
   }
 
   if (
@@ -156,14 +172,19 @@ export function scoreEntityPair(a: EntityMention, b: EntityMention): CandidateLi
   const mustNotLinkReasons = checkMustNotLink(a, b);
   const fieldWeights: FieldWeight[] = [];
 
+  const idA = nonEmptyTrimmed(a.verifiedIdentifier);
+  const idB = nonEmptyTrimmed(b.verifiedIdentifier);
+  const kindA = nonEmptyTrimmed(a.identifierKind);
+  const kindB = nonEmptyTrimmed(b.identifierKind);
   const exactIdMatch =
-    a.verifiedIdentifier !== undefined &&
-    b.verifiedIdentifier !== undefined &&
-    a.verifiedIdentifier.trim().length > 0 &&
-    a.identifierKind === b.identifierKind &&
-    a.verifiedIdentifier.trim().toUpperCase() === b.verifiedIdentifier.trim().toUpperCase();
+    idA !== undefined &&
+    idB !== undefined &&
+    kindA !== undefined &&
+    kindB !== undefined &&
+    kindA === kindB &&
+    idA.toUpperCase() === idB.toUpperCase();
 
-  if (a.verifiedIdentifier !== undefined && b.verifiedIdentifier !== undefined) {
+  if (idA !== undefined && idB !== undefined) {
     fieldWeights.push({
       field: 'identifier',
       similarity: exactIdMatch ? 1 : 0,

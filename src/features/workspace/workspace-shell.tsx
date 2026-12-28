@@ -3,7 +3,7 @@
 import { List } from '@phosphor-icons/react/dist/csr/List';
 import { X } from '@phosphor-icons/react/dist/csr/X';
 import type * as React from 'react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { Button } from '#/components/ui/button';
 import { desktopBridge, isTauriRuntime } from '#/lib/client/tauri-bridge';
@@ -56,6 +56,7 @@ export function WorkspaceShell(): React.JSX.Element {
   const [searchOpen, setSearchOpen] = useState(false);
   const [artifactFullscreen, setArtifactFullscreen] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
+  const refreshSeqRef = useRef(0);
 
   const showStatus = useCallback((msg: string) => {
     setStatusMsg(msg);
@@ -73,6 +74,7 @@ export function WorkspaceShell(): React.JSX.Element {
   }, []);
 
   const refreshCaseData = useCallback(async (cid: string) => {
+    const reqSeq = ++refreshSeqRef.current;
     const [subj, ev, convos, arts, aud, fnds] = await Promise.all([
       desktopBridge.listSubjects(cid),
       desktopBridge.listEvidence(cid),
@@ -81,6 +83,7 @@ export function WorkspaceShell(): React.JSX.Element {
       desktopBridge.listAuditRecords(cid, 100),
       desktopBridge.listCaseFindings(cid),
     ]);
+    if (reqSeq !== refreshSeqRef.current) return;
     setSubjects(subj);
     setEvidence(ev);
     setConversations(convos);
@@ -91,6 +94,7 @@ export function WorkspaceShell(): React.JSX.Element {
     if (convos[0]) {
       setActiveConvoId(convos[0].id);
       const msgs = await desktopBridge.getConversationMessages(convos[0].id);
+      if (reqSeq !== refreshSeqRef.current) return;
       setMessages(msgs);
     } else {
       setActiveConvoId(null);
@@ -168,6 +172,14 @@ export function WorkspaceShell(): React.JSX.Element {
       setActiveCaseId(cid);
       setAttachedIds([]);
       setActiveArtifactId(null);
+      setSubjects([]);
+      setEvidence([]);
+      setConversations([]);
+      setActiveConvoId(null);
+      setMessages([]);
+      setArtifacts([]);
+      setAudit([]);
+      setFindings([]);
       await refreshCaseData(cid);
       setMobileDrawerOpen(false);
     } catch (err) {
@@ -274,8 +286,8 @@ export function WorkspaceShell(): React.JSX.Element {
     }
   };
 
-  const handleOpenEvidenceArtifact = async (evidenceId: string) => {
-    if (!activeCaseId) return;
+  const handleOpenEvidenceArtifact = async (evidenceId: string): Promise<boolean> => {
+    if (!activeCaseId) return false;
     try {
       const item = evidenceMap.get(evidenceId);
       const kind =
@@ -287,8 +299,10 @@ export function WorkspaceShell(): React.JSX.Element {
       const art = await desktopBridge.openArtifactForEvidence(activeCaseId, evidenceId, kind);
       upsertArtifacts([art]);
       setSection('chat');
+      return true;
     } catch (err) {
       showStatus(err instanceof Error ? err.message : 'Failed to open artifact');
+      return false;
     }
   };
 
@@ -380,13 +394,21 @@ export function WorkspaceShell(): React.JSX.Element {
 
   const handleRecordHumanReview = async (input: HumanReviewInputDto) => {
     const finding = await desktopBridge.recordHumanReview(input);
-    const [aud, fnds] = await Promise.all([
-      desktopBridge.listAuditRecords(input.caseId, 100),
-      desktopBridge.listCaseFindings(input.caseId),
-    ]);
-    setAudit(aud);
-    setFindings(fnds);
-    showStatus(`Recorded human review finding (${finding.epistemicStatus})`);
+    try {
+      const [aud, fnds] = await Promise.all([
+        desktopBridge.listAuditRecords(input.caseId, 100),
+        desktopBridge.listCaseFindings(input.caseId),
+      ]);
+      setAudit(aud);
+      setFindings(fnds);
+      showStatus(`Recorded human review finding (${finding.epistemicStatus})`);
+    } catch (refreshErr) {
+      showStatus(
+        `Review recorded (${finding.epistemicStatus}), but ledger refresh failed: ${
+          refreshErr instanceof Error ? refreshErr.message : 'unknown error'
+        }`,
+      );
+    }
     return finding;
   };
 
@@ -503,9 +525,7 @@ export function WorkspaceShell(): React.JSX.Element {
                 }
                 onSend={handleSend}
                 onCancel={handleCancel}
-                onOpenEvidenceCitation={(id) => {
-                  void handleOpenEvidenceArtifact(id);
-                }}
+                onOpenEvidenceCitation={(id) => handleOpenEvidenceArtifact(id)}
                 onRecordHumanReview={handleRecordHumanReview}
               />
             ) : (

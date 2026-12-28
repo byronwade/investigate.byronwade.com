@@ -39,7 +39,14 @@ export function fitSplitConformal(
   }
 
   const sorted = [...calibrationNonconformityScores].sort((a, b) => a - b);
-  const rank = Math.min(Math.ceil((n + 1) * (1 - alpha)), n);
+  const rank = Math.ceil((n + 1) * (1 - alpha));
+  if (rank > n) {
+    return {
+      alpha,
+      quantileThreshold: Number.POSITIVE_INFINITY,
+      sampleCount: n,
+    };
+  }
   const threshold = sorted[rank - 1];
   if (threshold === undefined) {
     throw new RangeError('unable to compute conformal quantile threshold');

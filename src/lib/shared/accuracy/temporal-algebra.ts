@@ -90,10 +90,10 @@ export function calibrateTimestamp(ts: UncertainTimestamp): CalibratedInterval {
 
 export function allenRelation(a: CalibratedInterval, b: CalibratedInterval): AllenRelation {
   if (a.maxMs < b.minMs) return 'before';
-  if (a.maxMs === b.minMs) return 'meets';
   if (a.minMs > b.maxMs) return 'after';
-  if (a.minMs === b.maxMs) return 'met_by';
   if (a.minMs === b.minMs && a.maxMs === b.maxMs) return 'equals';
+  if (a.maxMs === b.minMs) return 'meets';
+  if (a.minMs === b.maxMs) return 'met_by';
   if (a.minMs === b.minMs && a.maxMs < b.maxMs) return 'starts';
   if (a.minMs === b.minMs && a.maxMs > b.maxMs) return 'started_by';
   if (a.minMs > b.minMs && a.maxMs === b.maxMs) return 'finishes';
@@ -179,8 +179,17 @@ function inconsistencyWeight(cell: AchCell | undefined): number {
 }
 
 export function evaluateAchMatrix(input: AchMatrixInput): AchMatrixResult {
-  const inconsistencyScores: Record<string, number> = {};
+  const uniqueHypotheses: string[] = [];
+  const seen = new Set<string>();
   for (const h of input.hypotheses) {
+    if (!seen.has(h)) {
+      seen.add(h);
+      uniqueHypotheses.push(h);
+    }
+  }
+
+  const inconsistencyScores: Record<string, number> = {};
+  for (const h of uniqueHypotheses) {
     inconsistencyScores[h] = 0;
   }
 
@@ -188,7 +197,7 @@ export function evaluateAchMatrix(input: AchMatrixInput): AchMatrixResult {
 
   for (const item of input.evidenceItems) {
     const nonNeutralRatings = new Set<AchCell>();
-    for (const h of input.hypotheses) {
+    for (const h of uniqueHypotheses) {
       const rating = item.ratings[h];
       inconsistencyScores[h] = (inconsistencyScores[h] ?? 0) + inconsistencyWeight(rating);
       if (rating !== undefined && rating !== 'neutral') {
@@ -202,7 +211,7 @@ export function evaluateAchMatrix(input: AchMatrixInput): AchMatrixResult {
 
   let leastInconsistentHypothesis: string | null = null;
   let bestScore = Number.POSITIVE_INFINITY;
-  for (const h of input.hypotheses) {
+  for (const h of uniqueHypotheses) {
     const score = inconsistencyScores[h] ?? 0;
     if (score < bestScore) {
       bestScore = score;

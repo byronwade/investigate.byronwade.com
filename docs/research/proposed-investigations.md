@@ -1,7 +1,7 @@
 # Proposed Investigate Research Protocols (`INV-RES-0002` – `INV-RES-0009`)
 
-**Maturity:** Proposal / Registration Drafts — Zero Local Runs Executed Yet  
-**Date:** 2026-12-27  
+**Maturity:** Proposal / Registration Drafts — Zero Local Runs Executed Yet
+**Date:** 2026-12-27
 **Companion Architecture Blueprint:** [investigator-data-accuracy-blueprint.md](./investigator-data-accuracy-blueprint.md)
 
 ## Governance & Merge-Safety Note

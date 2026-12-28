@@ -9,7 +9,7 @@ use investigate_core::{
     EvidenceItem, ExecutionStep, FindingRecord, MediaKind, OcrDocumentResult, OcrStatus,
     SensitivityLevel, SubjectRecord, WorkspaceArtifact,
 };
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -468,6 +468,37 @@ impl Database {
         }
     }
 
+    pub fn list_all_ocr_results_with_evidence(
+        &self,
+    ) -> CoreResult<Vec<(EvidenceItem, OcrDocumentResult)>> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT e.id, e.case_id, e.original_filename, e.mime_type, e.byte_size, e.blake3_hex, e.sha256_hex,
+                        e.vault_rel_path, e.media_kind, e.sensitivity, e.custody_state, e.collected_at, e.collected_by,
+                        e.source_attribution, e.metadata_json, e.perceptual_hash, e.ocr_status, e.is_synthetic_demo, e.created_at,
+                        o.payload_json
+                 FROM ocr_results o
+                 INNER JOIN evidence_items e ON e.id = o.evidence_id
+                 ORDER BY e.created_at ASC",
+            )
+            .map_err(|e| CoreError::Internal(format!("prepare list_all_ocr_results: {e}")))?;
+        let rows = stmt
+            .query_map([], |row| {
+                let item = map_evidence_row(row)?;
+                let payload_s: String = row.get(19)?;
+                Ok((item, payload_s))
+            })
+            .map_err(|e| CoreError::Internal(format!("query list_all_ocr_results: {e}")))?;
+        let raw = collect_rows(rows)?;
+        let mut out = Vec::with_capacity(raw.len());
+        for (item, payload_s) in raw {
+            let ocr_doc: OcrDocumentResult = serde_json::from_str(&payload_s)?;
+            out.push((item, ocr_doc));
+        }
+        Ok(out)
+    }
+
     pub fn append_custody_event(
         &self,
         case_id: &str,
@@ -754,6 +785,126 @@ impl Database {
         Ok(())
     }
 
+    pub fn has_evidence_view_receipt(
+        &self,
+        case_id: &str,
+        actor: &str,
+        evidence_id: &str,
+    ) -> CoreResult<bool> {
+        let conn = self.lock()?;
+        let found: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM audit_log
+                 WHERE case_id = ?1 AND actor = ?2 AND resource = ?3 AND outcome = 'ok'
+                   AND action IN ('open_artifact', 'read_evidence', 'preview_evidence')
+                 LIMIT 1",
+                params![case_id, actor, evidence_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| CoreError::Internal(format!("has_evidence_view_receipt: {e}")))?;
+        Ok(found.is_some())
+    }
+
+    pub fn record_human_review_atomic(
+        &self,
+        finding: &FindingRecord,
+        message_id: &str,
+        rationale_sha256: &str,
+    ) -> CoreResult<AuditRecord> {
+        let conn = self.lock()?;
+        let tx = rusqlite::Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)
+            .map_err(|e| CoreError::Internal(format!("begin review tx: {e}")))?;
+
+        tx.execute(
+            "INSERT INTO findings (id, case_id, summary, epistemic_status, evidence_ids_json, methodology, created_by, requires_human_review, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(id) DO UPDATE SET
+               summary = excluded.summary,
+               epistemic_status = excluded.epistemic_status,
+               evidence_ids_json = excluded.evidence_ids_json,
+               methodology = excluded.methodology,
+               created_by = excluded.created_by,
+               requires_human_review = excluded.requires_human_review,
+               created_at = excluded.created_at",
+            params![
+                finding.id,
+                finding.case_id,
+                finding.summary,
+                serde_json::to_string(&finding.epistemic_status)?,
+                serde_json::to_string(&finding.evidence_ids)?,
+                finding.methodology,
+                finding.created_by,
+                i32::from(finding.requires_human_review),
+                finding.created_at.to_rfc3339(),
+            ],
+        )
+        .map_err(|e| CoreError::Internal(format!("upsert review finding: {e}")))?;
+
+        let prev_hash: String = tx
+            .query_row(
+                "SELECT record_hash FROM audit_log ORDER BY seq DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| CoreError::Internal(format!("prev audit hash tx: {e}")))?
+            .unwrap_or_else(|| GENESIS_HASH.to_string());
+
+        let id = Uuid::new_v4().to_string();
+        let timestamp = Utc::now();
+        let ts = timestamp.to_rfc3339();
+        let details_json = serde_json::json!({
+            "findingId": finding.id,
+            "epistemicStatus": finding.epistemic_status,
+            "evidenceIds": finding.evidence_ids,
+            "rationaleSha256": rationale_sha256,
+        });
+        let details_s = serde_json::to_string(&details_json)?;
+        let action = "record_human_review";
+        let outcome = "ok";
+        let payload = format!(
+            "{}|{}|{action}|{message_id}|{outcome}|{details_s}|{ts}",
+            finding.case_id, finding.created_by
+        );
+        let record_hash = compute_chain_hash(&prev_hash, &payload);
+
+        tx.execute(
+            "INSERT INTO audit_log (id, case_id, actor, action, resource, outcome, details_json, prev_hash, record_hash, timestamp)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                id,
+                Some(&finding.case_id),
+                finding.created_by,
+                action,
+                message_id,
+                outcome,
+                details_s,
+                prev_hash,
+                record_hash,
+                ts,
+            ],
+        )
+        .map_err(|e| CoreError::Internal(format!("insert review audit tx: {e}")))?;
+        let seq = tx.last_insert_rowid();
+        tx.commit()
+            .map_err(|e| CoreError::Internal(format!("commit review tx: {e}")))?;
+
+        Ok(AuditRecord {
+            seq,
+            id,
+            case_id: Some(finding.case_id.clone()),
+            actor: finding.created_by.clone(),
+            action: action.to_string(),
+            resource: message_id.to_string(),
+            outcome: outcome.to_string(),
+            details_json,
+            prev_hash,
+            record_hash,
+            timestamp,
+        })
+    }
+
     pub fn list_findings(&self, case_id: &str) -> CoreResult<Vec<FindingRecord>> {
         let conn = self.lock()?;
         let mut stmt = conn
@@ -873,6 +1024,19 @@ impl Database {
         Ok(())
     }
 
+    pub fn get_message(&self, message_id: &str) -> CoreResult<ChatMessage> {
+        let conn = self.lock()?;
+        conn.query_row(
+            "SELECT id, conversation_id, role, content, steps_json, citations_json, epistemic_status, created_at
+             FROM messages WHERE id = ?1",
+            params![message_id],
+            map_message_row,
+        )
+        .optional()
+        .map_err(|e| CoreError::Internal(format!("get_message: {e}")))?
+        .ok_or_else(|| CoreError::NotFound(format!("message '{message_id}' not found")))
+    }
+
     pub fn list_messages(&self, conversation_id: &str) -> CoreResult<Vec<ChatMessage>> {
         let conn = self.lock()?;
         let mut stmt = conn
@@ -882,24 +1046,7 @@ impl Database {
             )
             .map_err(|e| CoreError::Internal(format!("prepare list_messages: {e}")))?;
         let rows = stmt
-            .query_map(params![conversation_id], |row| {
-                let steps_s: String = row.get(4)?;
-                let cites_s: String = row.get(5)?;
-                let ep_s: Option<String> = row.get(6)?;
-                let c_s: String = row.get(7)?;
-                Ok(ChatMessage {
-                    id: row.get(0)?,
-                    conversation_id: row.get(1)?,
-                    role: row.get(2)?,
-                    content: row.get(3)?,
-                    steps: parse_json_col::<Vec<ExecutionStep>>(&steps_s, Vec::new()),
-                    citations: parse_json_col::<Vec<String>>(&cites_s, Vec::new()),
-                    epistemic_status: ep_s
-                        .as_deref()
-                        .and_then(|s| serde_json::from_str::<EpistemicStatus>(s).ok()),
-                    created_at: parse_dt(&c_s),
-                })
-            })
+            .query_map(params![conversation_id], map_message_row)
             .map_err(|e| CoreError::Internal(format!("query list_messages: {e}")))?;
         collect_rows(rows)
     }
@@ -1291,6 +1438,25 @@ impl Database {
         .map_err(|e| CoreError::Internal(format!("tamper audit test: {e}")))?;
         Ok(())
     }
+}
+
+fn map_message_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatMessage> {
+    let steps_s: String = row.get(4)?;
+    let cites_s: String = row.get(5)?;
+    let ep_s: Option<String> = row.get(6)?;
+    let c_s: String = row.get(7)?;
+    Ok(ChatMessage {
+        id: row.get(0)?,
+        conversation_id: row.get(1)?,
+        role: row.get(2)?,
+        content: row.get(3)?,
+        steps: parse_json_col::<Vec<ExecutionStep>>(&steps_s, Vec::new()),
+        citations: parse_json_col::<Vec<String>>(&cites_s, Vec::new()),
+        epistemic_status: ep_s
+            .as_deref()
+            .and_then(|s| serde_json::from_str::<EpistemicStatus>(s).ok()),
+        created_at: parse_dt(&c_s),
+    })
 }
 
 fn map_derived_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<DerivedArtifact> {

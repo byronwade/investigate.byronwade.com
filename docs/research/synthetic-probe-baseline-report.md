@@ -1,6 +1,6 @@
 # Synthetic Probe Baseline Report (`investigate-accuracy-synthetic-probes-v1`)
 
-> **Epistemic Disclaimer (`[Measured — Synthetic Offline Control Panel Only]`)**  
+> **Epistemic Disclaimer (`[Measured — Synthetic Offline Control Panel Only]`)**
 > Consistent with `RESEARCH.md` Rule 4, every number below was generated strictly from a deterministic offline synthetic LCG control panel running pure TypeScript logic in `src/lib/shared/accuracy/`. These results validate deterministic implementation invariants and paired synthetic hypotheses **only**. They are **not** operational forensic accuracy claims, do **not** reflect real-world CJI or case documents, and do **not** authorize product claims without external/public-benchmark runs (`OmniDocBench`, `BEIR`, `ContractNLI`, `AgentDojo`-style suites, real noisy speech) and independent review.
 
 ## Reproducibility Record

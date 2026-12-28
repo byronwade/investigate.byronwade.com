@@ -152,7 +152,7 @@ fn normalize_ocr_string(input: &str) -> String {
             '1' | 'l' => 'i',
             '5' => 's',
             '8' => 'b',
-            c if c.is_ascii_lowercase() => c,
+            c if c.is_alphabetic() => c,
             _ => ' ',
         };
         if mapped == ' ' {
@@ -171,7 +171,12 @@ fn normalize_ocr_string(input: &str) -> String {
 /// Compute Jaro-Winkler similarity after canonicalizing common OCR homoglyphs
 /// (`0->o`, `1/l->i`, `5->s`, `8->b`).
 pub fn ocr_normalized_similarity(a: &str, b: &str) -> f64 {
-    jaro_winkler_similarity(&normalize_ocr_string(a), &normalize_ocr_string(b))
+    let norm_a = normalize_ocr_string(a);
+    let norm_b = normalize_ocr_string(b);
+    if norm_a.is_empty() || norm_b.is_empty() {
+        return 0.0;
+    }
+    jaro_winkler_similarity(&norm_a, &norm_b)
 }
 
 fn non_empty_trimmed(opt: Option<&String>) -> Option<&str> {
@@ -187,8 +192,8 @@ pub fn check_must_not_link(a: &EntityMention, b: &EntityMention) -> Vec<String> 
     if let (Some(id_a), Some(id_b), Some(kind_a), Some(kind_b)) = (
         non_empty_trimmed(a.verified_identifier.as_ref()),
         non_empty_trimmed(b.verified_identifier.as_ref()),
-        a.identifier_kind.as_deref(),
-        b.identifier_kind.as_deref(),
+        non_empty_trimmed(a.identifier_kind.as_ref()),
+        non_empty_trimmed(b.identifier_kind.as_ref()),
     ) {
         if kind_a == kind_b && !id_a.eq_ignore_ascii_case(id_b) {
             reasons.push(format!("distinct_verified_id:{kind_a}"));
@@ -225,8 +230,8 @@ pub fn score_entity_pair(a: &EntityMention, b: &EntityMention) -> CandidateLink 
     let exact_id_match = match (
         non_empty_trimmed(a.verified_identifier.as_ref()),
         non_empty_trimmed(b.verified_identifier.as_ref()),
-        a.identifier_kind.as_deref(),
-        b.identifier_kind.as_deref(),
+        non_empty_trimmed(a.identifier_kind.as_ref()),
+        non_empty_trimmed(b.identifier_kind.as_ref()),
     ) {
         (Some(id_a), Some(id_b), Some(kind_a), Some(kind_b)) => {
             kind_a == kind_b && id_a.eq_ignore_ascii_case(id_b)
@@ -234,7 +239,9 @@ pub fn score_entity_pair(a: &EntityMention, b: &EntityMention) -> CandidateLink 
         _ => false,
     };
 
-    if a.verified_identifier.is_some() && b.verified_identifier.is_some() {
+    if non_empty_trimmed(a.verified_identifier.as_ref()).is_some()
+        && non_empty_trimmed(b.verified_identifier.as_ref()).is_some()
+    {
         field_weights.push(FieldWeight {
             field: "identifier".to_string(),
             similarity: if exact_id_match { 1.0 } else { 0.0 },

@@ -35,6 +35,21 @@ describe('conformal-calibration', () => {
     expect(empty.action).toBe('abstain_empty');
   });
 
+  it('returns +Infinity threshold when finite-sample rank exceeds sample count', () => {
+    const cal = fitSplitConformal([0.2], 0.05);
+    expect(cal.quantileThreshold).toBe(Number.POSITIVE_INFINITY);
+    expect(cal.sampleCount).toBe(1);
+    const review = predictConformalSet(
+      [
+        { label: 'A', nonconformityScore: 0.1 },
+        { label: 'B', nonconformityScore: 0.99 },
+      ],
+      cal,
+    );
+    expect(review.action).toBe('human_review_set');
+    expect(review.predictionSet).toEqual(['A', 'B']);
+  });
+
   it('rejects invalid alpha and empty calibration sets', () => {
     expect(() => fitSplitConformal([], 0.1)).toThrow(RangeError);
     expect(() => fitSplitConformal([0.2], 0)).toThrow(RangeError);

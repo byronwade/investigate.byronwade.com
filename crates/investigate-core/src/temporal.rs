@@ -151,17 +151,17 @@ pub fn allen_relation(a: &CalibratedInterval, b: &CalibratedInterval) -> AllenRe
     if a.max_ms < b.min_ms {
         return AllenRelation::Before;
     }
-    if a.max_ms == b.min_ms {
-        return AllenRelation::Meets;
-    }
     if a.min_ms > b.max_ms {
         return AllenRelation::After;
     }
-    if a.min_ms == b.max_ms {
-        return AllenRelation::MetBy;
-    }
     if a.min_ms == b.min_ms && a.max_ms == b.max_ms {
         return AllenRelation::Equals;
+    }
+    if a.max_ms == b.min_ms {
+        return AllenRelation::Meets;
+    }
+    if a.min_ms == b.max_ms {
+        return AllenRelation::MetBy;
     }
     if a.min_ms == b.min_ms && a.max_ms < b.max_ms {
         return AllenRelation::Starts;
@@ -261,17 +261,24 @@ pub fn evaluate_ach_matrix(
     hypotheses: &[String],
     evidence_items: &[AchEvidenceItem],
 ) -> AchMatrixResult {
+    let mut seen = BTreeSet::new();
+    let unique_hypotheses: Vec<&str> = hypotheses
+        .iter()
+        .map(String::as_str)
+        .filter(|h| seen.insert(*h))
+        .collect();
+
     let mut inconsistency_scores: BTreeMap<String, u32> = BTreeMap::new();
-    for h in hypotheses {
-        inconsistency_scores.insert(h.clone(), 0);
+    for h in &unique_hypotheses {
+        inconsistency_scores.insert((*h).to_string(), 0);
     }
 
     let mut diagnostic_evidence_ids = Vec::new();
     for item in evidence_items {
         let mut non_neutral_ratings = BTreeSet::new();
-        for h in hypotheses {
-            let rating = item.ratings.get(h);
-            let entry = inconsistency_scores.entry(h.clone()).or_insert(0);
+        for h in &unique_hypotheses {
+            let rating = item.ratings.get(*h);
+            let entry = inconsistency_scores.entry((*h).to_string()).or_insert(0);
             *entry = entry.saturating_add(inconsistency_weight(rating));
             if let Some(cell) = rating {
                 if *cell != AchCell::Neutral {
@@ -286,11 +293,11 @@ pub fn evaluate_ach_matrix(
 
     let mut least_inconsistent_hypothesis: Option<String> = None;
     let mut best_score = u32::MAX;
-    for h in hypotheses {
-        let score = inconsistency_scores.get(h).copied().unwrap_or(0);
+    for h in &unique_hypotheses {
+        let score = inconsistency_scores.get(*h).copied().unwrap_or(0);
         if score < best_score {
             best_score = score;
-            least_inconsistent_hypothesis = Some(h.clone());
+            least_inconsistent_hypothesis = Some((*h).to_string());
         }
     }
 
