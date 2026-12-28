@@ -3,11 +3,11 @@ use std::sync::Mutex;
 
 use chrono::{DateTime, Utc};
 use investigate_core::{
-    compute_chain_hash, AiProviderConfig, ArtifactAnnotation, ArtifactKind, AuditRecord,
-    CaseRecord, CaseStatus, ChainOfCustodyEvent, ChatMessage, ConversationRecord, CoreError,
-    CoreResult, CustodyState, DerivedArtifact, EpistemicStatus, EvidenceItem, ExecutionStep,
-    FindingRecord, MediaKind, OcrDocumentResult, OcrStatus, SensitivityLevel, SubjectRecord,
-    WorkspaceArtifact,
+    compute_chain_hash, compute_merkle_root_sha256, AiProviderConfig, ArtifactAnnotation,
+    ArtifactKind, AuditRecord, CaseRecord, CaseStatus, ChainOfCustodyEvent, ChatMessage,
+    ConversationRecord, CoreError, CoreResult, CustodyState, DerivedArtifact, EpistemicStatus,
+    EvidenceItem, ExecutionStep, FindingRecord, MediaKind, OcrDocumentResult, OcrStatus,
+    SensitivityLevel, SubjectRecord, WorkspaceArtifact,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,22 @@ pub struct ChainVerificationResult {
     pub detail: String,
 }
 
+/// FRE 902(13)/(14) process-certification metadata embedded in custody exports.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Fre902CertificationSummary {
+    pub rule_basis: String,
+    pub hash_algorithms: Vec<String>,
+    pub merkle_algorithm: String,
+    pub tool_name: String,
+    pub tool_version: String,
+    pub evidence_count: usize,
+    pub custody_event_count: usize,
+    pub custody_chain_valid: bool,
+    pub audit_chain_valid: bool,
+    pub is_synthetic_demo: bool,
+}
+
 /// Exportable chain-of-custody manifest for a case.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,6 +51,16 @@ pub struct CustodyManifest {
     pub derived_artifacts: Vec<DerivedArtifact>,
     pub custody_events: Vec<ChainOfCustodyEvent>,
     pub chain_verification: ChainVerificationResult,
+    #[serde(default)]
+    pub findings: Vec<FindingRecord>,
+    #[serde(default)]
+    pub audit_chain_verification: Option<ChainVerificationResult>,
+    #[serde(default)]
+    pub evidence_merkle_root_sha256: String,
+    #[serde(default)]
+    pub custody_merkle_root_sha256: String,
+    #[serde(default)]
+    pub fre_902_certification: Fre902CertificationSummary,
 }
 
 /// High-performance embedded SQLite database running in WAL mode.
@@ -1006,12 +1032,114 @@ impl Database {
         Ok(())
     }
 
+    pub fn verify_audit_chain(&self) -> CoreResult<ChainVerificationResult> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT seq, case_id, actor, action, resource, outcome, details_json, prev_hash, record_hash, timestamp
+                 FROM audit_log ORDER BY seq ASC",
+            )
+            .map_err(|e| CoreError::Internal(format!("prepare verify_audit_chain: {e}")))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, String>(7)?,
+                    row.get::<_, String>(8)?,
+                    row.get::<_, String>(9)?,
+                ))
+            })
+            .map_err(|e| CoreError::Internal(format!("query verify_audit_chain: {e}")))?;
+        let raw_events = collect_rows(rows)?;
+        let mut expected_prev = GENESIS_HASH.to_string();
+        for (
+            seq,
+            case_id,
+            actor,
+            action,
+            resource,
+            outcome,
+            details_s,
+            prev_hash,
+            record_hash,
+            ts,
+        ) in &raw_events
+        {
+            if prev_hash != &expected_prev {
+                return Ok(ChainVerificationResult {
+                    valid: false,
+                    event_count: raw_events.len(),
+                    broken_at_seq: Some(*seq),
+                    detail: format!("Audit prev_hash mismatch at seq {seq}"),
+                });
+            }
+            let payload = format!(
+                "{}|{actor}|{action}|{resource}|{outcome}|{details_s}|{ts}",
+                case_id.as_deref().unwrap_or("")
+            );
+            let recomputed = compute_chain_hash(prev_hash, &payload);
+            if &recomputed != record_hash {
+                return Ok(ChainVerificationResult {
+                    valid: false,
+                    event_count: raw_events.len(),
+                    broken_at_seq: Some(*seq),
+                    detail: format!("Audit record_hash mismatch at seq {seq} — tampering detected"),
+                });
+            }
+            expected_prev = record_hash.clone();
+        }
+        Ok(ChainVerificationResult {
+            valid: true,
+            event_count: raw_events.len(),
+            broken_at_seq: None,
+            detail: format!("Verified {} hash-chained audit records", raw_events.len()),
+        })
+    }
+
     pub fn export_custody_manifest(&self, case_id: &str) -> CoreResult<CustodyManifest> {
         let case = self.get_case(case_id)?;
         let evidence = self.list_evidence(case_id)?;
         let derived_artifacts = self.list_derived_artifacts(case_id)?;
         let custody_events = self.list_custody_events(case_id, None)?;
         let chain_verification = self.verify_custody_chain(case_id)?;
+        let findings = self.list_findings(case_id)?;
+        let audit_chain_verification = self.verify_audit_chain()?;
+
+        let mut sorted_evidence: Vec<&EvidenceItem> = evidence.iter().collect();
+        sorted_evidence.sort_by(|a, b| a.id.cmp(&b.id));
+        let evidence_leaf_strings: Vec<String> = sorted_evidence
+            .iter()
+            .map(|ev| format!("{}|{}|{}", ev.id, ev.blake3_hex, ev.sha256_hex))
+            .collect();
+        let evidence_leaves: Vec<&[u8]> =
+            evidence_leaf_strings.iter().map(String::as_bytes).collect();
+        let evidence_merkle_root_sha256 = compute_merkle_root_sha256(&evidence_leaves);
+
+        let custody_leaves: Vec<&[u8]> = custody_events
+            .iter()
+            .map(|ev| ev.event_hash.as_bytes())
+            .collect();
+        let custody_merkle_root_sha256 = compute_merkle_root_sha256(&custody_leaves);
+
+        let fre_902_certification = Fre902CertificationSummary {
+            rule_basis: "FRE 902(13)/(14)".to_string(),
+            hash_algorithms: vec!["BLAKE3-256".to_string(), "SHA-256".to_string()],
+            merkle_algorithm: "RFC 9162 SHA-256 MTH".to_string(),
+            tool_name: "investigate-desktop".to_string(),
+            tool_version: env!("CARGO_PKG_VERSION").to_string(),
+            evidence_count: evidence.len(),
+            custody_event_count: custody_events.len(),
+            custody_chain_valid: chain_verification.valid,
+            audit_chain_valid: audit_chain_verification.valid,
+            is_synthetic_demo: case.is_synthetic_demo,
+        };
+
         Ok(CustodyManifest {
             case,
             exported_at: Utc::now(),
@@ -1019,7 +1147,121 @@ impl Database {
             derived_artifacts,
             custody_events,
             chain_verification,
+            findings,
+            audit_chain_verification: Some(audit_chain_verification),
+            evidence_merkle_root_sha256,
+            custody_merkle_root_sha256,
+            fre_902_certification,
         })
+    }
+
+    /// Export a deterministic CASE/UCO JSON-LD graph including RFC 9162 Merkle roots,
+    /// FRE 902(13)/(14) certification metadata, custody actions, and adjudicated findings.
+    pub fn export_case_uco_jsonld(&self, case_id: &str) -> CoreResult<serde_json::Value> {
+        let manifest = self.export_custody_manifest(case_id)?;
+        let mut graph = Vec::with_capacity(
+            1 + manifest.evidence.len() + manifest.custody_events.len() + manifest.findings.len(),
+        );
+
+        graph.push(serde_json::json!({
+            "@id": format!("urn:investigate:case:{}", manifest.case.id),
+            "@type": "case-investigation:Investigation",
+            "uco-core:name": manifest.case.title,
+            "uco-core:description": manifest.case.description,
+            "case-investigation:caseNumber": manifest.case.number,
+            "case-investigation:exportedAt": manifest.exported_at.to_rfc3339(),
+            "case-investigation:evidenceMerkleRootSha256": manifest.evidence_merkle_root_sha256,
+            "case-investigation:custodyMerkleRootSha256": manifest.custody_merkle_root_sha256,
+            "case-investigation:custodyChainValid": manifest.chain_verification.valid,
+            "case-investigation:auditChainValid": manifest
+                .audit_chain_verification
+                .as_ref()
+                .is_some_and(|v| v.valid),
+            "case-investigation:fre902Certification": manifest.fre_902_certification,
+            "uco-core:object": manifest
+                .evidence
+                .iter()
+                .map(|ev| serde_json::json!({ "@id": format!("urn:investigate:evidence:{}", ev.id) }))
+                .collect::<Vec<_>>(),
+        }));
+
+        for ev in &manifest.evidence {
+            graph.push(serde_json::json!({
+                "@id": format!("urn:investigate:evidence:{}", ev.id),
+                "@type": "uco-observable:File",
+                "uco-core:name": ev.original_filename,
+                "uco-observable:mimeType": ev.mime_type,
+                "uco-observable:sizeInBytes": ev.byte_size,
+                "uco-core:createdTime": ev.collected_at.to_rfc3339(),
+                "uco-core:hasFacet": [
+                    {
+                        "@type": "uco-observable:ContentDataFacet",
+                        "uco-observable:hash": [
+                            {
+                                "@type": "uco-types:Hash",
+                                "uco-types:hashMethod": "SHA256",
+                                "uco-types:hashValue": {
+                                    "@type": "xsd:hexBinary",
+                                    "@value": ev.sha256_hex
+                                }
+                            },
+                            {
+                                "@type": "uco-types:Hash",
+                                "uco-types:hashMethod": "BLAKE3",
+                                "uco-types:hashValue": {
+                                    "@type": "xsd:hexBinary",
+                                    "@value": ev.blake3_hex
+                                }
+                            }
+                        ]
+                    }
+                ]
+            }));
+        }
+
+        for event in &manifest.custody_events {
+            graph.push(serde_json::json!({
+                "@id": format!("urn:investigate:custody:{}", event.id),
+                "@type": "case-investigation:InvestigativeAction",
+                "uco-core:name": event.action,
+                "uco-action:performer": event.actor,
+                "uco-core:description": event.notes,
+                "uco-action:startTime": event.timestamp.to_rfc3339(),
+                "uco-action:object": [{ "@id": format!("urn:investigate:evidence:{}", event.evidence_id) }],
+                "case-investigation:prevEventHash": event.prev_event_hash,
+                "case-investigation:eventHash": event.event_hash,
+            }));
+        }
+
+        for finding in &manifest.findings {
+            graph.push(serde_json::json!({
+                "@id": format!("urn:investigate:finding:{}", finding.id),
+                "@type": "uco-core:Annotation",
+                "uco-core:description": finding.summary,
+                "uco-core:createdBy": finding.created_by,
+                "uco-core:createdTime": finding.created_at.to_rfc3339(),
+                "case-investigation:methodology": finding.methodology,
+                "case-investigation:epistemicStatus": finding.epistemic_status,
+                "case-investigation:requiresHumanReview": finding.requires_human_review,
+                "uco-core:object": finding
+                    .evidence_ids
+                    .iter()
+                    .map(|id| serde_json::json!({ "@id": format!("urn:investigate:evidence:{id}") }))
+                    .collect::<Vec<_>>(),
+            }));
+        }
+
+        Ok(serde_json::json!({
+            "@context": {
+                "case-investigation": "https://ontology.caseontology.org/case/investigation/",
+                "uco-core": "https://ontology.unifiedcyberontology.org/uco/core/",
+                "uco-observable": "https://ontology.unifiedcyberontology.org/uco/observable/",
+                "uco-action": "https://ontology.unifiedcyberontology.org/uco/action/",
+                "uco-types": "https://ontology.unifiedcyberontology.org/uco/types/",
+                "xsd": "http://www.w3.org/2001/XMLSchema#"
+            },
+            "@graph": graph
+        }))
     }
 
     /// Test/audit helper used solely in unit tests to simulate DB tampering.
@@ -1031,6 +1273,22 @@ impl Database {
             params![new_note, seq],
         )
         .map_err(|e| CoreError::Internal(format!("tamper test: {e}")))?;
+        Ok(())
+    }
+
+    /// Test/audit helper used solely in unit tests to simulate audit-log tampering.
+    #[cfg(test)]
+    pub(crate) fn tamper_audit_action_for_test(
+        &self,
+        seq: i64,
+        new_action: &str,
+    ) -> CoreResult<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE audit_log SET action = ?1 WHERE seq = ?2",
+            params![new_action, seq],
+        )
+        .map_err(|e| CoreError::Internal(format!("tamper audit test: {e}")))?;
         Ok(())
     }
 }

@@ -500,4 +500,93 @@ mod tests {
         assert_eq!(clusters.len(), 2);
         assert!(clusters.iter().all(|c| c.must_not_link_violations == 0));
     }
+
+    #[test]
+    fn merkle_root_should_follow_rfc9162_domain_separation_and_detect_mutation() {
+        let empty = compute_merkle_root_sha256(&[]);
+        assert_eq!(empty.len(), 64);
+
+        let one = compute_merkle_root_sha256(&[b"alpha"]);
+        let one_alt = compute_merkle_root_sha256(&[b"alphb"]);
+        assert_eq!(one.len(), 64);
+        assert_ne!(one, one_alt);
+
+        let three = compute_merkle_root_sha256(&[b"a", b"b", b"c"]);
+        let three_reordered = compute_merkle_root_sha256(&[b"a", b"c", b"b"]);
+        let three_mutated = compute_merkle_root_sha256(&[b"a", b"b", b"d"]);
+        assert_ne!(three, three_reordered);
+        assert_ne!(three, three_mutated);
+
+        // Domain separation: single leaf "ab" must differ from two leaves "a", "b"
+        let single_concat = compute_merkle_root_sha256(&[b"ab"]);
+        let pair = compute_merkle_root_sha256(&[b"a", b"b"]);
+        assert_ne!(single_concat, pair);
+        // And single leaf "alpha" must differ from raw SHA-256("alpha") because of 0x00 prefix
+        let (_, raw_sha) = dual_hash_bytes(b"alpha");
+        assert_ne!(one, raw_sha);
+    }
+
+    #[test]
+    fn validate_human_review_gate_should_enforce_citations_rationale_and_status() {
+        let base = HumanReviewRequest {
+            case_id: "case-1".to_string(),
+            message_id: "msg-1".to_string(),
+            required_evidence_ids: vec!["ev-1".to_string(), "ev-2".to_string()],
+            viewed_evidence_ids: vec!["ev-1".to_string(), "ev-2".to_string()],
+            rationale: "Verified primary invoice scan pixels match ledger entry.".to_string(),
+            epistemic_status: EpistemicStatus::Verified,
+        };
+        assert!(validate_human_review_gate(&base).is_ok());
+
+        let conflicting = HumanReviewRequest {
+            epistemic_status: EpistemicStatus::Conflicting,
+            ..base.clone()
+        };
+        assert!(validate_human_review_gate(&conflicting).is_ok());
+
+        let empty_req = HumanReviewRequest {
+            required_evidence_ids: Vec::new(),
+            ..base.clone()
+        };
+        assert!(matches!(
+            validate_human_review_gate(&empty_req),
+            Err(CoreError::Validation(_))
+        ));
+
+        let missing_view = HumanReviewRequest {
+            viewed_evidence_ids: vec!["ev-1".to_string()],
+            ..base.clone()
+        };
+        assert!(matches!(
+            validate_human_review_gate(&missing_view),
+            Err(CoreError::Validation(_))
+        ));
+
+        let short_rationale = HumanReviewRequest {
+            rationale: "Looks ok".to_string(),
+            ..base.clone()
+        };
+        assert!(matches!(
+            validate_human_review_gate(&short_rationale),
+            Err(CoreError::Validation(_))
+        ));
+
+        let inferred = HumanReviewRequest {
+            epistemic_status: EpistemicStatus::Inferred,
+            ..base.clone()
+        };
+        assert!(matches!(
+            validate_human_review_gate(&inferred),
+            Err(CoreError::Validation(_))
+        ));
+
+        let reported = HumanReviewRequest {
+            epistemic_status: EpistemicStatus::Reported,
+            ..base
+        };
+        assert!(matches!(
+            validate_human_review_gate(&reported),
+            Err(CoreError::Validation(_))
+        ));
+    }
 }

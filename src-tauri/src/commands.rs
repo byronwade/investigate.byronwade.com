@@ -6,10 +6,11 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use chrono::Utc;
 use investigate_core::{
-    authorize_biometric_review, authorize_case_access, AiProviderConfig, ArtifactAnnotation,
-    ArtifactKind, AuditRecord, CaseRecord, CaseStatus, ChainOfCustodyEvent, ChatMessage,
-    ConversationRecord, CustodyState, DerivedArtifact, EpistemicStatus, EvidenceItem, MediaKind,
-    NormRect, OcrDocumentResult, OcrStatus, ProgressEvent, SensitivityLevel, SubjectRecord,
+    authorize_biometric_review, authorize_case_access, dual_hash_bytes, validate_human_review_gate,
+    AiProviderConfig, ArtifactAnnotation, ArtifactKind, AuditRecord, CaseRecord, CaseStatus,
+    ChainOfCustodyEvent, ChatMessage, ConversationRecord, CustodyState, DerivedArtifact,
+    EpistemicStatus, EvidenceItem, FindingRecord, HumanReviewRequest, MediaKind, NormRect,
+    OcrDocumentResult, OcrStatus, ProgressEvent, SensitivityLevel, SubjectRecord,
     WorkspaceArtifact,
 };
 use investigate_harness::{HarnessRunResponse, HarnessTurnRequest};
@@ -113,6 +114,17 @@ pub struct AnnotationInput {
     pub case_id: String,
     pub note: String,
     pub bounds: Option<NormRect>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HumanReviewInput {
+    pub case_id: String,
+    pub message_id: String,
+    pub required_evidence_ids: Vec<String>,
+    pub viewed_evidence_ids: Vec<String>,
+    pub rationale: String,
+    pub epistemic_status: EpistemicStatus,
 }
 
 #[tauri::command]
@@ -975,11 +987,122 @@ pub fn export_custody_manifest(
 ) -> Result<CustodyManifest, String> {
     let ctx = state.current_auth()?;
     authorize_case_access(&ctx, &case_id, "export_manifest").map_err(map_err)?;
-    state
+    let manifest = state
         .storage
         .db
         .export_custody_manifest(&case_id)
-        .map_err(map_err)
+        .map_err(map_err)?;
+    let _ = state.storage.db.append_audit_record(
+        Some(&case_id),
+        &ctx.actor_id,
+        "export_custody_manifest",
+        &case_id,
+        "ok",
+        serde_json::json!({
+            "evidenceCount": manifest.evidence.len(),
+            "evidenceMerkleRootSha256": manifest.evidence_merkle_root_sha256,
+            "custodyMerkleRootSha256": manifest.custody_merkle_root_sha256,
+        }),
+    );
+    Ok(manifest)
+}
+
+#[tauri::command]
+pub fn export_case_uco_jsonld(
+    state: State<'_, AppState>,
+    case_id: String,
+) -> Result<serde_json::Value, String> {
+    let ctx = state.current_auth()?;
+    authorize_case_access(&ctx, &case_id, "export_case_uco_jsonld").map_err(map_err)?;
+    let bundle = state
+        .storage
+        .db
+        .export_case_uco_jsonld(&case_id)
+        .map_err(map_err)?;
+    let _ = state.storage.db.append_audit_record(
+        Some(&case_id),
+        &ctx.actor_id,
+        "export_case_uco_jsonld",
+        &case_id,
+        "ok",
+        serde_json::json!({ "format": "CASE/UCO JSON-LD" }),
+    );
+    Ok(bundle)
+}
+
+#[tauri::command]
+pub fn record_human_review(
+    state: State<'_, AppState>,
+    input: HumanReviewInput,
+) -> Result<FindingRecord, String> {
+    let ctx = state.current_auth()?;
+    authorize_case_access(&ctx, &input.case_id, "record_human_review").map_err(map_err)?;
+
+    validate_human_review_gate(&HumanReviewRequest {
+        case_id: input.case_id.clone(),
+        message_id: input.message_id.clone(),
+        required_evidence_ids: input.required_evidence_ids.clone(),
+        viewed_evidence_ids: input.viewed_evidence_ids.clone(),
+        rationale: input.rationale.clone(),
+        epistemic_status: input.epistemic_status,
+    })
+    .map_err(map_err)?;
+
+    for ev_id in &input.required_evidence_ids {
+        let ev = state.storage.db.get_evidence(ev_id).map_err(map_err)?;
+        if ev.case_id != input.case_id {
+            return Err(format!(
+                "unauthorized: evidence '{ev_id}' does not belong to case '{}'",
+                input.case_id
+            ));
+        }
+        if ev.sensitivity == SensitivityLevel::BiometricRestricted {
+            authorize_biometric_review(&ctx, &input.case_id).map_err(map_err)?;
+        }
+    }
+
+    let trimmed_rationale = input.rationale.trim().to_string();
+    let (_, rationale_sha256) = dual_hash_bytes(trimmed_rationale.as_bytes());
+    let finding = FindingRecord {
+        id: Uuid::new_v4().to_string(),
+        case_id: input.case_id.clone(),
+        summary: trimmed_rationale,
+        epistemic_status: input.epistemic_status,
+        evidence_ids: input.required_evidence_ids.clone(),
+        methodology: "cognitive-forcing-human-review".to_string(),
+        created_by: ctx.actor_id.clone(),
+        requires_human_review: false,
+        created_at: Utc::now(),
+    };
+    state.storage.db.insert_finding(&finding).map_err(map_err)?;
+    state
+        .storage
+        .db
+        .append_audit_record(
+            Some(&input.case_id),
+            &ctx.actor_id,
+            "record_human_review",
+            &input.message_id,
+            "ok",
+            serde_json::json!({
+                "findingId": finding.id,
+                "evidenceIds": finding.evidence_ids,
+                "epistemicStatus": finding.epistemic_status,
+                "rationaleSha256": rationale_sha256,
+            }),
+        )
+        .map_err(map_err)?;
+    Ok(finding)
+}
+
+#[tauri::command]
+pub fn list_case_findings(
+    state: State<'_, AppState>,
+    case_id: String,
+) -> Result<Vec<FindingRecord>, String> {
+    let ctx = state.current_auth()?;
+    authorize_case_access(&ctx, &case_id, "list_findings").map_err(map_err)?;
+    state.storage.db.list_findings(&case_id).map_err(map_err)
 }
 
 #[tauri::command]

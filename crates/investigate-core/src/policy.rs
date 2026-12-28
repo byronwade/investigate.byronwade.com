@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::error::{CoreError, CoreResult};
-use crate::model::{Role, SensitivityLevel};
+use crate::model::{EpistemicStatus, Role, SensitivityLevel};
 
 /// Explicit case-level authorization context enforced before every operation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -107,6 +107,73 @@ pub fn authorize_external_ai_transfer(
             Ok(())
         }
     }
+}
+
+/// Minimum trimmed character length required for cognitive-forcing human review rationale.
+pub const MIN_HUMAN_REVIEW_RATIONALE_CHARS: usize = 24;
+
+/// Human-in-the-loop review request validated prior to persisting a reviewed finding.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HumanReviewRequest {
+    pub case_id: String,
+    pub message_id: String,
+    pub required_evidence_ids: Vec<String>,
+    pub viewed_evidence_ids: Vec<String>,
+    pub rationale: String,
+    pub epistemic_status: EpistemicStatus,
+}
+
+/// Enforce cognitive-forcing prerequisites before recording a human investigator sign-off.
+pub fn validate_human_review_gate(req: &HumanReviewRequest) -> CoreResult<()> {
+    if req.required_evidence_ids.is_empty() {
+        return Err(CoreError::Validation(
+            "human review requires at least one cited evidence item".to_string(),
+        ));
+    }
+
+    let viewed: BTreeSet<&str> = req
+        .viewed_evidence_ids
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let missing: Vec<&str> = req
+        .required_evidence_ids
+        .iter()
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && !viewed.contains(*id))
+        .collect();
+    if !missing.is_empty() {
+        return Err(CoreError::Validation(format!(
+            "human review requires inspecting all cited evidence item(s); missing: {}",
+            missing.join(", ")
+        )));
+    }
+
+    let rationale_len = req.rationale.trim().chars().count();
+    if rationale_len < MIN_HUMAN_REVIEW_RATIONALE_CHARS {
+        return Err(CoreError::Validation(format!(
+            "human review rationale must be at least {MIN_HUMAN_REVIEW_RATIONALE_CHARS} characters (got {rationale_len})"
+        )));
+    }
+
+    if !matches!(
+        req.epistemic_status,
+        EpistemicStatus::Verified
+            | EpistemicStatus::Corroborated
+            | EpistemicStatus::Conflicting
+            | EpistemicStatus::Unknown
+    ) {
+        return Err(CoreError::Validation(format!(
+            "epistemic status '{:?}' is not permitted for human review sign-off; use verified, corroborated, conflicting, or unknown",
+            req.epistemic_status
+        )));
+    }
+
+    Ok(())
 }
 
 /// Enforce biometric-specific permission gating (Master Prompt §10).

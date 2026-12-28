@@ -506,3 +506,33 @@ pub fn dual_hash_bytes(data: &[u8]) -> (String, String) {
     let sha = hex::encode(Sha256::digest(data));
     (b3, sha)
 }
+
+fn merkle_tree_hash_sha256(leaves: &[&[u8]]) -> [u8; 32] {
+    match leaves {
+        [] => Sha256::digest(b"").into(),
+        [single] => {
+            let mut hasher = Sha256::new();
+            hasher.update([0x00]);
+            hasher.update(single);
+            hasher.finalize().into()
+        }
+        many => {
+            let n = many.len();
+            let k = 1_usize << (usize::BITS - 1 - (n - 1).leading_zeros());
+            let (left_slice, right_slice) = many.split_at(k);
+            let left = merkle_tree_hash_sha256(left_slice);
+            let right = merkle_tree_hash_sha256(right_slice);
+            let mut hasher = Sha256::new();
+            hasher.update([0x01]);
+            hasher.update(left);
+            hasher.update(right);
+            hasher.finalize().into()
+        }
+    }
+}
+
+/// Compute an RFC 9162 §2.1 domain-separated SHA-256 Merkle Tree Hash root.
+#[must_use]
+pub fn compute_merkle_root_sha256(leaves: &[&[u8]]) -> String {
+    hex::encode(merkle_tree_hash_sha256(leaves))
+}

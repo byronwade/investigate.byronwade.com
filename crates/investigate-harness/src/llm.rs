@@ -2,17 +2,23 @@ use std::collections::BTreeSet;
 
 use investigate_core::{
     authorize_external_ai_transfer, frame_untrusted_content, scan_untrusted_evidence,
-    AiProviderConfig, AiProviderKind, CaseAuthContext, CoreResult, SensitivityLevel,
+    strip_invisible_controls, AiProviderConfig, AiProviderKind, CaseAuthContext, CoreResult,
+    SensitivityLevel,
 };
 use serde::{Deserialize, Serialize};
 
-/// Deterministic verification report for bracketed `[evidence-id]` citations in LLM prose.
+/// Deterministic verification report for bracketed `[evidence-id]` citations,
+/// verbatim double-quoted spans, and formatted numeric/date tokens in LLM prose.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CitationVerificationSummary {
     pub cited_ids: Vec<String>,
     pub valid_ids: Vec<String>,
     pub unverified_ids: Vec<String>,
+    #[serde(default)]
+    pub unverified_quotes: Vec<String>,
+    #[serde(default)]
+    pub unverified_numbers: Vec<String>,
     pub all_verified: bool,
 }
 
@@ -66,8 +72,162 @@ pub fn verify_bracket_citations(
         cited_ids: cited_set.into_iter().collect(),
         valid_ids: valid_set.into_iter().collect(),
         unverified_ids,
+        unverified_quotes: Vec::new(),
+        unverified_numbers: Vec::new(),
         all_verified,
     }
+}
+
+fn normalize_text_for_quote(input: &str) -> String {
+    let (stripped, _) = strip_invisible_controls(input);
+    stripped
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+fn extract_double_quoted_spans(text: &str) -> Vec<String> {
+    let mut quotes = Vec::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('"') {
+        let after_open = &rest[open + 1..];
+        let Some(close) = after_open.find('"') else {
+            break;
+        };
+        let candidate = after_open[..close].trim();
+        rest = &after_open[close + 1..];
+        if candidate.chars().count() >= 8
+            && !candidate.contains('\n')
+            && !candidate.contains('\r')
+            && !candidate.contains('[')
+        {
+            quotes.push(candidate.to_string());
+        }
+    }
+    quotes
+}
+
+fn strip_bracket_sections(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut depth = 0_usize;
+    for ch in text.chars() {
+        match ch {
+            '[' => depth += 1,
+            ']' => {
+                depth = depth.saturating_sub(1);
+                out.push(' ');
+            }
+            _ if depth == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn normalize_numeric_token(raw: &str) -> String {
+    let trimmed = raw
+        .trim_matches(|c: char| matches!(c, '.' | ',' | ';' | ':' | ')' | '('))
+        .trim_start_matches('$')
+        .replace(',', "");
+    if let Some(stripped_zero) = trimmed.strip_suffix(".00") {
+        if !stripped_zero.is_empty() && stripped_zero.chars().all(|c| c.is_ascii_digit()) {
+            return stripped_zero.to_string();
+        }
+    }
+    trimmed
+}
+
+fn is_iso_date(token: &str) -> bool {
+    let bytes = token.as_bytes();
+    bytes.len() == 10
+        && bytes.get(4) == Some(&b'-')
+        && bytes.get(7) == Some(&b'-')
+        && bytes[0..4].iter().all(u8::is_ascii_digit)
+        && bytes[5..7].iter().all(u8::is_ascii_digit)
+        && bytes[8..10].iter().all(u8::is_ascii_digit)
+}
+
+fn extract_numeric_date_tokens(text: &str) -> Vec<String> {
+    let cleaned = strip_bracket_sections(text);
+    let mut tokens = Vec::new();
+    for raw_word in cleaned.split_whitespace() {
+        let word = raw_word
+            .trim_matches(|c: char| {
+                !c.is_ascii_alphanumeric() && c != '$' && c != '-' && c != '.' && c != ','
+            })
+            .trim_end_matches(['.', ',']);
+        if word.is_empty() {
+            continue;
+        }
+        if is_iso_date(word) {
+            tokens.push(word.to_string());
+            continue;
+        }
+        let is_currency = word.starts_with('$') && word.chars().any(|c| c.is_ascii_digit());
+        let has_formatting = word.contains(',') || word.contains('.');
+        let digit_count = word.chars().filter(char::is_ascii_digit).count();
+        let all_numeric_chars = word
+            .trim_start_matches('$')
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == ',' || c == '.');
+        if digit_count >= 2 && all_numeric_chars && (is_currency || has_formatting) {
+            let norm = normalize_numeric_token(word);
+            if !norm.is_empty() {
+                tokens.push(norm);
+            }
+        }
+    }
+    tokens
+}
+
+/// Verify bracketed evidence IDs, verbatim double-quoted spans, and formatted
+/// numeric/date figures strictly against provided vault excerpts.
+#[must_use]
+pub fn verify_citations_against_excerpts(
+    text: &str,
+    excerpts: &[EvidenceExcerpt],
+) -> CitationVerificationSummary {
+    let allowed_ids: BTreeSet<String> = excerpts.iter().map(|ex| ex.evidence_id.clone()).collect();
+    let mut summary = verify_bracket_citations(text, &allowed_ids);
+
+    let normalized_excerpts: Vec<String> = excerpts
+        .iter()
+        .map(|ex| normalize_text_for_quote(&ex.content))
+        .collect();
+    let mut excerpt_numbers = BTreeSet::new();
+    for ex in excerpts {
+        let (stripped, _) = strip_invisible_controls(&ex.content);
+        for tok in extract_numeric_date_tokens(&stripped) {
+            excerpt_numbers.insert(tok);
+        }
+    }
+
+    let mut bad_quotes = BTreeSet::new();
+    for quote in extract_double_quoted_spans(text) {
+        let norm_quote = normalize_text_for_quote(&quote);
+        if !norm_quote.is_empty()
+            && !normalized_excerpts
+                .iter()
+                .any(|src| src.contains(&norm_quote))
+        {
+            bad_quotes.insert(quote);
+        }
+    }
+
+    let mut bad_numbers = BTreeSet::new();
+    for tok in extract_numeric_date_tokens(text) {
+        if !excerpt_numbers.contains(&tok) {
+            bad_numbers.insert(tok);
+        }
+    }
+
+    summary.unverified_quotes = bad_quotes.into_iter().collect();
+    summary.unverified_numbers = bad_numbers.into_iter().collect();
+    summary.all_verified = summary.unverified_ids.is_empty()
+        && summary.unverified_quotes.is_empty()
+        && summary.unverified_numbers.is_empty();
+    summary
 }
 
 /// Excerpt passed to the synthesis layer (always tagged with sensitivity + source id).
@@ -101,9 +261,7 @@ pub async fn synthesize_with_policy(
     deterministic_summary: &str,
 ) -> CoreResult<SynthesisResult> {
     let mut injection_alerts = Vec::new();
-    let mut allowed_evidence_ids = BTreeSet::new();
     for ex in excerpts {
-        allowed_evidence_ids.insert(ex.evidence_id.clone());
         let scan = scan_untrusted_evidence(&ex.content);
         if scan.suspicious {
             injection_alerts.push(format!("{}({})", ex.evidence_id, scan.signals.join(",")));
@@ -208,16 +366,37 @@ pub async fn synthesize_with_policy(
 
     match remote_result {
         Ok(mut text) if !text.trim().is_empty() => {
-            let citation_check = verify_bracket_citations(&text, &allowed_evidence_ids);
+            let citation_check = verify_citations_against_excerpts(&text, excerpts);
             let mut notes = Vec::new();
             if let Some(note) = injection_note {
                 notes.push(note);
             }
             if !citation_check.all_verified {
-                let warn = format!(
-                    "Unverified citation reference(s) detected: {}",
-                    citation_check.unverified_ids.join(", ")
-                );
+                let mut parts = Vec::new();
+                if !citation_check.unverified_ids.is_empty() {
+                    parts.push(format!(
+                        "Unverified citation reference(s): {}",
+                        citation_check.unverified_ids.join(", ")
+                    ));
+                }
+                if !citation_check.unverified_quotes.is_empty() {
+                    parts.push(format!(
+                        "Ungrounded quote(s): {}",
+                        citation_check
+                            .unverified_quotes
+                            .iter()
+                            .map(|q| format!("\"{q}\""))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ));
+                }
+                if !citation_check.unverified_numbers.is_empty() {
+                    parts.push(format!(
+                        "Ungrounded figure(s)/date(s): {}",
+                        citation_check.unverified_numbers.join(", ")
+                    ));
+                }
+                let warn = parts.join("; ");
                 text = format!("{text}\n\n[Citation Gate Warning] {warn}");
                 notes.push(warn);
             }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use investigate_core::CoreResult;
 
-pub use db::{ChainVerificationResult, CustodyManifest, Database};
+pub use db::{ChainVerificationResult, CustodyManifest, Database, Fre902CertificationSummary};
 pub use search::{
     extract_exact_identifiers, IndexDocument, SearchAuthFilter, SearchHit, SearchIndex,
     SearchResponse,
@@ -331,5 +331,118 @@ mod tests {
             .search_authorized(&filter, "DE-1183 invoice award vote", 5)
             .unwrap();
         assert_eq!(resp.hits[0].evidence_id, "ev-de-1183");
+    }
+
+    #[test]
+    fn db_audit_chain_should_verify_and_detect_tampering() {
+        let db = Database::open_in_memory().unwrap();
+        let rec1 = db
+            .append_audit_record(
+                Some("case-northridge-demo"),
+                "det-1",
+                "record_human_review",
+                "msg-1",
+                "ok",
+                serde_json::json!({ "verified": true }),
+            )
+            .unwrap();
+        db.append_audit_record(
+            Some("case-northridge-demo"),
+            "det-1",
+            "export_custody_manifest",
+            "case-northridge-demo",
+            "ok",
+            serde_json::json!({}),
+        )
+        .unwrap();
+
+        let ok = db.verify_audit_chain().unwrap();
+        assert!(ok.valid);
+        assert!(ok.event_count >= 2);
+
+        db.tamper_audit_action_for_test(rec1.seq, "forged_action")
+            .unwrap();
+        let broken = db.verify_audit_chain().unwrap();
+        assert!(!broken.valid);
+        assert_eq!(broken.broken_at_seq, Some(rec1.seq));
+    }
+
+    #[test]
+    fn export_custody_manifest_and_case_uco_should_include_merkle_roots_and_findings() {
+        use chrono::Utc;
+        use investigate_core::{
+            CustodyState, EpistemicStatus, EvidenceItem, FindingRecord, MediaKind, OcrStatus,
+            SensitivityLevel,
+        };
+
+        let db = Database::open_in_memory().unwrap();
+        let now = Utc::now();
+        let case_id = "case-northridge-demo";
+        db.insert_evidence(&EvidenceItem {
+            id: "ev-merkle-1".to_string(),
+            case_id: case_id.to_string(),
+            original_filename: "invoice.pdf".to_string(),
+            mime_type: "application/pdf".to_string(),
+            byte_size: 2048,
+            blake3_hex: "1".repeat(64),
+            sha256_hex: "2".repeat(64),
+            vault_rel_path: "originals/11/abc".to_string(),
+            media_kind: MediaKind::Pdf,
+            sensitivity: SensitivityLevel::Confidential,
+            custody_state: CustodyState::Sealed,
+            collected_at: now,
+            collected_by: "det-1".to_string(),
+            source_attribution: "synthetic test".to_string(),
+            metadata_json: serde_json::json!({}),
+            perceptual_hash: None,
+            ocr_status: OcrStatus::Completed,
+            is_synthetic_demo: true,
+            created_at: now,
+        })
+        .unwrap();
+        db.append_custody_event(case_id, "ev-merkle-1", "ingest", "det-1", "sealed")
+            .unwrap();
+        db.insert_finding(&FindingRecord {
+            id: "find-1".to_string(),
+            case_id: case_id.to_string(),
+            summary: "Verified invoice total against primary scan pixels.".to_string(),
+            epistemic_status: EpistemicStatus::Verified,
+            evidence_ids: vec!["ev-merkle-1".to_string()],
+            methodology: "cognitive-forcing-human-review".to_string(),
+            created_by: "det-1".to_string(),
+            requires_human_review: false,
+            created_at: now,
+        })
+        .unwrap();
+
+        let m1 = db.export_custody_manifest(case_id).unwrap();
+        let m2 = db.export_custody_manifest(case_id).unwrap();
+        assert_eq!(m1.evidence_merkle_root_sha256.len(), 64);
+        assert_eq!(m1.custody_merkle_root_sha256.len(), 64);
+        assert_eq!(
+            m1.evidence_merkle_root_sha256,
+            m2.evidence_merkle_root_sha256
+        );
+        assert_eq!(m1.custody_merkle_root_sha256, m2.custody_merkle_root_sha256);
+        assert_eq!(m1.findings.len(), 1);
+        assert_eq!(m1.fre_902_certification.rule_basis, "FRE 902(13)/(14)");
+        assert!(m1.fre_902_certification.custody_chain_valid);
+        assert!(m1.fre_902_certification.audit_chain_valid);
+        assert_eq!(m1.fre_902_certification.evidence_count, 1);
+
+        let jsonld = db.export_case_uco_jsonld(case_id).unwrap();
+        assert!(jsonld.get("@context").is_some());
+        let graph = jsonld
+            .get("@graph")
+            .and_then(serde_json::Value::as_array)
+            .unwrap();
+        let types: Vec<&str> = graph
+            .iter()
+            .filter_map(|node| node.get("@type").and_then(serde_json::Value::as_str))
+            .collect();
+        assert!(types.contains(&"case-investigation:Investigation"));
+        assert!(types.contains(&"uco-observable:File"));
+        assert!(types.contains(&"case-investigation:InvestigativeAction"));
+        assert!(types.contains(&"uco-core:Annotation"));
     }
 }

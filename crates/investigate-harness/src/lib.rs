@@ -2,8 +2,8 @@ pub mod llm;
 pub mod orchestrator;
 
 pub use llm::{
-    synthesize_with_policy, verify_bracket_citations, CitationVerificationSummary, EvidenceExcerpt,
-    SynthesisResult,
+    synthesize_with_policy, verify_bracket_citations, verify_citations_against_excerpts,
+    CitationVerificationSummary, EvidenceExcerpt, SynthesisResult,
 };
 pub use orchestrator::{HarnessOrchestrator, HarnessRunResponse, HarnessTurnRequest};
 
@@ -283,5 +283,36 @@ mod tests {
             .unwrap_or_default()
             .contains("zero_width_or_bidi"));
         assert!(res.text.contains("[Security Notice]"));
+    }
+
+    #[test]
+    fn verify_citations_against_excerpts_should_catch_fabricated_quotes_and_figures() {
+        let excerpts = vec![EvidenceExcerpt {
+            evidence_id: "ev-1".to_string(),
+            label: "invoice.pdf".to_string(),
+            sensitivity: SensitivityLevel::Confidential,
+            content: "Vendor invoice summary.\nTotal due $1,000.00 on 2026-07-01.".to_string(),
+        }];
+
+        let valid = verify_citations_against_excerpts(
+            "Per [ev-1], the invoice states \"Total due $1,000.00 on 2026-07-01\" ($1,000).",
+            &excerpts,
+        );
+        assert!(valid.all_verified);
+        assert!(valid.unverified_ids.is_empty());
+        assert!(valid.unverified_quotes.is_empty());
+        assert!(valid.unverified_numbers.is_empty());
+
+        let fabricated = verify_citations_against_excerpts(
+            "Per [ev-1], \"Board approved $50,000 bonus\" raising payment to $10,000.00.",
+            &excerpts,
+        );
+        assert!(!fabricated.all_verified);
+        assert!(fabricated
+            .unverified_quotes
+            .iter()
+            .any(|q| q == "Board approved $50,000 bonus"));
+        assert!(fabricated.unverified_numbers.iter().any(|n| n == "10000"));
+        assert!(fabricated.unverified_numbers.iter().any(|n| n == "50000"));
     }
 }
