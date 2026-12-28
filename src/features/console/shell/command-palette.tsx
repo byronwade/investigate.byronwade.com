@@ -50,8 +50,9 @@ export default function CommandPalette({
                 key={item.label}
                 value={`${prefix} ${item.label}`}
                 onSelect={() => {
-                  navigating.current = true;
-                  void navigate({ to: resolveCaseNavTo(item.to, caseId) });
+                  const to = resolveCaseNavTo(item.to, caseId);
+                  navigating.current = to !== window.location.pathname;
+                  if (navigating.current) void navigate({ to });
                   onOpenChange(false);
                 }}
               >

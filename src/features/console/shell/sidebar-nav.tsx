@@ -14,7 +14,7 @@ export function SidebarNav({
   variant?: 'agency' | 'case';
   caseId?: string;
   showReference?: boolean;
-  onNavigate?: () => void;
+  onNavigate?: (changesPage: boolean) => void;
   className?: string;
 }) {
   const groups = variant === 'agency' ? agencySidebarGroups : sidebarGroups;
@@ -38,7 +38,7 @@ export function SidebarNav({
                     key={item.label}
                     to={href}
                     activeOptions={{ exact: true }}
-                    {...(onNavigate ? { onClick: onNavigate } : {})}
+                    {...(onNavigate ? { onClick: () => onNavigate(href !== path) } : {})}
                     className="console-destination"
                     activeProps={{ 'aria-current': 'page' }}
                   >
@@ -68,7 +68,7 @@ export function SidebarNav({
         {showReference ? (
           <ConsoleLink
             to={paperReferenceNav.to}
-            {...(onNavigate ? { onClick: onNavigate } : {})}
+            {...(onNavigate ? { onClick: () => onNavigate(paperReferenceNav.to !== path) } : {})}
             className="console-destination"
             activeProps={{ 'aria-current': 'page' }}
           >

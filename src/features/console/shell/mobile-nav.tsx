@@ -64,8 +64,8 @@ export default function MobileNav({
             variant={variant}
             caseId={caseId}
             showReference
-            onNavigate={() => {
-              navigating.current = true;
+            onNavigate={(changesPage) => {
+              navigating.current = changesPage;
               onOpenChange(false);
             }}
             className="min-h-0"

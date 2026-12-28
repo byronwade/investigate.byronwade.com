@@ -143,3 +143,28 @@ test('the New menu leaves focus in the case after it finishes closing', async ({
   await page.keyboard.press('Escape');
   await expect(trigger).toBeFocused();
 });
+
+for (const control of ['Command palette', 'More'] as const) {
+  test(`${control} restores focus when choosing the current page`, async ({ page }) => {
+    const palette = control === 'Command palette';
+    await page.setViewportSize({ width: palette ? 1280 : 390, height: 844 });
+    await page.goto('/console/command-center');
+    const trigger = page.getByRole('button', {
+      name: palette ? 'Open command palette' : 'More',
+      exact: true,
+    });
+    await trigger.click();
+    const dialog = page.getByRole('dialog', { name: control });
+    if (palette) {
+      const search = dialog.getByRole('combobox');
+      await expect(search).toBeFocused();
+      await search.fill('Command center');
+      await search.press('Enter');
+    } else {
+      await dialog.getByRole('link', { name: 'Command center', exact: true }).click();
+    }
+    await expect(dialog).toHaveCount(0);
+    await expect(page).toHaveURL('/console/command-center');
+    await expect(trigger).toBeFocused();
+  });
+}
