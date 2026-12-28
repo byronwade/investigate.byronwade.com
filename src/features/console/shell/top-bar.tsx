@@ -8,16 +8,20 @@ import { Avatar, AvatarFallback } from '#/components/ui/avatar';
 import { Button } from '#/components/ui/button';
 import { DEFAULT_CASE_ID } from '#/features/console/data/case-id';
 import type { CaseRecord } from '#/features/console/data/types';
+import paletteUrl from './command-palette.tsx?control-url';
 import { ConsoleLink } from './console-link';
 import { lazyControl } from './lazy-control';
 import { paperReferenceNav, shortCaseTitle } from './nav';
+import newMenuUrl from './new-menu.tsx?control-url';
 
 const { Control: NewMenu, preload: loadNewMenu } = lazyControl(
   'create',
+  newMenuUrl,
   () => import('./new-menu'),
 );
 const { Control: CommandPalette, preload: loadPalette } = lazyControl(
   'commands',
+  paletteUrl,
   () => import('./command-palette'),
 );
 

@@ -17,6 +17,12 @@ The Chromium smoke tests open the production build in a fresh browser context fo
 
 These measurements cover individual page loads. The on-disk limits above cover the complete app. Neither measures compressed transfer size or network latency.
 
+## Deferred console controls
+
+The command palette, New menu, and More sheet load on demand. The first successful download is shared across focus, pointer intent, and activation. If a request fails, the shell offers Quick links and preserves the current page. The next activation requests the same hashed chunk with a fresh retry parameter. A failed preload can recover on the first click.
+
+The Vite `control-url` query exposes the URL of the existing dynamic chunk. Its small URL modules belong to the console shell, while the menu code stays deferred. Run `pnpm exec playwright test e2e/control-recovery.spec.ts` against a production build to check both persistent and temporary outages.
+
 ## Core Web Vitals / Lighthouse expectations
 
 Configured in `lighthouserc.cjs` (warn-level initially to account for performance variance across runs):

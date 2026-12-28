@@ -5,11 +5,12 @@ import { ConsoleToastProvider } from '#/features/console/ui/console-toast';
 import { CaseTabs } from './case-tabs';
 import { ClassificationStrip } from './classification-strip';
 import { lazyControl } from './lazy-control';
+import mobileNavUrl from './mobile-nav.tsx?control-url';
 import { MobileTabBar } from './mobile-tab-bar';
 import { Sidebar } from './sidebar';
 import { TopBar } from './top-bar';
 
-const { Control: MobileNav } = lazyControl('more', () => import('./mobile-nav'));
+const { Control: MobileNav } = lazyControl('more', mobileNavUrl, () => import('./mobile-nav'));
 
 export type ShellContent = { children: ReactNode; rail?: ReactNode };
 type ShellProps = ShellContent &

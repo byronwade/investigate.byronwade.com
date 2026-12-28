@@ -32,17 +32,56 @@ type RecoveryProps = {
 // Hover, focus, and activation share one download. Catch import failures only.
 export function lazyControl<Props extends object>(
   control: Control,
+  url: string,
   load: () => Promise<ControlModule<Props>>,
 ) {
   let pending: Promise<ControlModule<Props & RecoveryProps>> | undefined;
-  function preload() {
-    pending ??= load().catch((error: unknown) => {
+  let failures = 0;
+  let Menu = lazy(download);
+
+  function Fallback(props: RecoveryProps) {
+    return (
+      <QuickLinks
+        {...props}
+        control={control}
+        onOpenChange={(open) => {
+          // React.lazy caches a resolved fallback too. Keep it stable while
+          // the dialog is open, then give the next activation a fresh attempt.
+          Menu = lazy(download);
+          props.onOpenChange(open);
+        }}
+      />
+    );
+  }
+
+  function request(): Promise<ControlModule<Props>> {
+    if (!failures) return load();
+    // A browser can remember a failed import by URL for the life of the page.
+    const retry = new URL(url, import.meta.url);
+    retry.searchParams.set('retry', String(failures));
+    return import(/* @vite-ignore */ retry.href);
+  }
+
+  function download() {
+    pending ??= request().catch((error: unknown) => {
+      failures++;
+      pending = undefined;
       console.warn('Console control unavailable', control, error);
-      return { default: (props: RecoveryProps) => <QuickLinks control={control} {...props} /> };
+      return { default: Fallback };
     });
     return pending;
   }
-  return { Control: lazy(preload), preload };
+
+  function preload() {
+    // Restoring focus after a failure must not trigger another network request.
+    if (!failures) void download();
+  }
+
+  function Control(props: Props & RecoveryProps) {
+    return <Menu {...props} />;
+  }
+
+  return { Control, preload };
 }
 
 function linksFor(control: Control, variant: RecoveryProps['variant']) {

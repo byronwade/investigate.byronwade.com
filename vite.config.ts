@@ -1,3 +1,4 @@
+import { posix } from 'node:path';
 import tailwindcss from '@tailwindcss/vite';
 import { devtools } from '@tanstack/devtools-vite';
 import { tanstackStart } from '@tanstack/react-start/plugin/vite';
@@ -34,7 +35,7 @@ export default defineConfig(({ mode }) => ({
                 },
                 {
                   name: 'console-ui',
-                  test: /[\\/]src[\\/]features[\\/]console[\\/](?:shell[\\/](?!command-palette|mobile-nav|new-menu)|ui[\\/](?:console-(?:page|toast|action)|page-header|section-header|status-dot))/,
+                  test: /[\\/]src[\\/]features[\\/]console[\\/](?:shell[\\/](?!(?:command-palette|mobile-nav|new-menu)\.tsx$)|ui[\\/](?:console-(?:page|toast|action)|page-header|section-header|status-dot))/,
                 },
                 {
                   name: 'case-data',
@@ -73,6 +74,30 @@ export default defineConfig(({ mode }) => ({
     },
   },
   plugins: [
+    {
+      name: 'console-control-url',
+      enforce: 'pre',
+      load(id) {
+        const suffix = '?control-url';
+        if (!id.endsWith(suffix)) return;
+        if (this.environment.config.consumer !== 'client') return 'export default ""';
+        if (this.environment.mode === 'dev') return 'export default import.meta.url.split("?")[0]';
+        const name = posix.basename(id.slice(0, -suffix.length), '.tsx');
+        return `export default "__CONTROL_URL_${name}__"`;
+      },
+      renderChunk(code, chunk, _, { chunks }) {
+        if (!code.includes('__CONTROL_URL_')) return;
+        // Use the original dynamic chunk and its build hash. Emitting a new
+        // entry per control would break TanStack Start's single client entry.
+        return code.replace(/__CONTROL_URL_([a-z-]+)__/g, (_, name: string) => {
+          const target = Object.values(chunks).find((item) =>
+            item.facadeModuleId?.endsWith(`/src/features/console/shell/${name}.tsx`),
+          );
+          if (!target) this.error(`No client chunk for ${name}`);
+          return posix.relative(posix.dirname(chunk.fileName), target.fileName);
+        });
+      },
+    },
     devtools(),
     nitro({
       ...(mode === 'node'
