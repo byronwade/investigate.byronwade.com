@@ -168,4 +168,32 @@ describe('citation-gate', () => {
     ]);
     expect(clean.contradicted).toBe(false);
   });
+
+  it('matches complete ungrouped currency amounts so $100 cannot verify against $10000', () => {
+    const text = 'Invoice total $10000.';
+    const vault = new Map<string, VaultDocument>([
+      ['EV-10K', { evidenceId: 'EV-10K', sha256: HASH_A, text }],
+    ]);
+    const anchor = {
+      evidenceId: 'EV-10K',
+      sha256Prefix: HASH_A.slice(0, 12),
+      charStart: 0,
+      charEnd: text.length,
+      quotedText: text,
+    };
+
+    const mismatch = runCitationVerificationGate(
+      [{ claimId: 'c-bad', text: 'Invoice total $100.', citations: [anchor] }],
+      vault,
+    );
+    expect(mismatch.results[0]?.status).toBe('quarantined_unsupported_entailment');
+    expect(mismatch.canExportToLegalFiling).toBe(false);
+
+    const exact = runCitationVerificationGate(
+      [{ claimId: 'c-ok', text: 'Invoice total $10000.', citations: [anchor] }],
+      vault,
+    );
+    expect(exact.results[0]?.status).toBe('verified_supported');
+    expect(exact.canExportToLegalFiling).toBe(true);
+  });
 });

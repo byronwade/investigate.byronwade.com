@@ -632,6 +632,7 @@ pub async fn execute_treg_research(
     let url = format!("{base_url}/call/{path_segment}");
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(25))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| CoreError::Internal(format!("treg http client: {e}")))?;
 
@@ -726,6 +727,20 @@ pub async fn execute_treg_research(
             input.operation,
             "budgetExceeded",
             redact_team_error(status_code, error_code.as_deref()),
+        );
+        out.call_id = call_id;
+        out.cost_micro = cost_micro;
+        out.served_by = served_by;
+        out.result_state = result_state;
+        out.opted_out_rows = opted_out_rows;
+        return Ok(out);
+    }
+
+    if response.status().is_redirection() {
+        let mut out = base_outcome(
+            input.operation,
+            "upstreamError",
+            "Refused HTTP redirect from treg gateway to prevent credential forwarding.".to_string(),
         );
         out.call_id = call_id;
         out.cost_micro = cost_micro;

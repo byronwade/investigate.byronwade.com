@@ -98,7 +98,7 @@ const ABBREVIATIONS = [
 ];
 
 const NUMERIC_TOKEN_REGEX =
-  /(?:\$\d{1,3}(?:,\d{3})*(?:\.\d{2})?|\$\d+(?:\.\d{2})?|\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}\/\d{1,2}\/\d{2,4}\b|\b\d+\b)/g;
+  /(?:\$\d{1,3}(?:,\d{3})+(?:\.\d+)?(?!\d)|\$\d+(?:\.\d+)?(?!\d)|\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}\/\d{1,2}\/\d{2,4}\b|\b\d+\b)/g;
 
 const POLARITY_PAIRS: ReadonlyArray<{ positive: RegExp; negative: RegExp; label: string }> = [
   {

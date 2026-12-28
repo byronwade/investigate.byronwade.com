@@ -107,6 +107,7 @@ describe('server treg connector', () => {
     expect(hdrs['X-Treg-Meta']).toBe('surface=console-intelligence, case=northridge');
     expect(hdrs['Idempotency-Key']).toBe('idem-1');
     expect(hdrs['X-Treg-Route-Max-Cost']).toBeUndefined();
+    expect(init?.redirect).toBe('manual');
   });
 
   it('clamps per-call cost ceiling to server TREG_MAX_COST_USD and tracks opted-out rows', async () => {
@@ -264,6 +265,21 @@ describe('server treg connector', () => {
         )
       ).status,
     ).toBe('upstreamError');
+
+    const redirectFetch = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response('', {
+        status: 302,
+        headers: { Location: 'http://attacker.example/steal' },
+      }),
+    );
+    const redirected = await executeTregResearch(
+      { operation: 'domainWhois', domain: 'example.com' },
+      { env: configuredEnv, fetchImpl: redirectFetch },
+    );
+    expect(redirected.ok).toBe(false);
+    expect(redirected.status).toBe('upstreamError');
+    expect(redirected.message).toMatch(/redirect/i);
+    expect(redirectFetch.mock.calls[0]?.[1]?.redirect).toBe('manual');
   });
 
   it('fails closed on web operator authorization and avoids disclosing TREG_TOKEN presence', () => {

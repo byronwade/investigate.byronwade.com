@@ -267,6 +267,20 @@ export function OcrInspectorArtifact({
   const pageTables = structuredTables.filter((t) => t.pageNumber === page.pageNumber);
 
   const query = filter.trim().toLowerCase();
+  const isMergedDualLayer = page.extractionMethod === 'merged_dual_layer';
+  const mergedTextEntries = isMergedDualLayer
+    ? (() => {
+        const entries: Array<{ id: string; text: string }> = [];
+        let offset = 0;
+        for (const rawLine of page.fullText.split(/\r?\n/)) {
+          if (rawLine.trim().length > 0 && (!query || rawLine.toLowerCase().includes(query))) {
+            entries.push({ id: `p${page.pageNumber}-o${offset}`, text: rawLine });
+          }
+          offset += rawLine.length + 1;
+        }
+        return entries;
+      })()
+    : [];
   const matchingLines = page.lines.filter(
     (line) => !query || line.text.toLowerCase().includes(query),
   );
@@ -473,7 +487,24 @@ export function OcrInspectorArtifact({
 
           <ScrollArea className="min-h-0 flex-1 px-4 py-3">
             <div className="space-y-4">
-              {matchingLines.length > 0 ? (
+              {isMergedDualLayer && page.fullText.trim().length > 0 ? (
+                mergedTextEntries.length > 0 ? (
+                  <ul className="space-y-1.5 font-[family-name:var(--console-font-mono)] text-[12px] leading-5 text-[var(--console-ink)]">
+                    {mergedTextEntries.map((entry) => (
+                      <li
+                        key={entry.id}
+                        className="rounded px-1.5 py-0.5 hover:bg-[var(--console-strip)]"
+                      >
+                        {entry.text}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="font-[family-name:var(--console-font-mono)] text-[12px] text-[var(--console-muted)]">
+                    No matching lines on this page.
+                  </p>
+                )
+              ) : matchingLines.length > 0 ? (
                 <ul className="space-y-1.5 font-[family-name:var(--console-font-mono)] text-[12px] leading-5 text-[var(--console-ink)]">
                   {matchingLines.map((line) => (
                     <li

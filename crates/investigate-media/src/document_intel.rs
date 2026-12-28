@@ -484,6 +484,9 @@ fn extract_pdf(
                 }
                 ocr_page.extraction_method = method;
                 ocr_page.full_text = selected_text;
+                if ocr_page.extraction_method == "embedded_text" {
+                    ocr_page.lines.clear();
+                }
                 pages.push(ocr_page);
             }
             Err(_) => {

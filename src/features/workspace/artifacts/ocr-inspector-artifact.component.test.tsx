@@ -187,4 +187,43 @@ describe('OcrInspectorArtifact', () => {
     expect(screen.getByRole('columnheader', { name: 'Item' })).toBeInTheDocument();
     expect(screen.getByRole('cell', { name: 'Dock' })).toBeInTheDocument();
   });
+
+  it('keeps embedded header text visible and filterable on merged_dual_layer PDF pages', async () => {
+    const user = userEvent.setup();
+    const artifact = buildArtifact({
+      ocr: {
+        evidenceId: 'ev-mixed-1',
+        caseId: 'case-1',
+        engine: 'hybrid+ocr(1p)',
+        totalDurationMs: 40,
+        pageCount: 1,
+        wordCount: 4,
+        completedAt: '2026-07-01T00:00:00Z',
+        pages: [
+          {
+            pageNumber: 1,
+            width: 800,
+            height: 1000,
+            engine: 'tesseract',
+            extractionMethod: 'merged_dual_layer',
+            durationMs: 40,
+            textAngleDeg: null,
+            fullText: 'BATES-0042 CONFIDENTIAL\nTOTAL $1,000.00',
+            lines: [{ text: 'TOTAL $1,000.00', words: [] }],
+          },
+        ],
+      },
+      pdfWarnings: [],
+    });
+
+    render(<OcrInspectorArtifact artifact={artifact} evidence={undefined} onStatus={vi.fn()} />);
+
+    expect(screen.getByText('BATES-0042 CONFIDENTIAL')).toBeInTheDocument();
+    expect(screen.getByText('TOTAL $1,000.00')).toBeInTheDocument();
+
+    const filterInput = screen.getByRole('searchbox', { name: /Filter OCR text/i });
+    await user.type(filterInput, 'BATES');
+    expect(screen.getByText('BATES-0042 CONFIDENTIAL')).toBeInTheDocument();
+    expect(screen.queryByText('TOTAL $1,000.00')).not.toBeInTheDocument();
+  });
 });

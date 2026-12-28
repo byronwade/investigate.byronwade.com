@@ -1207,18 +1207,30 @@ impl HarnessOrchestrator {
     }
 }
 
-fn detect_external_research_input(prompt: &str) -> Option<TregResearchInput> {
+pub(crate) fn detect_external_research_input(prompt: &str) -> Option<TregResearchInput> {
     let trimmed = prompt.trim();
     let lower = trimmed.to_ascii_lowercase();
-    let is_explicit = lower.contains("whois")
-        || lower.contains("verify email")
-        || lower.contains("company enrich")
-        || lower.contains("enrich company")
-        || lower.contains("enrich person")
-        || lower.contains("research person")
-        || lower.contains("treg")
-        || lower.contains("osint");
-    if !is_explicit {
+
+    // Refuse prompts with negation or read-only/summary intent.
+    const BLOCKED_PHRASES: &[&str] = &[
+        "do not run",
+        "don't run",
+        "no new",
+        "without running",
+        "skip external",
+        "skip osint",
+        "do not query",
+        "don't query",
+        "do not call",
+        "don't call",
+        "existing osint",
+        "existing treg",
+        "previous osint",
+        "previous treg",
+        "summarize",
+        "summary of",
+    ];
+    if BLOCKED_PHRASES.iter().any(|p| lower.contains(p)) {
         return None;
     }
 
@@ -1256,40 +1268,74 @@ fn detect_external_research_input(prompt: &str) -> Option<TregResearchInput> {
         max_cost_usd: None,
     };
 
-    if lower.contains("whois") {
+    if lower.starts_with("whois ")
+        || lower.contains("run whois ")
+        || lower.contains("whois lookup ")
+        || lower.contains("/whois ")
+    {
+        let dom = domain?;
         return Some(TregResearchInput {
             operation: TregOperation::DomainWhois,
-            domain,
+            domain: Some(dom),
             ..empty
         });
     }
+
     if lower.contains("verify email") {
+        let addr = email?;
         return Some(TregResearchInput {
             operation: TregOperation::EmailVerify,
-            email,
+            email: Some(addr),
             ..empty
         });
     }
-    if lower.contains("company enrich") || lower.contains("enrich company") {
-        return Some(TregResearchInput {
-            operation: TregOperation::CompanyEnrich,
-            domain,
-            query: Some(trimmed.to_string()),
-            ..empty
-        });
+
+    for phrase in ["company enrich", "enrich company"] {
+        if let Some(pos) = lower.find(phrase) {
+            let tail = trimmed[pos + phrase.len()..].trim();
+            if domain.is_none() && tail.is_empty() {
+                return None;
+            }
+            return Some(TregResearchInput {
+                operation: TregOperation::CompanyEnrich,
+                domain,
+                query: (!tail.is_empty()).then(|| tail.to_string()),
+                ..empty
+            });
+        }
     }
-    if email.is_some() {
-        return Some(TregResearchInput {
-            operation: TregOperation::PeopleEnrich,
-            email,
-            domain,
-            ..empty
-        });
+
+    for phrase in [
+        "enrich person",
+        "research person",
+        "run osint",
+        "run treg",
+        "treg search",
+        "treg lookup",
+        "/treg ",
+        "/osint ",
+    ] {
+        if let Some(pos) = lower.find(phrase) {
+            let tail = trimmed[pos + phrase.len()..].trim();
+            if tail.is_empty() && email.is_none() && domain.is_none() {
+                return None;
+            }
+            if email.is_some() {
+                return Some(TregResearchInput {
+                    operation: TregOperation::PeopleEnrich,
+                    email,
+                    domain,
+                    ..empty
+                });
+            }
+            return Some(TregResearchInput {
+                operation: TregOperation::PeopleSearch,
+                company_domain: domain,
+                query: (!tail.is_empty()).then(|| tail.to_string()),
+                ..empty
+            });
+        }
     }
-    Some(TregResearchInput {
-        operation: TregOperation::PeopleSearch,
-        company_domain: domain,
-        query: Some(trimmed.to_string()),
-        ..empty
-    })
+
+    None
 }

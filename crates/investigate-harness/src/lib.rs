@@ -1373,6 +1373,72 @@ mod tests {
         );
     }
 
+    #[test]
+    fn detect_external_research_input_should_require_explicit_lookup_intent() {
+        assert!(orchestrator::detect_external_research_input(
+            "Summarize the existing OSINT findings for John Doe; do not run new research"
+        )
+        .is_none());
+        assert!(orchestrator::detect_external_research_input(
+            "What did the previous treg lookup show?"
+        )
+        .is_none());
+        assert!(orchestrator::detect_external_research_input("run osint").is_none());
+
+        let whois = orchestrator::detect_external_research_input("whois example.com");
+        assert_eq!(whois.map(|r| r.operation), Some(TregOperation::DomainWhois));
+        let email = orchestrator::detect_external_research_input("verify email alice@example.com");
+        assert_eq!(email.map(|r| r.operation), Some(TregOperation::EmailVerify));
+        let run = orchestrator::detect_external_research_input("run osint Jane Doe");
+        assert_eq!(run.map(|r| r.operation), Some(TregOperation::PeopleSearch));
+    }
+
+    #[tokio::test]
+    async fn execute_treg_research_should_refuse_redirects_without_forwarding_credentials() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0_u8; 4096];
+            let _ = stream.read(&mut buf);
+            let resp = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/evil\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(resp.as_bytes());
+        });
+
+        let cfg = investigate_core::TregConnectorConfig {
+            enabled: true,
+            base_url: format!("http://{addr}"),
+            max_cost_usd: 0.05,
+            allow_external_for_non_restricted: true,
+            has_token: true,
+        };
+        let input = TregResearchInput {
+            operation: TregOperation::DomainWhois,
+            route_variant: TregRouteVariant::Pro,
+            subject_id: None,
+            query: None,
+            full_name: None,
+            email: None,
+            linkedin_url: None,
+            domain: Some("example.com".to_string()),
+            company_domain: None,
+            title: None,
+            location: None,
+            limit: None,
+            max_cost_usd: None,
+        };
+        let out = execute_treg_research(&cfg, Some("tok-secret"), "case-demo", &input)
+            .await
+            .unwrap();
+        server_handle.join().unwrap();
+        assert!(!out.ok);
+        assert_eq!(out.status, "upstreamError");
+        assert!(out.message.to_ascii_lowercase().contains("redirect"));
+    }
+
     #[tokio::test]
     async fn harness_external_research_should_enforce_policy_and_persist_audit_with_mock_server() {
         use std::io::{Read, Write};

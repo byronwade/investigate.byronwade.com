@@ -230,6 +230,7 @@ export async function executeTregResearch(
   const init: RequestInit = {
     method: spec.method,
     headers,
+    redirect: 'manual',
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   };
 
@@ -260,6 +261,19 @@ export async function executeTregResearch(
   const optedOutRows = Math.max(0, parseIntHeader(response.headers, 'X-Treg-Opted-Out-Rows') ?? 0);
   const isTregError = response.headers.get('X-Treg-Error') === '1';
   const errorCode = response.headers.get('X-Treg-Error-Code');
+
+  if (response.status >= 300 && response.status < 400) {
+    return {
+      ...buildBaseResponse(req.operation, spec.endpointId),
+      status: 'upstreamError',
+      callId,
+      costMicro,
+      servedBy,
+      resultState,
+      optedOutRows,
+      message: 'Refused HTTP redirect from treg gateway to prevent credential forwarding.',
+    };
+  }
 
   if (response.status === 451 || errorCode === 'opted_out' || errorCode === 'opted_out_answer') {
     return {
