@@ -716,12 +716,17 @@ impl SearchIndex {
         marker: &Path,
     ) -> Option<PathBuf> {
         let prefix = format!("{dir_name}.legacy-bak");
+        let numbered_prefix = format!("{prefix}.");
         if let Ok(raw) = fs::read_to_string(marker) {
             let name = raw.trim();
             let path = Path::new(name);
             let single_normal = path.components().count() == 1
                 && matches!(path.components().next(), Some(Component::Normal(_)));
-            if !name.is_empty() && single_normal && name.starts_with(&prefix) {
+            let valid_backup_name = name == prefix
+                || name
+                    .strip_prefix(&numbered_prefix)
+                    .is_some_and(|n| n.parse::<u32>().is_ok());
+            if !name.is_empty() && single_normal && valid_backup_name {
                 let candidate = dir.with_file_name(name);
                 if candidate.join("meta.json").exists() {
                     return Some(candidate);
@@ -826,6 +831,9 @@ impl SearchIndex {
             if dir.join("meta.json").exists() {
                 let _ = fs::remove_file(&active_backup_marker);
             }
+        }
+        if dir.join("meta.json").exists() && active_backup_marker.exists() {
+            let _ = fs::remove_file(&active_backup_marker);
         }
 
         fs::create_dir_all(dir)?;

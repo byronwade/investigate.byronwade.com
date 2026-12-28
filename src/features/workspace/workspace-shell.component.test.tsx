@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { desktopBridge } from '#/lib/client/tauri-bridge';
 import type {
+  CaseRecordDto,
   ChatMessageDto,
   ConversationRecordDto,
   HarnessRunResponseDto,
@@ -221,5 +222,120 @@ describe('WorkspaceShell', () => {
       expect(screen.getAllByText('Unique returning turn prompt')).toHaveLength(1);
       expect(screen.getAllByText('Unique returning turn reply')).toHaveLength(1);
     });
+  });
+
+  it('does not leak artifacts into a newly selected case when returning-conversation reload resolves late', async () => {
+    const user = userEvent.setup();
+    const cases = await desktopBridge.listCases();
+    const caseA = cases[0];
+    expect(caseA).toBeDefined();
+    if (!caseA) return;
+    const caseB: CaseRecordDto = {
+      ...caseA,
+      id: 'case-b-demo',
+      number: 'INV-B-2026',
+      title: 'Case B Synthetic',
+    };
+    const existingConvos = await desktopBridge.listConversations(caseA.id);
+    const existing = existingConvos[0];
+    expect(existing).toBeDefined();
+    if (!existing) return;
+    const priorMsgs = await desktopBridge.getConversationMessages(existing.id);
+
+    const now = new Date().toISOString();
+    const turnUserMsg: ChatMessageDto = {
+      id: 'msg-case-a-user',
+      conversationId: existing.id,
+      role: 'user',
+      content: 'Case A pending prompt',
+      steps: [],
+      citations: [],
+      epistemicStatus: null,
+      createdAt: now,
+    };
+    const turnAssistantMsg: ChatMessageDto = {
+      id: 'msg-case-a-assistant',
+      conversationId: existing.id,
+      role: 'assistant',
+      content: 'Case A pending reply',
+      steps: [],
+      citations: [],
+      epistemicStatus: 'reported',
+      createdAt: now,
+    };
+
+    let convoACalls = 0;
+    let resolveSend!: (resp: HarnessRunResponseDto) => void;
+    let resolveReload!: (msgs: ChatMessageDto[]) => void;
+
+    vi.spyOn(desktopBridge, 'listCases').mockResolvedValue([caseA, caseB]);
+    vi.spyOn(desktopBridge, 'getConversationMessages').mockImplementation(async (convoId) => {
+      if (convoId !== existing.id) return [];
+      convoACalls += 1;
+      if (convoACalls === 3) {
+        return new Promise<ChatMessageDto[]>((resolve) => {
+          resolveReload = resolve;
+        });
+      }
+      return [...priorMsgs];
+    });
+    vi.spyOn(desktopBridge, 'sendHarnessMessage').mockImplementation(
+      () =>
+        new Promise<HarnessRunResponseDto>((resolve) => {
+          resolveSend = resolve;
+        }),
+    );
+
+    render(<WorkspaceShell />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: existing.title })).toBeInTheDocument();
+      expect(convoACalls).toBe(1);
+    });
+
+    const input = screen.getByRole('textbox', { name: /Investigative objective/i });
+    await user.type(input, 'Case A pending prompt');
+    await user.click(screen.getByRole('button', { name: /^Run$/i }));
+
+    await user.click(screen.getByRole('button', { name: /^New chat$/i }));
+    await user.click(screen.getByRole('button', { name: existing.title }));
+
+    await waitFor(() => {
+      expect(convoACalls).toBe(2);
+      expect(screen.getByRole('button', { name: existing.title })).toHaveClass('font-medium');
+    });
+
+    resolveSend({
+      userMessage: turnUserMsg,
+      assistantMessage: turnAssistantMsg,
+      openedArtifacts: [
+        {
+          id: 'art-stale-case-a',
+          caseId: caseA.id,
+          kind: 'searchResults',
+          title: 'Stale Case A Artifact',
+          evidenceId: null,
+          payloadJson: { query: 'test', totalHits: 0, latencyUs: 1, hits: [] },
+          createdAt: now,
+          updatedAt: now,
+        },
+      ],
+      providerUsed: 'preview-local',
+      policyBlockedExternal: false,
+    });
+
+    await waitFor(() => {
+      expect(convoACalls).toBe(3);
+    });
+
+    await user.selectOptions(screen.getByLabelText(/Active case/i), caseB.id);
+    await waitFor(() => {
+      expect(screen.getByLabelText(/Active case/i)).toHaveValue(caseB.id);
+    });
+
+    resolveReload([...priorMsgs, turnUserMsg, turnAssistantMsg]);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(screen.queryByRole('tab', { name: /Stale Case A Artifact/i })).not.toBeInTheDocument();
   });
 });

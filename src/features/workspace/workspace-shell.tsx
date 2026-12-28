@@ -398,6 +398,7 @@ export function WorkspaceShell(): React.JSX.Element {
           }
         }
       }
+      if (gen !== caseGenRef.current) return;
       upsertArtifacts(resp.openedArtifacts);
       setAttachedIds([]);
       const [aud, fnds] = await Promise.all([
