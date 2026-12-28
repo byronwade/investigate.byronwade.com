@@ -17,6 +17,8 @@ import {
   type OcrDocumentResultDto,
   type PdfPageWarningDto,
   pdfPageWarningSchema,
+  type StructuredTableDto,
+  structuredTableSchema,
   type WorkspaceArtifactDto,
 } from '#/lib/shared/harness-types';
 
@@ -57,6 +59,31 @@ function extractPdfWarnings(payload: Record<string, unknown>): PdfPageWarningDto
   return warnings;
 }
 
+function extractStructuredTables(payload: Record<string, unknown>): StructuredTableDto[] {
+  const raw = payload.tables;
+  if (!Array.isArray(raw)) return [];
+  const tables: StructuredTableDto[] = [];
+  for (const entry of raw) {
+    const parsed = structuredTableSchema.safeParse(entry);
+    if (parsed.success) {
+      tables.push(parsed.data);
+    }
+  }
+  return tables;
+}
+
+function keyItems(
+  values: ReadonlyArray<string>,
+  prefix: string,
+): Array<{ key: string; value: string }> {
+  const counts = new Map<string, number>();
+  return values.map((value) => {
+    const seen = (counts.get(value) ?? 0) + 1;
+    counts.set(value, seen);
+    return { key: `${prefix}-${value}-${seen}`, value };
+  });
+}
+
 function tokensDiffer(a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean {
   if (a.length !== b.length) return true;
   return a.some((token, idx) => token !== b[idx]);
@@ -78,6 +105,10 @@ export function OcrInspectorArtifact({
   );
   const pdfWarnings = useMemo(
     () => extractPdfWarnings(artifact.payloadJson),
+    [artifact.payloadJson],
+  );
+  const structuredTables = useMemo(
+    () => extractStructuredTables(artifact.payloadJson),
     [artifact.payloadJson],
   );
   const warningByPage = useMemo(() => {
@@ -141,6 +172,7 @@ export function OcrInspectorArtifact({
   const showNumericDiff =
     pageWarning !== undefined &&
     tokensDiffer(pageWarning.embeddedNumericTokens, pageWarning.visualNumericTokens);
+  const pageTables = structuredTables.filter((t) => t.pageNumber === page.pageNumber);
 
   const query = filter.trim().toLowerCase();
   const matchingLines = page.lines.filter(
@@ -365,6 +397,72 @@ export function OcrInspectorArtifact({
                   {page.fullText || '(No text detected on this page)'}
                 </pre>
               )}
+
+              {pageTables.length > 0 ? (
+                <div className="space-y-3 border-t border-[var(--console-hairline)] pt-3">
+                  <p className="text-[11px] font-semibold tracking-wide text-[var(--console-muted)] uppercase">
+                    Structured tables ({pageTables.length})
+                  </p>
+                  {pageTables.map((table) => {
+                    const headers = keyItems(table.headers, `${table.title}-h`);
+                    const rowCounts = new Map<string, number>();
+                    const keyedRows = table.rows.map((row) => {
+                      const sig = row.join('\u001f');
+                      const seen = (rowCounts.get(sig) ?? 0) + 1;
+                      rowCounts.set(sig, seen);
+                      const rowKey = `${table.title}-r-${sig}-${seen}`;
+                      return {
+                        key: rowKey,
+                        cells: keyItems(row, rowKey),
+                      };
+                    });
+                    return (
+                      <div
+                        key={`${table.title}-p${table.pageNumber}`}
+                        className="space-y-1.5 rounded-md border border-[var(--console-hairline)] bg-[var(--console-ground)]"
+                      >
+                        <div className="border-b border-[var(--console-hairline)] bg-[var(--console-strip)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--console-ink)]">
+                          {table.title}
+                        </div>
+                        <div className="overflow-x-auto">
+                          <table className="w-full border-collapse text-left font-[family-name:var(--console-font-mono)] text-[11px]">
+                            <thead>
+                              <tr className="border-b border-[var(--console-hairline)] bg-[var(--console-strip)]">
+                                {headers.map((header) => (
+                                  <th
+                                    key={header.key}
+                                    scope="col"
+                                    className="whitespace-nowrap px-2.5 py-1.5 font-semibold text-[var(--console-ink)]"
+                                  >
+                                    {header.value || 'Column'}
+                                  </th>
+                                ))}
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {keyedRows.map((row) => (
+                                <tr
+                                  key={row.key}
+                                  className="border-b border-[var(--console-hairline)] last:border-b-0"
+                                >
+                                  {row.cells.map((cell) => (
+                                    <td
+                                      key={cell.key}
+                                      className="whitespace-nowrap px-2.5 py-1.5 text-[var(--console-body)]"
+                                    >
+                                      {cell.value}
+                                    </td>
+                                  ))}
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : null}
 
               {entityHints.length > 0 ? (
                 <div className="space-y-2 border-t border-[var(--console-hairline)] pt-3">

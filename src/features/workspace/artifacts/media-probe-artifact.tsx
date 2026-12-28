@@ -3,24 +3,119 @@
 import { MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
 import { Warning } from '@phosphor-icons/react/dist/csr/Warning';
 import type * as React from 'react';
+import { useId, useState } from 'react';
 
 import { Badge } from '#/components/ui/badge';
+import { Button } from '#/components/ui/button';
+import { Input } from '#/components/ui/input';
 import { ScrollArea } from '#/components/ui/scroll-area';
+import { desktopBridge } from '#/lib/client/tauri-bridge';
 import type {
+  AlibiEvaluationDto,
   MediaProbeResultDto,
   SearchResponseDto,
   WorkspaceArtifactDto,
 } from '#/lib/shared/harness-types';
 
+function formatAlibiStatus(status: AlibiEvaluationDto['status']): string {
+  switch (status) {
+    case 'ambiguous_verify_clock':
+      return 'Ambiguous — verify clock';
+    case 'provably_disjoint_contradiction':
+      return 'Provably disjoint contradiction';
+    case 'consistent_overlap':
+      return 'Consistent overlap';
+  }
+}
+
 export function MediaProbeArtifact({
+  caseId,
   artifact,
 }: {
+  caseId?: string;
   artifact: WorkspaceArtifactDto;
 }): React.JSX.Element {
   const probe = artifact.payloadJson as unknown as MediaProbeResultDto;
   const streams = Array.isArray(probe.streams) ? probe.streams : [];
   const timestamps = Array.isArray(probe.timestamps) ? probe.timestamps : [];
   const conflicts = Array.isArray(probe.timestampConflicts) ? probe.timestampConflicts : [];
+
+  const offsetInputId = useId();
+  const uncertaintyInputId = useId();
+  const travelInputId = useId();
+  const [offsetMs, setOffsetMs] = useState('0');
+  const [uncertaintyMs, setUncertaintyMs] = useState('15000');
+  const [requiredTravelMs, setRequiredTravelMs] = useState('180000');
+  const [alibiResult, setAlibiResult] = useState<AlibiEvaluationDto | null>(null);
+  const [alibiError, setAlibiError] = useState<string | null>(null);
+  const [evaluating, setEvaluating] = useState(false);
+
+  async function handleEvaluateAlibi() {
+    setAlibiError(null);
+    const tsA = timestamps[0];
+    const tsB = timestamps[1];
+    if (!tsA || !tsB) {
+      setAlibiError('At least two documented timestamp sources are required.');
+      return;
+    }
+    const epochA = Date.parse(tsA.value);
+    const epochB = Date.parse(tsB.value);
+    if (!Number.isFinite(epochA) || !Number.isFinite(epochB)) {
+      setAlibiError('First two timestamps must be valid ISO/date strings to calibrate intervals.');
+      return;
+    }
+    const parsedOffset = Number(offsetMs);
+    const parsedUncertainty = Number(uncertaintyMs);
+    const parsedTravel = Number(requiredTravelMs);
+    if (
+      !Number.isFinite(parsedOffset) ||
+      !Number.isFinite(parsedUncertainty) ||
+      parsedUncertainty < 0 ||
+      !Number.isFinite(parsedTravel) ||
+      parsedTravel < 0
+    ) {
+      setAlibiError('Offset must be numeric; uncertainty and travel gap must be >= 0 ms.');
+      return;
+    }
+    setEvaluating(true);
+    try {
+      const result = await desktopBridge.evaluateTemporalAlibi(
+        caseId ?? 'local',
+        {
+          rawTimestampStr: tsA.value,
+          nominalEpochMs: epochA,
+          precisionWindowMs: 1000,
+          tzCertainty: 'explicit_utc',
+          skewModel: {
+            sourceClockId: tsA.source,
+            offsetMs: 0,
+            uncertaintyMs: 0,
+            driftPpm: 0,
+            elapsedFromAnchorMs: 0,
+          },
+        },
+        {
+          rawTimestampStr: tsB.value,
+          nominalEpochMs: epochB,
+          precisionWindowMs: 1000,
+          tzCertainty: 'explicit_utc',
+          skewModel: {
+            sourceClockId: tsB.source,
+            offsetMs: parsedOffset,
+            uncertaintyMs: parsedUncertainty,
+            driftPpm: 0,
+            elapsedFromAnchorMs: 0,
+          },
+        },
+        parsedTravel,
+      );
+      setAlibiResult(result);
+    } catch (err) {
+      setAlibiError(err instanceof Error ? err.message : 'Temporal interval evaluation failed.');
+    } finally {
+      setEvaluating(false);
+    }
+  }
 
   return (
     <ScrollArea className="h-full">
@@ -77,6 +172,114 @@ export function MediaProbeArtifact({
             ))}
           </ul>
         </section>
+
+        {timestamps.length >= 2 ? (
+          <section
+            aria-labelledby="clock-skew-check-heading"
+            className="space-y-3 rounded-md border border-[var(--console-hairline)] bg-[var(--console-strip)] p-3"
+          >
+            <div className="space-y-0.5">
+              <h3
+                id="clock-skew-check-heading"
+                className="text-[12px] font-semibold text-[var(--console-ink)]"
+              >
+                Clock-skew interval check
+              </h3>
+              <p className="console-meta">
+                Compare calibrated Allen intervals between the first two timestamp sources before
+                flagging an alibi contradiction.
+              </p>
+            </div>
+            <div className="grid gap-2 sm:grid-cols-3">
+              <div className="space-y-1">
+                <label
+                  htmlFor={offsetInputId}
+                  className="block text-[11px] font-medium text-[var(--console-ink)]"
+                >
+                  Clock B offset (ms)
+                </label>
+                <Input
+                  id={offsetInputId}
+                  type="number"
+                  value={offsetMs}
+                  onChange={(e) => setOffsetMs(e.target.value)}
+                  className="console-field h-8 bg-[var(--console-ground)]"
+                />
+              </div>
+              <div className="space-y-1">
+                <label
+                  htmlFor={uncertaintyInputId}
+                  className="block text-[11px] font-medium text-[var(--console-ink)]"
+                >
+                  Clock B uncertainty (± ms)
+                </label>
+                <Input
+                  id={uncertaintyInputId}
+                  type="number"
+                  min={0}
+                  value={uncertaintyMs}
+                  onChange={(e) => setUncertaintyMs(e.target.value)}
+                  className="console-field h-8 bg-[var(--console-ground)]"
+                />
+              </div>
+              <div className="space-y-1">
+                <label
+                  htmlFor={travelInputId}
+                  className="block text-[11px] font-medium text-[var(--console-ink)]"
+                >
+                  Required travel gap (ms)
+                </label>
+                <Input
+                  id={travelInputId}
+                  type="number"
+                  min={0}
+                  value={requiredTravelMs}
+                  onChange={(e) => setRequiredTravelMs(e.target.value)}
+                  className="console-field h-8 bg-[var(--console-ground)]"
+                />
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="console-action"
+                disabled={evaluating}
+                onClick={() => {
+                  void handleEvaluateAlibi();
+                }}
+              >
+                {evaluating ? 'Evaluating…' : 'Evaluate interval alibi'}
+              </Button>
+              {alibiResult ? (
+                <div
+                  role="status"
+                  className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--console-ink)]"
+                >
+                  <Badge
+                    variant="outline"
+                    className={
+                      alibiResult.status === 'ambiguous_verify_clock'
+                        ? 'rounded-md border-[var(--console-sensor)] text-[10px] text-[var(--console-sensor)]'
+                        : 'rounded-md text-[10px]'
+                    }
+                  >
+                    {formatAlibiStatus(alibiResult.status)}
+                  </Badge>
+                  <span className="console-meta">
+                    relation: {alibiResult.relation} · gap: {alibiResult.gapMs} ms
+                  </span>
+                </div>
+              ) : null}
+            </div>
+            {alibiError ? (
+              <p role="alert" className="text-[12px] text-[var(--console-danger)]">
+                {alibiError}
+              </p>
+            ) : null}
+          </section>
+        ) : null}
 
         <section className="space-y-2">
           <h3 className="text-[12px] font-semibold text-[var(--console-ink)]">Streams</h3>

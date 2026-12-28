@@ -17,10 +17,13 @@ import {
   type AiProviderKind,
   type AuditRecordDto,
   type CaseRecordDto,
+  type EntityMentionDto,
+  type EntityResolutionReportDto,
   type EvidenceItemDto,
   epistemicLabel,
   type FindingRecordDto,
   formatBytes,
+  type LinkClassificationDto,
   type OcrBenchmarkResultDto,
   type SensitivityLevel,
   type SubjectRecordDto,
@@ -28,6 +31,36 @@ import {
   shortHash,
   type WorkspaceArtifactDto,
 } from '#/lib/shared/harness-types';
+
+function subjectsToMentions(subjects: ReadonlyArray<SubjectRecordDto>): EntityMentionDto[] {
+  return subjects.map((subject) => {
+    const dobMatch = subject.notes.match(/dob\s*:\s*(\d{4}-\d{2}-\d{2})/i);
+    const idMatch = subject.notes.match(/\bid\s*:\s*([A-Z0-9-]{3,24})/i);
+    const mention: EntityMentionDto = {
+      mentionId: subject.id,
+      name: subject.displayName,
+    };
+    if (dobMatch?.[1]) mention.dob = dobMatch[1];
+    if (idMatch?.[1]) {
+      mention.verifiedIdentifier = idMatch[1];
+      mention.identifierKind = 'case_id';
+    }
+    return mention;
+  });
+}
+
+function formatLinkClassification(classification: LinkClassificationDto): string {
+  switch (classification) {
+    case 'must_not_link':
+      return 'Must not link';
+    case 'candidate_link':
+      return 'Candidate link';
+    case 'exact_identity':
+      return 'Exact identity';
+    case 'non_match':
+      return 'Non-match';
+  }
+}
 
 import type { WorkspaceSection } from './workspace-sidebar';
 
@@ -87,6 +120,27 @@ export function SectionsPanel({
 
   const [subjName, setSubjName] = useState('');
   const [subjRole, setSubjRole] = useState('');
+  const [linkageReport, setLinkageReport] = useState<EntityResolutionReportDto | null>(null);
+  const [checkingLinks, setCheckingLinks] = useState(false);
+
+  async function handleCheckEntityLinks() {
+    if (!activeCase || subjects.length < 2) return;
+    setCheckingLinks(true);
+    try {
+      const report = await desktopBridge.resolveEntityMentions(
+        activeCase.id,
+        subjectsToMentions(subjects),
+      );
+      setLinkageReport(report);
+      onStatus(
+        `Checked ${report.links.length} subject pair(s): ${report.clusters.length} cluster(s)`,
+      );
+    } catch (err) {
+      onStatus(err instanceof Error ? err.message : 'Entity linkage check failed');
+    } finally {
+      setCheckingLinks(false);
+    }
+  }
 
   const [benchResult, setBenchResult] = useState<OcrBenchmarkResultDto | null>(null);
   const [benching, setBenching] = useState(false);
@@ -286,6 +340,93 @@ export function SectionsPanel({
                 </li>
               ))}
             </ul>
+
+            <section
+              aria-labelledby="entity-linkage-heading"
+              className="space-y-3 border-t border-[var(--console-hairline)] pt-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <h2
+                    id="entity-linkage-heading"
+                    className="text-[14px] font-semibold tracking-[-0.01em] text-[var(--console-ink)]"
+                  >
+                    Correlation-safe entity linkage check
+                  </h2>
+                  <p className="console-meta">
+                    Scores Fellegi-Sunter weights and hard must-not-link constraints (`DOB:` / `ID:`
+                    in notes) without auto-merging records.
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="console-action"
+                  disabled={!activeCase || subjects.length < 2 || checkingLinks}
+                  onClick={() => {
+                    void handleCheckEntityLinks();
+                  }}
+                >
+                  {checkingLinks ? 'Checking…' : 'Check candidate links'}
+                </Button>
+              </div>
+
+              {linkageReport ? (
+                <div role="status" className="space-y-2">
+                  <p className="console-meta">
+                    {linkageReport.clusters.length} cluster(s) ·{' '}
+                    {linkageReport.clusters.reduce((acc, c) => acc + c.mustNotLinkViolations, 0)}{' '}
+                    must-not-link violations
+                  </p>
+                  <ul className="console-list">
+                    {linkageReport.links.map((link) => {
+                      const aName =
+                        subjects.find((s) => s.id === link.aId)?.displayName ?? link.aId;
+                      const bName =
+                        subjects.find((s) => s.id === link.bId)?.displayName ?? link.bId;
+                      const isBlocked = link.classification === 'must_not_link';
+                      return (
+                        <li
+                          key={`${link.aId}-${link.bId}`}
+                          className="console-row flex-col items-stretch gap-1.5 py-2.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[13px] font-medium text-[var(--console-ink)]">
+                              {aName} ↔ {bName}
+                            </span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Badge
+                                variant="outline"
+                                className={
+                                  isBlocked
+                                    ? 'rounded-md border-[var(--console-sensor)] text-[10px] text-[var(--console-sensor)]'
+                                    : 'rounded-md text-[10px]'
+                                }
+                              >
+                                {formatLinkClassification(link.classification)}
+                              </Badge>
+                              {link.requiresHumanApproval ? (
+                                <Badge variant="secondary" className="rounded-md text-[10px]">
+                                  Human approval required
+                                </Badge>
+                              ) : null}
+                            </div>
+                          </div>
+                          <p className="console-meta">
+                            log2 weight: {link.totalLog2Weight.toFixed(1)} · posterior:{' '}
+                            {Math.round(link.posteriorProbability * 100)}%
+                            {link.mustNotLinkReasons.length > 0
+                              ? ` · blocked: ${link.mustNotLinkReasons.join(', ')}`
+                              : ''}
+                          </p>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              ) : null}
+            </section>
           </>
         ) : null}
 

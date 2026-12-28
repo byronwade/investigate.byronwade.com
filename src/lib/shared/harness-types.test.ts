@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  achEvidenceItemSchema,
   aiProviderConfigSchema,
+  alibiEvaluationSchema,
   DEFAULT_ENHANCEMENT_RECIPE,
   enhancementRecipeSchema,
+  entityResolutionReportSchema,
   epistemicLabel,
   evidenceItemSchema,
   findingRecordSchema,
@@ -12,6 +15,8 @@ import {
   humanReviewInputSchema,
   normRectSchema,
   shortHash,
+  structuredTableSchema,
+  uncertainTimestampSchema,
 } from './harness-types';
 
 describe('harness-types', () => {
@@ -141,6 +146,70 @@ describe('harness-types', () => {
         custodyChainValid: true,
         auditChainValid: true,
         isSyntheticDemo: true,
+      }).success,
+    ).toBe(true);
+  });
+
+  it('validates structured tables, temporal alibi/ACH schemas, and entity resolution DTOs', () => {
+    expect(
+      structuredTableSchema.safeParse({
+        title: 'Invoice Table 1',
+        pageNumber: 1,
+        headers: ['Item', 'Amount'],
+        rows: [['Dock Fee', '$1,000.00']],
+      }).success,
+    ).toBe(true);
+
+    expect(
+      uncertainTimestampSchema.safeParse({
+        rawTimestampStr: '2026-07-01T12:00:00Z',
+        nominalEpochMs: 1_782_907_200_000,
+        precisionWindowMs: 1000,
+        tzCertainty: 'explicit_utc',
+        skewModel: {
+          sourceClockId: 'cam-1',
+          offsetMs: 0,
+          uncertaintyMs: 5000,
+          driftPpm: 10,
+          elapsedFromAnchorMs: 60_000,
+        },
+      }).success,
+    ).toBe(true);
+
+    expect(
+      alibiEvaluationSchema.safeParse({
+        status: 'ambiguous_verify_clock',
+        relation: 'before',
+        gapMs: 120_000,
+        requiredTravelMs: 180_000,
+      }).success,
+    ).toBe(true);
+
+    expect(
+      achEvidenceItemSchema.safeParse({
+        id: 'ev-1',
+        ratings: { h1: 'consistent', h2: 'strong_inconsistent' },
+      }).success,
+    ).toBe(true);
+
+    expect(
+      entityResolutionReportSchema.safeParse({
+        links: [
+          {
+            aId: 's1',
+            bId: 's2',
+            totalLog2Weight: -2,
+            posteriorProbability: 0.2,
+            classification: 'must_not_link',
+            requiresHumanApproval: true,
+            mustNotLinkReasons: ['distinct_dob'],
+            fieldWeights: [{ field: 'dob', similarity: 0, log2Weight: -7 }],
+          },
+        ],
+        clusters: [
+          { clusterId: 'cc-s1', memberIds: ['s1'], mustNotLinkViolations: 0 },
+          { clusterId: 'cc-s2', memberIds: ['s2'], mustNotLinkViolations: 0 },
+        ],
       }).success,
     ).toBe(true);
   });

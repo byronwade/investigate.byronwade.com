@@ -70,4 +70,68 @@ describe('SectionsPanel', () => {
     await user.click(screen.getByRole('button', { name: /^ev-2$/i }));
     expect(onOpenEvidenceArtifact).toHaveBeenCalledWith('ev-2');
   });
+
+  it('flags homonymous subjects with distinct DOB values as must-not-link across 2 clusters', async () => {
+    const user = userEvent.setup();
+    render(
+      <SectionsPanel
+        section="subjects"
+        activeCase={{
+          id: 'case-1',
+          number: 'CASE-001',
+          title: 'Harbor Review',
+          description: '',
+          caseType: 'fraud',
+          status: 'open',
+          sensitivity: 'confidential',
+          authorizationScope: 'local',
+          isSyntheticDemo: true,
+          leadInvestigator: 'Det. Test',
+          createdAt: '2026-07-01T00:00:00Z',
+          updatedAt: '2026-07-01T00:00:00Z',
+        }}
+        cases={[]}
+        subjects={[
+          {
+            id: 'subj-1',
+            caseId: 'case-1',
+            displayName: 'Alex Morgan',
+            roleLabel: 'Witness',
+            notes: 'DOB: 1980-01-15',
+            verificationStatus: 'reported',
+            createdAt: '2026-07-01T00:00:00Z',
+          },
+          {
+            id: 'subj-2',
+            caseId: 'case-1',
+            displayName: 'Alex Morgan',
+            roleLabel: 'Vendor Contact',
+            notes: 'DOB: 1992-05-05',
+            verificationStatus: 'reported',
+            createdAt: '2026-07-01T00:00:00Z',
+          },
+        ]}
+        evidence={[]}
+        artifacts={[]}
+        audit={[]}
+        systemStatus={null}
+        onCreateCase={vi.fn().mockResolvedValue(undefined)}
+        onCreateSubject={vi.fn().mockResolvedValue(undefined)}
+        onImportFiles={vi.fn()}
+        onRunOcrAll={vi.fn()}
+        onOpenArtifact={vi.fn()}
+        onOpenEvidenceArtifact={vi.fn()}
+        onVerifyIntegrity={vi.fn()}
+        onProviderUpdated={vi.fn().mockResolvedValue(undefined)}
+        onStatus={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole('button', { name: /Check candidate links/i }));
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      /2 cluster\(s\) · 0 must-not-link violations/i,
+    );
+    expect(screen.getByText('Must not link')).toBeInTheDocument();
+    expect(screen.getByText(/distinct_dob/i)).toBeInTheDocument();
+  });
 });

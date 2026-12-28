@@ -2,9 +2,22 @@ import { Channel, invoke } from '@tauri-apps/api/core';
 import { open as openNativeDialog } from '@tauri-apps/plugin-dialog';
 
 import { evaluateCognitiveForcingGate } from '#/lib/shared/accuracy/conformal-calibration';
+import {
+  clusterCorrelationSafe,
+  type EntityMention,
+  scoreEntityPair,
+} from '#/lib/shared/accuracy/entity-linkage';
+import {
+  calibrateTimestamp,
+  evaluateAchMatrix,
+  evaluateIntervalAlibi,
+} from '#/lib/shared/accuracy/temporal-algebra';
 import type {
+  AchEvidenceItemDto,
+  AchMatrixResultDto,
   AiProviderConfigDto,
   AiProviderKind,
+  AlibiEvaluationDto,
   ArtifactAnnotationDto,
   ArtifactKind,
   AuditRecordDto,
@@ -14,6 +27,8 @@ import type {
   CustodyEventDto,
   DerivedArtifactDto,
   EnhancementRecipeDto,
+  EntityMentionDto,
+  EntityResolutionReportDto,
   EvidenceDetailResponseDto,
   EvidenceItemDto,
   FindingRecordDto,
@@ -29,8 +44,28 @@ import type {
   SensitivityLevel,
   SubjectRecordDto,
   SystemStatusDto,
+  UncertainTimestampDto,
   WorkspaceArtifactDto,
 } from '#/lib/shared/harness-types';
+
+function toAccuracyMention(dto: EntityMentionDto): EntityMention {
+  const mention: EntityMention = {
+    mentionId: dto.mentionId,
+    name: dto.name,
+  };
+  if (dto.dob !== undefined && dto.dob !== null) mention.dob = dto.dob;
+  if (dto.city !== undefined && dto.city !== null) mention.city = dto.city;
+  if (dto.verifiedIdentifier !== undefined && dto.verifiedIdentifier !== null) {
+    mention.verifiedIdentifier = dto.verifiedIdentifier;
+  }
+  if (dto.identifierKind !== undefined && dto.identifierKind !== null) {
+    mention.identifierKind = dto.identifierKind;
+  }
+  if (dto.locationWindow !== undefined && dto.locationWindow !== null) {
+    mention.locationWindow = dto.locationWindow;
+  }
+  return mention;
+}
 
 /** Detect whether the UI is hosted inside the native Tauri v2 desktop runtime. */
 export function isTauriRuntime(): boolean {
@@ -684,6 +719,67 @@ export const desktopBridge = {
       return invoke<FindingRecordDto[]>('list_case_findings', { caseId });
     }
     return previewState.findings.filter((f) => f.caseId === caseId);
+  },
+
+  async evaluateTemporalAlibi(
+    caseId: string,
+    eventA: UncertainTimestampDto,
+    eventB: UncertainTimestampDto,
+    requiredTravelMs: number,
+  ): Promise<AlibiEvaluationDto> {
+    if (isTauriRuntime()) {
+      return invoke<AlibiEvaluationDto>('evaluate_temporal_alibi_cmd', {
+        caseId,
+        eventA,
+        eventB,
+        requiredTravelMs,
+      });
+    }
+    const intervalA = calibrateTimestamp(eventA);
+    const intervalB = calibrateTimestamp(eventB);
+    return evaluateIntervalAlibi(intervalA, intervalB, requiredTravelMs);
+  },
+
+  async evaluateAchMatrix(
+    caseId: string,
+    hypotheses: string[],
+    evidenceItems: AchEvidenceItemDto[],
+  ): Promise<AchMatrixResultDto> {
+    if (isTauriRuntime()) {
+      return invoke<AchMatrixResultDto>('evaluate_ach_matrix_cmd', {
+        caseId,
+        hypotheses,
+        evidenceItems,
+      });
+    }
+    return evaluateAchMatrix({ hypotheses, evidenceItems });
+  },
+
+  async resolveEntityMentions(
+    caseId: string,
+    mentions: EntityMentionDto[],
+    minLog2Weight?: number,
+  ): Promise<EntityResolutionReportDto> {
+    if (isTauriRuntime()) {
+      return invoke<EntityResolutionReportDto>('resolve_entity_mentions_cmd', {
+        caseId,
+        mentions,
+        minLog2Weight: minLog2Weight ?? null,
+      });
+    }
+    const accuracyMentions = mentions.map(toAccuracyMention);
+    const links = [];
+    for (let i = 0; i < accuracyMentions.length; i += 1) {
+      for (let j = i + 1; j < accuracyMentions.length; j += 1) {
+        const a = accuracyMentions[i];
+        const b = accuracyMentions[j];
+        if (a && b) {
+          links.push(scoreEntityPair(a, b));
+        }
+      }
+    }
+    const clusters = clusterCorrelationSafe(accuracyMentions, links, minLog2Weight ?? 4.0);
+    return { links, clusters };
   },
 
   async listAuditRecords(caseId?: string, limit = 100): Promise<AuditRecordDto[]> {

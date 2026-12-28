@@ -197,6 +197,151 @@ export const pdfPageWarningSchema = z.object({
 });
 export type PdfPageWarningDto = z.infer<typeof pdfPageWarningSchema>;
 
+export const structuredTableSchema = z.object({
+  title: z.string(),
+  pageNumber: z.number(),
+  headers: z.array(z.string()),
+  rows: z.array(z.array(z.string())),
+});
+export type StructuredTableDto = z.infer<typeof structuredTableSchema>;
+
+export const clockSkewModelSchema = z.object({
+  sourceClockId: z.string(),
+  offsetMs: z.number(),
+  uncertaintyMs: z.number().nonnegative(),
+  driftPpm: z.number().nonnegative(),
+  elapsedFromAnchorMs: z.number(),
+});
+export type ClockSkewModelDto = z.infer<typeof clockSkewModelSchema>;
+
+export const tzCertaintySchema = z.enum([
+  'explicit_utc',
+  'explicit_offset',
+  'local_ambiguous_dst',
+  'unknown_tz',
+]);
+export type TzCertaintyDto = z.infer<typeof tzCertaintySchema>;
+
+export const uncertainTimestampSchema = z.object({
+  rawTimestampStr: z.string(),
+  nominalEpochMs: z.number(),
+  precisionWindowMs: z.number(),
+  tzCertainty: tzCertaintySchema,
+  skewModel: clockSkewModelSchema,
+});
+export type UncertainTimestampDto = z.infer<typeof uncertainTimestampSchema>;
+
+export const allenRelationSchema = z.enum([
+  'before',
+  'meets',
+  'overlaps',
+  'finished_by',
+  'contains',
+  'starts',
+  'equals',
+  'started_by',
+  'during',
+  'finishes',
+  'overlapped_by',
+  'met_by',
+  'after',
+]);
+export type AllenRelationDto = z.infer<typeof allenRelationSchema>;
+
+export const alibiStatusSchema = z.enum([
+  'provably_disjoint_contradiction',
+  'ambiguous_verify_clock',
+  'consistent_overlap',
+]);
+export type AlibiStatusDto = z.infer<typeof alibiStatusSchema>;
+
+export const alibiEvaluationSchema = z.object({
+  status: alibiStatusSchema,
+  relation: allenRelationSchema,
+  gapMs: z.number(),
+  requiredTravelMs: z.number(),
+});
+export type AlibiEvaluationDto = z.infer<typeof alibiEvaluationSchema>;
+
+export const achCellSchema = z.enum([
+  'strong_inconsistent',
+  'inconsistent',
+  'neutral',
+  'consistent',
+]);
+export type AchCellDto = z.infer<typeof achCellSchema>;
+
+export const achEvidenceItemSchema = z.object({
+  id: z.string(),
+  ratings: z.record(z.string(), achCellSchema),
+});
+export type AchEvidenceItemDto = z.infer<typeof achEvidenceItemSchema>;
+
+export const achMatrixResultSchema = z.object({
+  inconsistencyScores: z.record(z.string(), z.number()),
+  leastInconsistentHypothesis: z.string().nullable(),
+  diagnosticEvidenceIds: z.array(z.string()),
+});
+export type AchMatrixResultDto = z.infer<typeof achMatrixResultSchema>;
+
+export const locationWindowSchema = z.object({
+  startMs: z.number(),
+  endMs: z.number(),
+  place: z.string(),
+});
+export type LocationWindowDto = z.infer<typeof locationWindowSchema>;
+
+export const entityMentionSchema = z.object({
+  mentionId: z.string(),
+  name: z.string(),
+  dob: z.string().nullable().optional(),
+  city: z.string().nullable().optional(),
+  verifiedIdentifier: z.string().nullable().optional(),
+  identifierKind: z.string().nullable().optional(),
+  locationWindow: locationWindowSchema.nullable().optional(),
+});
+export type EntityMentionDto = z.infer<typeof entityMentionSchema>;
+
+export const fieldWeightSchema = z.object({
+  field: z.string(),
+  similarity: z.number(),
+  log2Weight: z.number(),
+});
+export type FieldWeightDto = z.infer<typeof fieldWeightSchema>;
+
+export const linkClassificationSchema = z.enum([
+  'exact_identity',
+  'candidate_link',
+  'non_match',
+  'must_not_link',
+]);
+export type LinkClassificationDto = z.infer<typeof linkClassificationSchema>;
+
+export const candidateLinkSchema = z.object({
+  aId: z.string(),
+  bId: z.string(),
+  totalLog2Weight: z.number(),
+  posteriorProbability: z.number(),
+  classification: linkClassificationSchema,
+  requiresHumanApproval: z.boolean(),
+  mustNotLinkReasons: z.array(z.string()),
+  fieldWeights: z.array(fieldWeightSchema),
+});
+export type CandidateLinkDto = z.infer<typeof candidateLinkSchema>;
+
+export const linkageClusterSchema = z.object({
+  clusterId: z.string(),
+  memberIds: z.array(z.string()),
+  mustNotLinkViolations: z.number(),
+});
+export type LinkageClusterDto = z.infer<typeof linkageClusterSchema>;
+
+export const entityResolutionReportSchema = z.object({
+  links: z.array(candidateLinkSchema),
+  clusters: z.array(linkageClusterSchema),
+});
+export type EntityResolutionReportDto = z.infer<typeof entityResolutionReportSchema>;
+
 export const exifEntrySchema = z.object({
   tag: z.string(),
   value: z.string(),

@@ -121,4 +121,47 @@ describe('OcrInspectorArtifact', () => {
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
     expect(screen.getByText('Clean invoice text')).toBeInTheDocument();
   });
+
+  it('renders structured table AST headers and quoted currency cells for the active page', () => {
+    const artifact = buildArtifact({
+      ocr: {
+        evidenceId: 'ev-csv-1',
+        caseId: 'case-1',
+        engine: 'csv-rfc4180',
+        totalDurationMs: 2,
+        pageCount: 1,
+        wordCount: 5,
+        completedAt: '2026-07-01T00:00:00Z',
+        pages: [
+          {
+            pageNumber: 1,
+            width: 0,
+            height: 0,
+            engine: 'csv-rfc4180',
+            extractionMethod: 'structured_table',
+            durationMs: 2,
+            textAngleDeg: null,
+            fullText: 'Item | Amount\nDock Fee | $1,000.00',
+            lines: [],
+          },
+        ],
+      },
+      tables: [
+        {
+          title: 'ledger.csv',
+          pageNumber: 1,
+          headers: ['Item', 'Amount'],
+          rows: [['Dock Fee', '$1,000.00']],
+        },
+      ],
+    });
+
+    render(<OcrInspectorArtifact artifact={artifact} evidence={undefined} onStatus={vi.fn()} />);
+
+    expect(screen.getByText(/Structured tables \(1\)/i)).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'Item' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'Amount' })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: 'Dock Fee' })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: '$1,000.00' })).toBeInTheDocument();
+  });
 });

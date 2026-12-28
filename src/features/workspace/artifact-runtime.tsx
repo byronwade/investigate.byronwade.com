@@ -192,7 +192,7 @@ export function ArtifactRuntime({
         ) : active.kind === 'custodyVault' ? (
           <CustodyVaultArtifact caseId={caseId} artifact={active} onStatus={onStatus} />
         ) : active.kind === 'mediaProbe' ? (
-          <MediaProbeArtifact artifact={active} />
+          <MediaProbeArtifact caseId={caseId} artifact={active} />
         ) : (
           <SearchResultsArtifact artifact={active} onSelectEvidence={onOpenEvidence} />
         )}
