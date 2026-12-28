@@ -208,11 +208,6 @@ fn has_bracket_citation(segment: &str) -> bool {
     false
 }
 
-fn has_claim_token(segment: &str) -> bool {
-    !extract_numeric_date_tokens(segment).is_empty()
-        || !extract_double_quoted_spans_with_pos(segment).is_empty()
-}
-
 fn right_has_non_citation_content(segment: &str) -> bool {
     let mut s = segment.trim_start();
     loop {
@@ -237,10 +232,39 @@ fn right_has_non_citation_content(segment: &str) -> bool {
         .any(|c| c.is_alphanumeric() || c == '$' || c == '"')
 }
 
+fn is_citation_only_prefix(left: &str) -> bool {
+    let Some(first_open) = left.find('[') else {
+        return false;
+    };
+    let before = left[..first_open]
+        .trim()
+        .trim_matches(|c: char| !c.is_alphanumeric() && !c.is_whitespace())
+        .to_ascii_lowercase();
+    let allowed = [
+        "",
+        "per",
+        "see",
+        "in",
+        "from",
+        "by",
+        "according to",
+        "both",
+        "source",
+        "sources",
+        "record",
+        "records",
+        "exhibit",
+        "exhibits",
+        "per sources",
+        "per records",
+    ];
+    allowed.contains(&before.as_str()) && !right_has_non_citation_content(&left[first_open..])
+}
+
 fn is_joint_citation_boundary(left: &str, right: &str) -> bool {
     left.ends_with(']')
         && right.starts_with('[')
-        && (!has_claim_token(left) || !right_has_non_citation_content(right))
+        && (is_citation_only_prefix(left) || !right_has_non_citation_content(right))
 }
 
 fn split_into_clauses(text: &str) -> Vec<&str> {
@@ -294,7 +318,7 @@ fn split_into_clauses(text: &str) -> Vec<&str> {
                     let left = line[start..i].trim();
                     let right = line[i + 2..].trim_start();
                     if has_bracket_citation(left)
-                        && has_claim_token(left)
+                        && !is_citation_only_prefix(left)
                         && has_bracket_citation(right)
                         && !is_joint_citation_boundary(left, right)
                     {
@@ -313,7 +337,7 @@ fn split_into_clauses(text: &str) -> Vec<&str> {
                     let left = line[start..i].trim();
                     let right = line[i + 2..].trim_start();
                     if has_bracket_citation(left)
-                        && has_claim_token(left)
+                        && !is_citation_only_prefix(left)
                         && has_bracket_citation(right)
                     {
                         if !left.is_empty() {
@@ -390,6 +414,7 @@ fn find_citation_groups(clause: &str, allowed_lower: &BTreeSet<String>) -> Vec<C
             if between
                 .chars()
                 .all(|c| c.is_whitespace() || c == ',' || c == '/')
+                || between.trim().eq_ignore_ascii_case("and")
             {
                 prev.end = end;
                 prev.ids.insert(id_lower);

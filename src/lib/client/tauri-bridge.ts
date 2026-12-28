@@ -1025,10 +1025,27 @@ export const desktopBridge = {
           const rec = p as Record<string, unknown>;
           return (
             (typeof rec.fullText === 'string' && rec.fullText.trim().length > 0) ||
-            (Array.isArray(rec.lines) && rec.lines.length > 0)
+            (Array.isArray(rec.lines) &&
+              rec.lines.some(
+                (l) =>
+                  typeof l === 'object' &&
+                  l !== null &&
+                  typeof (l as Record<string, unknown>).text === 'string' &&
+                  ((l as Record<string, unknown>).text as string).trim().length > 0,
+              ))
           );
         });
-      const tablesOk = Array.isArray(targetPayload.tables) && targetPayload.tables.length > 0;
+      const ne = (v: unknown) => typeof v === 'string' && v.trim().length > 0;
+      const tablesOk =
+        Array.isArray(targetPayload.tables) &&
+        targetPayload.tables.some((t) => {
+          if (typeof t !== 'object' || t === null) return false;
+          const r = t as Record<string, unknown>;
+          return (
+            (Array.isArray(r.headers) && r.headers.some(ne)) ||
+            (Array.isArray(r.rows) && r.rows.some((row) => Array.isArray(row) && row.some(ne)))
+          );
+        });
       qualifyingReceipt = pagesOk || tablesOk;
     } else if (kind === 'photoLab') {
       const insp = targetPayload.inspection;

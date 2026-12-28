@@ -58,6 +58,20 @@ export function WorkspaceShell(): React.JSX.Element {
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const caseGenRef = useRef(0);
   const convoGenRef = useRef(0);
+  const activeConvoIdRef = useRef<string | null>(null);
+
+  function hasNonEmptyTable(raw: unknown): boolean {
+    if (!Array.isArray(raw)) return false;
+    const ne = (v: unknown) => typeof v === 'string' && v.trim().length > 0;
+    return raw.some((t) => {
+      if (typeof t !== 'object' || t === null) return false;
+      const r = t as Record<string, unknown>;
+      return (
+        (Array.isArray(r.headers) && r.headers.some(ne)) ||
+        (Array.isArray(r.rows) && r.rows.some((row) => Array.isArray(row) && row.some(ne)))
+      );
+    });
+  }
 
   function hasInspectableArtifactContent(art: WorkspaceArtifactDto): boolean {
     if (art.kind === 'ocrInspector') {
@@ -72,11 +86,17 @@ export function WorkspaceShell(): React.JSX.Element {
           const rec = p as Record<string, unknown>;
           return (
             (typeof rec.fullText === 'string' && rec.fullText.trim().length > 0) ||
-            (Array.isArray(rec.lines) && rec.lines.length > 0)
+            (Array.isArray(rec.lines) &&
+              rec.lines.some(
+                (l) =>
+                  typeof l === 'object' &&
+                  l !== null &&
+                  typeof (l as Record<string, unknown>).text === 'string' &&
+                  ((l as Record<string, unknown>).text as string).trim().length > 0,
+              ))
           );
         });
-      const tablesOk = Array.isArray(art.payloadJson.tables) && art.payloadJson.tables.length > 0;
-      return pagesOk || tablesOk;
+      return pagesOk || hasNonEmptyTable(art.payloadJson.tables);
     }
     if (art.kind === 'photoLab') {
       const insp = art.payloadJson.inspection;
@@ -129,11 +149,13 @@ export function WorkspaceShell(): React.JSX.Element {
     setActiveArtifactId((prev) => prev ?? arts[0]?.id ?? null);
     if (convoGen !== convoGenRef.current) return;
     if (convos[0]) {
+      activeConvoIdRef.current = convos[0].id;
       setActiveConvoId(convos[0].id);
       const msgs = await desktopBridge.getConversationMessages(convos[0].id);
       if (gen !== caseGenRef.current || convoGen !== convoGenRef.current) return;
       setMessages(msgs);
     } else {
+      activeConvoIdRef.current = null;
       setActiveConvoId(null);
       setMessages([]);
     }
@@ -216,6 +238,7 @@ export function WorkspaceShell(): React.JSX.Element {
       setSubjects([]);
       setEvidence([]);
       setConversations([]);
+      activeConvoIdRef.current = null;
       setActiveConvoId(null);
       setMessages([]);
       setArtifacts([]);
@@ -241,6 +264,7 @@ export function WorkspaceShell(): React.JSX.Element {
       if (gen !== caseGenRef.current) return;
       convoGenRef.current += 1;
       setConversations((curr) => [convo, ...curr]);
+      activeConvoIdRef.current = convo.id;
       setActiveConvoId(convo.id);
       setMessages([]);
       setSection('chat');
@@ -255,6 +279,7 @@ export function WorkspaceShell(): React.JSX.Element {
     const gen = caseGenRef.current;
     const convoGen = ++convoGenRef.current;
     try {
+      activeConvoIdRef.current = convoId;
       setActiveConvoId(convoId);
       setMessages([]);
       const msgs = await desktopBridge.getConversationMessages(convoId);
@@ -309,8 +334,10 @@ export function WorkspaceShell(): React.JSX.Element {
   const handleSend = async (prompt: string) => {
     if (!activeCaseId) return;
     const gen = caseGenRef.current;
+    let convoGen = convoGenRef.current;
     let convoId = activeConvoId;
     if (!convoId) {
+      convoGen = ++convoGenRef.current;
       const hasBioAttached = attachedIds.some(
         (id) => evidenceMap.get(id)?.sensitivity === 'biometricRestricted',
       );
@@ -318,12 +345,13 @@ export function WorkspaceShell(): React.JSX.Element {
         activeCaseId,
         hasBioAttached ? 'Restricted investigation chat' : prompt.slice(0, 42),
       );
-      if (gen !== caseGenRef.current) return;
+      if (gen !== caseGenRef.current || convoGen !== convoGenRef.current) return;
       setConversations((curr) => [convo, ...curr]);
+      activeConvoIdRef.current = convo.id;
       setActiveConvoId(convo.id);
+      setMessages([]);
       convoId = convo.id;
     }
-    const convoGen = convoGenRef.current;
     setBusy(true);
     setSection('chat');
     try {
@@ -337,7 +365,7 @@ export function WorkspaceShell(): React.JSX.Element {
         },
       );
       if (gen !== caseGenRef.current) return;
-      if (convoGen === convoGenRef.current) {
+      if (convoGen === convoGenRef.current && activeConvoIdRef.current === convoId) {
         setMessages((curr) => [...curr, resp.userMessage, resp.assistantMessage]);
       }
       upsertArtifacts(resp.openedArtifacts);

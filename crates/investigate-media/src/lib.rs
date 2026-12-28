@@ -561,4 +561,37 @@ mod tests {
         assert_eq!(xlsm.tables[0].rows, vec![vec!["Dock", "", "100"]]);
         assert!(xlsm.pages[0].full_text.contains("Dock\t\t100"));
     }
+
+    #[test]
+    fn extract_empty_csv_and_whitespace_xlsx_should_emit_zero_pages_and_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let router = OcrRouter::new(dir.path());
+
+        let csv = extract_document(b",,\n\"\",\" \"\n", "empty.csv", "text/csv", &router).unwrap();
+        assert_eq!(csv.page_count, 0);
+        assert!(csv.pages.is_empty());
+        assert!(csv.tables.is_empty());
+
+        let ws_buf = build_minimal_xlsx_zip(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="inlineStr"><is><t>   </t></is></c>
+      <c r="B1" t="inlineStr"><is><t></t></is></c>
+    </row>
+  </sheetData>
+</worksheet>"#,
+        );
+        let xlsx = extract_document(
+            &ws_buf,
+            "whitespace.xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            &router,
+        )
+        .unwrap();
+        assert_eq!(xlsx.page_count, 0);
+        assert!(xlsx.pages.is_empty());
+        assert!(xlsx.tables.is_empty());
+    }
 }

@@ -304,14 +304,37 @@ fn ocr_has_meaningful_content(
     metadata: &serde_json::Value,
 ) -> bool {
     let has_ocr_text = ocr.is_some_and(|o| {
-        o.pages
-            .iter()
-            .any(|p| !p.full_text.trim().is_empty() || !p.lines.is_empty())
+        o.pages.iter().any(|p| {
+            !p.full_text.trim().is_empty() || p.lines.iter().any(|l| !l.text.trim().is_empty())
+        })
     });
     let has_tables = metadata
         .get("tables")
         .and_then(serde_json::Value::as_array)
-        .is_some_and(|arr| !arr.is_empty());
+        .is_some_and(|arr| {
+            arr.iter().any(|tbl| {
+                let headers_ok = tbl
+                    .get("headers")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|hs| {
+                        hs.iter()
+                            .any(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
+                    });
+                let rows_ok = tbl
+                    .get("rows")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|rs| {
+                        rs.iter().any(|row| {
+                            row.as_array().is_some_and(|cells| {
+                                cells
+                                    .iter()
+                                    .any(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
+                            })
+                        })
+                    });
+                headers_ok || rows_ok
+            })
+        });
     has_ocr_text || has_tables
 }
 
@@ -383,16 +406,38 @@ fn redact_biometric_conversation(
     convo
 }
 
-fn redact_biometric_message(
-    mut msg: ChatMessage,
+fn redact_biometric_messages(
+    mut messages: Vec<ChatMessage>,
     bio_ids: &std::collections::BTreeSet<String>,
     biometric_authorized: bool,
-) -> ChatMessage {
-    if !biometric_authorized && msg.citations.iter().any(|cid| bio_ids.contains(cid)) {
-        msg.content = "[Redacted: biometric authorization required to view message citing restricted evidence.]".to_string();
-        msg.steps.clear();
+) -> Vec<ChatMessage> {
+    if biometric_authorized || bio_ids.is_empty() {
+        return messages;
     }
-    msg
+    let mut marked: Vec<bool> = messages
+        .iter()
+        .map(|msg| msg.citations.iter().any(|cid| bio_ids.contains(cid)))
+        .collect();
+    for i in 0..marked.len() {
+        if !marked[i] {
+            continue;
+        }
+        if messages[i].role == "assistant" && i > 0 && messages[i - 1].role == "user" {
+            marked[i - 1] = true;
+        } else if messages[i].role == "user"
+            && i + 1 < messages.len()
+            && messages[i + 1].role == "assistant"
+        {
+            marked[i + 1] = true;
+        }
+    }
+    for (idx, msg) in messages.iter_mut().enumerate() {
+        if marked[idx] {
+            msg.content = "[Redacted: biometric authorization required to view message involving restricted evidence.]".to_string();
+            msg.steps.clear();
+        }
+    }
+    messages
 }
 
 fn biometric_evidence_ids(
@@ -1602,10 +1647,7 @@ pub fn get_conversation_messages(
         return Ok(messages);
     }
     let bio_ids = biometric_evidence_ids(&state.storage.db, &convo.case_id)?;
-    Ok(messages
-        .into_iter()
-        .map(|msg| redact_biometric_message(msg, &bio_ids, false))
-        .collect())
+    Ok(redact_biometric_messages(messages, &bio_ids, false))
 }
 
 #[tauri::command]
@@ -2005,9 +2047,13 @@ mod tests {
             Some(&blank_ocr),
             &serde_json::json!({})
         ));
+        assert!(!ocr_has_meaningful_content(
+            Some(&blank_ocr),
+            &serde_json::json!({ "tables": [{ "title": "empty", "headers": ["", " "], "rows": [[""]] }] })
+        ));
         assert!(ocr_has_meaningful_content(
             Some(&blank_ocr),
-            &serde_json::json!({ "tables": [{ "title": "t1" }] })
+            &serde_json::json!({ "tables": [{ "title": "t1", "headers": ["Item"], "rows": [["Dock"]] }] })
         ));
         let mut real_ocr = blank_ocr;
         real_ocr.pages[0].full_text = "invoice total".to_string();
@@ -2091,6 +2137,36 @@ mod tests {
             "Biometric subject prompt"
         );
 
+        let safe_user = ChatMessage {
+            id: "u0".to_string(),
+            conversation_id: "convo-1".to_string(),
+            role: "user".to_string(),
+            content: "List open invoices".to_string(),
+            steps: Vec::new(),
+            citations: Vec::new(),
+            epistemic_status: None,
+            created_at: now,
+        };
+        let safe_assistant = ChatMessage {
+            id: "a0".to_string(),
+            conversation_id: "convo-1".to_string(),
+            role: "assistant".to_string(),
+            content: "Found 2 invoices".to_string(),
+            steps: Vec::new(),
+            citations: vec!["ev-open".to_string()],
+            epistemic_status: Some(EpistemicStatus::Reported),
+            created_at: now,
+        };
+        let unattached_bio_prompt = ChatMessage {
+            id: "u1".to_string(),
+            conversation_id: "convo-1".to_string(),
+            role: "user".to_string(),
+            content: "Find face match for Jane Doe".to_string(),
+            steps: Vec::new(),
+            citations: Vec::new(),
+            epistemic_status: None,
+            created_at: now,
+        };
         let msg = ChatMessage {
             id: "m1".to_string(),
             conversation_id: "convo-1".to_string(),
@@ -2108,8 +2184,15 @@ mod tests {
             epistemic_status: Some(EpistemicStatus::Reported),
             created_at: now,
         };
-        let redacted_msg = redact_biometric_message(msg, &bio_ids, false);
-        assert!(redacted_msg.content.contains("Redacted"));
-        assert!(redacted_msg.steps.is_empty());
+        let redacted_msgs = redact_biometric_messages(
+            vec![safe_user, safe_assistant, unattached_bio_prompt, msg],
+            &bio_ids,
+            false,
+        );
+        assert_eq!(redacted_msgs[0].content, "List open invoices");
+        assert_eq!(redacted_msgs[1].content, "Found 2 invoices");
+        assert!(redacted_msgs[2].content.contains("Redacted"));
+        assert!(redacted_msgs[3].content.contains("Redacted"));
+        assert!(redacted_msgs[3].steps.is_empty());
     }
 }

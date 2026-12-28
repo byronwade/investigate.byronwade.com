@@ -752,6 +752,7 @@ pub fn parse_csv_rows_bounded(
 fn format_csv_index_text(input: &str, max_bytes: usize) -> String {
     let mut out = String::with_capacity(input.len().min(max_bytes));
     let mut in_quotes = false;
+    let mut has_content = false;
     let mut chars = input.chars().peekable();
 
     let push_str_bounded = |out: &mut String, s: &str| -> bool {
@@ -774,14 +775,20 @@ fn format_csv_index_text(input: &str, max_bytes: usize) -> String {
             if ch == '"' {
                 if chars.peek() == Some(&'"') {
                     chars.next();
+                    has_content = true;
                     if !push_char_bounded(&mut out, '"') {
                         break;
                     }
                 } else {
                     in_quotes = false;
                 }
-            } else if !push_char_bounded(&mut out, ch) {
-                break;
+            } else {
+                if !ch.is_whitespace() {
+                    has_content = true;
+                }
+                if !push_char_bounded(&mut out, ch) {
+                    break;
+                }
             }
             continue;
         }
@@ -806,6 +813,9 @@ fn format_csv_index_text(input: &str, max_bytes: usize) -> String {
                 }
             }
             _ => {
+                if !ch.is_whitespace() {
+                    has_content = true;
+                }
                 if !push_char_bounded(&mut out, ch) {
                     break;
                 }
@@ -813,6 +823,9 @@ fn format_csv_index_text(input: &str, max_bytes: usize) -> String {
         }
     }
 
+    if !has_content {
+        return String::new();
+    }
     out
 }
 
@@ -869,7 +882,11 @@ fn build_structured_table(
         bounded_rows.push(row);
     }
 
-    if bounded_rows.is_empty() {
+    if bounded_rows.is_empty()
+        || !bounded_rows
+            .iter()
+            .any(|row| row.iter().any(|cell| !cell.trim().is_empty()))
+    {
         return None;
     }
     for r in &mut bounded_rows {

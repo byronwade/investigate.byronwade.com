@@ -1277,4 +1277,96 @@ mod tests {
         assert_eq!(p2_hits.total_hits, 1);
         assert_eq!(p2_hits.hits[0].page_number, 2);
     }
+
+    #[test]
+    fn normal_migration_should_retain_backup_when_chunk_split_masks_missing_page() {
+        use chrono::Utc;
+        use investigate_core::{
+            CustodyState, EvidenceItem, MediaKind, OcrDocumentResult, OcrPageResult, OcrStatus,
+            SensitivityLevel,
+        };
+        use tantivy::schema::{Schema, STORED, STRING, TEXT};
+        use tantivy::{doc, Index};
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("investigate.sqlite3")).unwrap();
+        let now = Utc::now();
+        db.insert_evidence(&EvidenceItem {
+            id: "ev-split".to_string(),
+            case_id: "case-northridge-demo".to_string(),
+            original_filename: "split.pdf".to_string(),
+            mime_type: "application/pdf".to_string(),
+            byte_size: 3000,
+            blake3_hex: "9".repeat(64),
+            sha256_hex: "0".repeat(64),
+            vault_rel_path: "originals/99/split".to_string(),
+            media_kind: MediaKind::Pdf,
+            sensitivity: SensitivityLevel::Confidential,
+            custody_state: CustodyState::Sealed,
+            collected_at: now,
+            collected_by: "det-1".to_string(),
+            source_attribution: "test".to_string(),
+            metadata_json: serde_json::json!({}),
+            perceptual_hash: None,
+            ocr_status: OcrStatus::Completed,
+            is_synthetic_demo: true,
+            created_at: now,
+        })
+        .unwrap();
+        // Single page > 2600 chars splits into >= 2 chunks, matching legacy live_docs=2
+        // while ev-split:p2 is missing from SQLite.
+        let long_page = format!(
+            "{}\n\n{}\n\n{}",
+            "A".repeat(1000),
+            "B".repeat(1000),
+            "C".repeat(1000)
+        );
+        db.save_ocr_result(&OcrDocumentResult {
+            evidence_id: "ev-split".to_string(),
+            case_id: "case-northridge-demo".to_string(),
+            engine: "test".to_string(),
+            total_duration_ms: 1,
+            page_count: 1,
+            word_count: 3,
+            pages: vec![OcrPageResult {
+                page_number: 1,
+                width: 100,
+                height: 100,
+                engine: "test".to_string(),
+                extraction_method: "embedded".to_string(),
+                duration_ms: 1,
+                text_angle_deg: None,
+                full_text: long_page,
+                lines: Vec::new(),
+            }],
+            completed_at: now,
+        })
+        .unwrap();
+
+        let idx_dir = dir.path().join("tantivy_index");
+        fs::create_dir_all(&idx_dir).unwrap();
+        let mut legacy_schema = Schema::builder();
+        let f_id = legacy_schema.add_text_field("doc_id", STRING | STORED);
+        let f_ev = legacy_schema.add_text_field("evidence_id", STRING | STORED);
+        let f_page = legacy_schema.add_u64_field("page_number", STORED);
+        let f_body = legacy_schema.add_text_field("body", TEXT | STORED);
+        let legacy_idx = Index::create_in_dir(&idx_dir, legacy_schema.build()).unwrap();
+        let mut legacy_writer = legacy_idx.writer(16_000_000).unwrap();
+        legacy_writer
+            .add_document(
+                doc!(f_id => "ev-split:p1", f_ev => "ev-split", f_page => 1_u64, f_body => "p1"),
+            )
+            .unwrap();
+        legacy_writer
+            .add_document(
+                doc!(f_id => "ev-split:p2", f_ev => "ev-split", f_page => 2_u64, f_body => "p2"),
+            )
+            .unwrap();
+        legacy_writer.commit().unwrap();
+        drop(legacy_writer);
+        drop(legacy_idx);
+
+        let _migrated = SearchIndex::open_with_db_migration(&idx_dir, &db).unwrap();
+        assert!(dir.path().join("tantivy_index.legacy-bak").exists());
+    }
 }

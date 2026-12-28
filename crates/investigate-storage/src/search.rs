@@ -470,6 +470,32 @@ fn build_schema() -> (
     )
 }
 
+struct IndexCoverage {
+    live_docs: u64,
+    doc_ids: BTreeSet<String>,
+    page_keys: BTreeSet<String>,
+    evidence_ids: BTreeSet<String>,
+}
+
+fn normalize_doc_page_key(doc_id: &str) -> Option<String> {
+    let idx = doc_id.rfind(":p")?;
+    let after_p = &doc_id[idx + 2..];
+    let page_digits_len = after_p.bytes().take_while(u8::is_ascii_digit).count();
+    if page_digits_len == 0 {
+        return None;
+    }
+    let rest = &after_p[page_digits_len..];
+    if rest.is_empty() {
+        return Some(doc_id.to_string());
+    }
+    if let Some(after_c) = rest.strip_prefix(":c") {
+        if !after_c.is_empty() && after_c.bytes().all(|b| b.is_ascii_digit()) {
+            return Some(doc_id[..idx + 2 + page_digits_len].to_string());
+        }
+    }
+    None
+}
+
 impl SearchIndex {
     pub fn open(dir: &Path) -> CoreResult<Self> {
         Self::open_internal(dir, None)
@@ -551,11 +577,10 @@ impl SearchIndex {
         Ok(written)
     }
 
-    fn collect_index_coverage(
-        index: &Index,
-    ) -> CoreResult<(u64, BTreeSet<String>, BTreeSet<String>)> {
+    fn collect_index_coverage(index: &Index) -> CoreResult<IndexCoverage> {
         let f_doc_id = index.schema().get_field("doc_id").ok();
         let f_evidence_id = index.schema().get_field("evidence_id").ok();
+        let f_page_number = index.schema().get_field("page_number").ok();
         let reader = index
             .reader_builder()
             .reload_policy(ReloadPolicy::Manual)
@@ -564,6 +589,7 @@ impl SearchIndex {
         let searcher = reader.searcher();
         let mut live_docs = 0_u64;
         let mut doc_ids = BTreeSet::new();
+        let mut page_keys = BTreeSet::new();
         let mut evidence_ids = BTreeSet::new();
         for (segment_ord, segment_reader) in searcher.segment_readers().iter().enumerate() {
             for doc_id in 0..segment_reader.max_doc() {
@@ -571,30 +597,42 @@ impl SearchIndex {
                     continue;
                 }
                 live_docs = live_docs.saturating_add(1);
-                if f_doc_id.is_none() && f_evidence_id.is_none() {
+                if f_doc_id.is_none() && f_evidence_id.is_none() && f_page_number.is_none() {
                     continue;
                 }
                 let addr = DocAddress::new(segment_ord as u32, doc_id);
                 let doc = searcher
                     .doc::<TantivyDocument>(addr)
                     .map_err(|e| CoreError::Internal(format!("tantivy coverage doc read: {e}")))?;
-                if let Some(fd) = f_doc_id {
-                    if let Some(val) = doc.get_first(fd).and_then(|v| v.as_str()) {
-                        if !val.is_empty() {
-                            doc_ids.insert(val.to_string());
-                        }
-                    }
+                let doc_id_val = f_doc_id
+                    .and_then(|fd| doc.get_first(fd).and_then(|v| v.as_str()))
+                    .filter(|s| !s.is_empty());
+                if let Some(val) = doc_id_val {
+                    doc_ids.insert(val.to_string());
                 }
-                if let Some(fe) = f_evidence_id {
-                    if let Some(val) = doc.get_first(fe).and_then(|v| v.as_str()) {
-                        if !val.is_empty() {
-                            evidence_ids.insert(val.to_string());
-                        }
+                let ev_val = f_evidence_id
+                    .and_then(|fe| doc.get_first(fe).and_then(|v| v.as_str()))
+                    .filter(|s| !s.is_empty());
+                if let Some(val) = ev_val {
+                    evidence_ids.insert(val.to_string());
+                }
+                let page_val =
+                    f_page_number.and_then(|fp| doc.get_first(fp).and_then(|v| v.as_u64()));
+                if let (Some(ev), Some(pg)) = (ev_val, page_val) {
+                    page_keys.insert(format!("{ev}:p{pg}"));
+                } else if let Some(d_id) = doc_id_val {
+                    if let Some(pk) = normalize_doc_page_key(d_id) {
+                        page_keys.insert(pk);
                     }
                 }
             }
         }
-        Ok((live_docs, doc_ids, evidence_ids))
+        Ok(IndexCoverage {
+            live_docs,
+            doc_ids,
+            page_keys,
+            evidence_ids,
+        })
     }
 
     fn expected_ocr_coverage(
@@ -655,15 +693,12 @@ impl SearchIndex {
                                     database.list_all_ocr_results_with_evidence(),
                                     Self::collect_index_coverage(&candidate),
                                 ) {
-                                    (
-                                        Ok(records),
-                                        Ok((staged_docs, staged_doc_ids, staged_ev_ids)),
-                                    ) => {
+                                    (Ok(records), Ok(staged)) => {
                                         let (expected_docs, expected_doc_ids, expected_ev_ids) =
                                             Self::expected_ocr_coverage(&records);
-                                        staged_docs == expected_docs
-                                            && expected_doc_ids.is_subset(&staged_doc_ids)
-                                            && expected_ev_ids.is_subset(&staged_ev_ids)
+                                        staged.live_docs == expected_docs
+                                            && expected_doc_ids.is_subset(&staged.doc_ids)
+                                            && expected_ev_ids.is_subset(&staged.evidence_ids)
                                     }
                                     _ => false,
                                 }
@@ -729,74 +764,96 @@ impl SearchIndex {
                 }
                 fs::create_dir_all(&staging_dir)?;
 
-                let migrate_result = (|| -> CoreResult<(u64, BTreeSet<String>)> {
-                    let staging_index = Index::create_in_dir(&staging_dir, schema.clone())
-                        .map_err(|e| CoreError::Internal(format!("tantivy staging create: {e}")))?;
-                    let mut staging_writer = staging_index
-                        .writer(32_000_000)
-                        .map_err(|e| CoreError::Internal(format!("tantivy staging writer: {e}")))?;
-                    let records = database.list_all_ocr_results_with_evidence()?;
-                    let mut expected_docs = 0_u64;
-                    let mut migrated_evidence_ids = BTreeSet::new();
-                    for (evidence, ocr_doc) in &records {
-                        let court_sealed = evidence
-                            .metadata_json
-                            .get("courtSealed")
-                            .and_then(serde_json::Value::as_bool)
-                            .unwrap_or(false);
-                        let written = Self::write_ocr_pages_to_writer(
-                            &mut staging_writer,
-                            f_doc_id,
-                            f_case_id,
-                            f_evidence_id,
-                            f_kind,
-                            f_title,
-                            f_body,
-                            f_page_number,
-                            f_source_label,
-                            f_exact_ids,
-                            f_sensitivity_rank,
-                            f_court_sealed,
-                            &evidence.case_id,
-                            &evidence.id,
-                            &evidence.original_filename,
-                            &evidence.source_attribution,
-                            evidence.sensitivity,
-                            court_sealed,
-                            &ocr_doc.pages,
-                        )?;
-                        if written > 0 {
-                            migrated_evidence_ids.insert(evidence.id.clone());
+                let migrate_result =
+                    (|| -> CoreResult<(u64, BTreeSet<String>, BTreeSet<String>)> {
+                        let staging_index = Index::create_in_dir(&staging_dir, schema.clone())
+                            .map_err(|e| {
+                                CoreError::Internal(format!("tantivy staging create: {e}"))
+                            })?;
+                        let mut staging_writer = staging_index.writer(32_000_000).map_err(|e| {
+                            CoreError::Internal(format!("tantivy staging writer: {e}"))
+                        })?;
+                        let records = database.list_all_ocr_results_with_evidence()?;
+                        let mut expected_docs = 0_u64;
+                        let mut migrated_evidence_ids = BTreeSet::new();
+                        let mut migrated_page_keys = BTreeSet::new();
+                        for (evidence, ocr_doc) in &records {
+                            let court_sealed = evidence
+                                .metadata_json
+                                .get("courtSealed")
+                                .and_then(serde_json::Value::as_bool)
+                                .unwrap_or(false);
+                            let written = Self::write_ocr_pages_to_writer(
+                                &mut staging_writer,
+                                f_doc_id,
+                                f_case_id,
+                                f_evidence_id,
+                                f_kind,
+                                f_title,
+                                f_body,
+                                f_page_number,
+                                f_source_label,
+                                f_exact_ids,
+                                f_sensitivity_rank,
+                                f_court_sealed,
+                                &evidence.case_id,
+                                &evidence.id,
+                                &evidence.original_filename,
+                                &evidence.source_attribution,
+                                evidence.sensitivity,
+                                court_sealed,
+                                &ocr_doc.pages,
+                            )?;
+                            if written > 0 {
+                                migrated_evidence_ids.insert(evidence.id.clone());
+                                for page in &ocr_doc.pages {
+                                    if !chunk_page_with_breadcrumbs(
+                                        &evidence.original_filename,
+                                        page.page_number,
+                                        &page.full_text,
+                                        DEFAULT_CHUNK_MAX_CHARS,
+                                    )
+                                    .is_empty()
+                                    {
+                                        migrated_page_keys.insert(format!(
+                                            "{}:p{}",
+                                            evidence.id, page.page_number
+                                        ));
+                                    }
+                                }
+                            }
+                            expected_docs = expected_docs.saturating_add(written);
                         }
-                        expected_docs = expected_docs.saturating_add(written);
-                    }
-                    staging_writer
-                        .commit()
-                        .map_err(|e| CoreError::Internal(format!("tantivy staging commit: {e}")))?;
-                    drop(staging_writer);
-                    let verify_reader = staging_index
-                        .reader_builder()
-                        .reload_policy(ReloadPolicy::Manual)
-                        .try_into()
-                        .map_err(|e| CoreError::Internal(format!("tantivy staging reader: {e}")))?;
-                    let staged_doc_count = verify_reader.searcher().num_docs();
-                    if staged_doc_count != expected_docs {
-                        return Err(CoreError::Internal(format!(
+                        staging_writer.commit().map_err(|e| {
+                            CoreError::Internal(format!("tantivy staging commit: {e}"))
+                        })?;
+                        drop(staging_writer);
+                        let verify_reader = staging_index
+                            .reader_builder()
+                            .reload_policy(ReloadPolicy::Manual)
+                            .try_into()
+                            .map_err(|e| {
+                                CoreError::Internal(format!("tantivy staging reader: {e}"))
+                            })?;
+                        let staged_doc_count = verify_reader.searcher().num_docs();
+                        if staged_doc_count != expected_docs {
+                            return Err(CoreError::Internal(format!(
                             "tantivy migration doc count mismatch: expected {expected_docs}, got {staged_doc_count}"
                         )));
-                    }
-                    drop(verify_reader);
-                    drop(staging_index);
-                    Ok((staged_doc_count, migrated_evidence_ids))
-                })();
+                        }
+                        drop(verify_reader);
+                        drop(staging_index);
+                        Ok((staged_doc_count, migrated_evidence_ids, migrated_page_keys))
+                    })();
 
-                let (staged_doc_count, migrated_evidence_ids) = match migrate_result {
-                    Ok(res) => res,
-                    Err(err) => {
-                        let _ = fs::remove_dir_all(&staging_dir);
-                        return Err(err);
-                    }
-                };
+                let (staged_doc_count, migrated_evidence_ids, migrated_page_keys) =
+                    match migrate_result {
+                        Ok(res) => res,
+                        Err(err) => {
+                            let _ = fs::remove_dir_all(&staging_dir);
+                            return Err(err);
+                        }
+                    };
 
                 if backup_dir.exists() {
                     fs::remove_dir_all(&backup_dir)?;
@@ -809,10 +866,11 @@ impl SearchIndex {
                 }
                 let reopened = Index::open_in_dir(dir)
                     .map_err(|e| CoreError::Internal(format!("tantivy reopened: {e}")))?;
-                // Only discard backup when legacy coverage read cleanly and all docs/IDs survived.
-                if let Ok((legacy_doc_count, _, legacy_evidence_ids)) = legacy_coverage {
-                    if staged_doc_count >= legacy_doc_count
-                        && legacy_evidence_ids.is_subset(&migrated_evidence_ids)
+                // Only discard backup when legacy coverage read cleanly and all docs/IDs/pages survived.
+                if let Ok(legacy) = legacy_coverage {
+                    if staged_doc_count >= legacy.live_docs
+                        && legacy.evidence_ids.is_subset(&migrated_evidence_ids)
+                        && legacy.page_keys.is_subset(&migrated_page_keys)
                     {
                         let _ = fs::remove_dir_all(&backup_dir);
                     }

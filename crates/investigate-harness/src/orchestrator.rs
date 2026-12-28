@@ -92,18 +92,6 @@ impl HarnessOrchestrator {
         let job_id = Uuid::new_v4().to_string();
         let now = Utc::now();
 
-        let user_message = ChatMessage {
-            id: Uuid::new_v4().to_string(),
-            conversation_id: conversation_id.to_string(),
-            role: "user".to_string(),
-            content: prompt.trim().to_string(),
-            steps: Vec::new(),
-            citations: attached_evidence_ids.to_vec(),
-            epistemic_status: None,
-            created_at: now,
-        };
-        self.storage.db.append_message(&user_message)?;
-
         let lower = prompt.to_ascii_lowercase();
         let wants_integrity = lower.contains("verify")
             || lower.contains("hash")
@@ -175,6 +163,26 @@ impl HarnessOrchestrator {
         } else {
             Vec::new()
         };
+
+        let mut user_citations = attached_evidence_ids.to_vec();
+        for item in &target_items {
+            if item.sensitivity == SensitivityLevel::BiometricRestricted
+                && !user_citations.contains(&item.id)
+            {
+                user_citations.push(item.id.clone());
+            }
+        }
+        let user_message = ChatMessage {
+            id: Uuid::new_v4().to_string(),
+            conversation_id: conversation_id.to_string(),
+            role: "user".to_string(),
+            content: prompt.trim().to_string(),
+            steps: Vec::new(),
+            citations: user_citations,
+            epistemic_status: None,
+            created_at: now,
+        };
+        self.storage.db.append_message(&user_message)?;
 
         // 1. Automatic processing of target evidence items
         on_progress(ProgressEvent {
@@ -731,6 +739,22 @@ impl HarnessOrchestrator {
             let mut payload_json =
                 serde_json::to_value(&search_resp).unwrap_or(serde_json::json!({}));
             if has_biometric_context {
+                for item in &target_items {
+                    if item.sensitivity == SensitivityLevel::BiometricRestricted
+                        && !citations.contains(&item.id)
+                    {
+                        citations.push(item.id.clone());
+                    }
+                }
+                for hit in &search_resp.hits {
+                    if case_evidence.iter().any(|e| {
+                        e.id == hit.evidence_id
+                            && e.sensitivity == SensitivityLevel::BiometricRestricted
+                    }) && !citations.contains(&hit.evidence_id)
+                    {
+                        citations.push(hit.evidence_id.clone());
+                    }
+                }
                 if let Some(obj) = payload_json.as_object_mut() {
                     obj.insert("biometricContext".to_string(), serde_json::json!(true));
                 }

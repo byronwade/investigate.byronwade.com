@@ -702,6 +702,40 @@ mod tests {
         let joint =
             verify_citations_against_excerpts("[ev-a] and [ev-b] billed $9,000.00.", &excerpts);
         assert!(joint.all_verified);
+
+        let right_only_comma = verify_citations_against_excerpts(
+            "While A disputed the fee [ev-a], [ev-b] billed $1,000.00.",
+            &excerpts,
+        );
+        assert!(!right_only_comma.all_verified);
+        assert!(right_only_comma
+            .unverified_numbers
+            .iter()
+            .any(|n| n == "1000"));
+
+        let right_only_comma_trailing = verify_citations_against_excerpts(
+            "While A disputed the fee [ev-a], B billed $1,000.00 [ev-b].",
+            &excerpts,
+        );
+        assert!(!right_only_comma_trailing.all_verified);
+        assert!(right_only_comma_trailing
+            .unverified_numbers
+            .iter()
+            .any(|n| n == "1000"));
+
+        let per_joint =
+            verify_citations_against_excerpts("Per [ev-a], [ev-b], total is $9,000.00.", &excerpts);
+        assert!(per_joint.all_verified);
+
+        let symmetric_joint =
+            verify_citations_against_excerpts("[ev-b] and [ev-a] billed $9,000.00.", &excerpts);
+        assert!(symmetric_joint.all_verified);
+
+        let dual_clause_valid = verify_citations_against_excerpts(
+            "Per [ev-a], total is $1,000.00, while per [ev-b], total is $9,000.00.",
+            &excerpts,
+        );
+        assert!(dual_clause_valid.all_verified);
     }
 
     #[tokio::test]
