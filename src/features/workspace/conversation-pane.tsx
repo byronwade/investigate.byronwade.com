@@ -118,6 +118,9 @@ export function ConversationPane({
             const isUser = msg.role === 'user';
             const hasCitationWarning = !isUser && msg.content.includes('[Citation Gate Warning]');
             const hasSecurityNotice = !isUser && msg.content.includes('[Security Notice]');
+            const hasPremiseConflict =
+              !isUser && msg.content.includes('[Contra-Factual Premise Check]');
+            const hasCrossConflict = !isUser && msg.content.includes('[Cross-Document Conflict]');
             const viewedForMsg = viewedByMsg[msg.id] ?? [];
             const viewedSet = new Set(viewedForMsg);
             const isReviewOpen = openReviewMsgId === msg.id;
@@ -167,7 +170,10 @@ export function ConversationPane({
                   </div>
                 ) : null}
 
-                {hasCitationWarning || hasSecurityNotice ? (
+                {hasCitationWarning ||
+                hasSecurityNotice ||
+                hasPremiseConflict ||
+                hasCrossConflict ? (
                   <div
                     role="alert"
                     className="flex items-start gap-2 rounded-md border border-[var(--console-hairline)] bg-[var(--console-strip)] px-3 py-2 text-[12px] text-[var(--console-ink)]"
@@ -182,6 +188,8 @@ export function ConversationPane({
                         {[
                           hasCitationWarning ? 'Citation Gate Warning' : null,
                           hasSecurityNotice ? 'Security Notice' : null,
+                          hasPremiseConflict ? 'Contra-Factual Premise Check' : null,
+                          hasCrossConflict ? 'Cross-Document Conflict' : null,
                         ]
                           .filter(Boolean)
                           .join(' · ')}

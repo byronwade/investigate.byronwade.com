@@ -1,0 +1,73 @@
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+
+import type { FindingRecordDto } from '#/lib/shared/harness-types';
+
+import { SectionsPanel } from './sections-panel';
+
+describe('SectionsPanel', () => {
+  it('renders conflicting and verified findings in activity view and opens cited evidence', async () => {
+    const user = userEvent.setup();
+    const onOpenEvidenceArtifact = vi.fn();
+    const findings: FindingRecordDto[] = [
+      {
+        id: 'find-conflict',
+        caseId: 'case-1',
+        summary: 'Disagreeing amount(s) on DE-1183: ev-1 reports 1000, while ev-2 reports 10000',
+        epistemicStatus: 'conflicting',
+        evidenceIds: ['ev-1', 'ev-2'],
+        methodology: 'deterministic-contradiction-sweep',
+        createdBy: 'det-1',
+        requiresHumanReview: true,
+        createdAt: '2026-07-01T00:00:00Z',
+      },
+      {
+        id: 'find-verified',
+        caseId: 'case-1',
+        summary: 'Verified primary scan pixels match invoice record DE-1183.',
+        epistemicStatus: 'verified',
+        evidenceIds: ['ev-1'],
+        methodology: 'cognitive-forcing-human-review',
+        createdBy: 'det-1',
+        requiresHumanReview: false,
+        createdAt: '2026-07-01T00:05:00Z',
+      },
+    ];
+
+    render(
+      <SectionsPanel
+        section="activity"
+        activeCase={undefined}
+        cases={[]}
+        subjects={[]}
+        evidence={[]}
+        artifacts={[]}
+        audit={[]}
+        findings={findings}
+        systemStatus={null}
+        onCreateCase={vi.fn().mockResolvedValue(undefined)}
+        onCreateSubject={vi.fn().mockResolvedValue(undefined)}
+        onImportFiles={vi.fn()}
+        onRunOcrAll={vi.fn()}
+        onOpenArtifact={vi.fn()}
+        onOpenEvidenceArtifact={onOpenEvidenceArtifact}
+        onVerifyIntegrity={vi.fn()}
+        onProviderUpdated={vi.fn().mockResolvedValue(undefined)}
+        onStatus={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.getByRole('heading', { name: /Adjudicated & conflicting findings/i }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Conflicting')).toBeInTheDocument();
+    expect(screen.getByText('Needs review')).toBeInTheDocument();
+    expect(screen.getByText('Verified')).toBeInTheDocument();
+    expect(screen.getByText(/Disagreeing amount\(s\) on DE-1183/i)).toBeInTheDocument();
+    expect(screen.getByText(/Verified primary scan pixels/i)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /^ev-2$/i }));
+    expect(onOpenEvidenceArtifact).toHaveBeenCalledWith('ev-2');
+  });
+});

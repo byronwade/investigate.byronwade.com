@@ -144,4 +144,40 @@ describe('ConversationPane', () => {
       /Human review recorded \(Conflicting · 2 citations inspected/i,
     );
   });
+
+  it('surfaces contra-factual premise and cross-document conflict alerts', () => {
+    const conflictMessages: ChatMessageDto[] = [
+      {
+        id: 'msg-conflict-1',
+        conversationId: 'conv-1',
+        role: 'assistant',
+        content:
+          '[Contra-Factual Premise Check] Prompt presumes attendance.\n[Cross-Document Conflict] DE-1183 disagrees ($1,000 vs $10,000).',
+        steps: [],
+        citations: [],
+        epistemicStatus: 'conflicting',
+        createdAt: '2026-07-01T00:00:03Z',
+      },
+    ];
+
+    render(
+      <ConversationPane
+        activeCase={activeCase}
+        messages={conflictMessages}
+        evidenceMap={new Map()}
+        attachedIds={[]}
+        progress={null}
+        busy={false}
+        onAttachFiles={vi.fn()}
+        onRemoveAttachment={vi.fn()}
+        onSend={vi.fn().mockResolvedValue(undefined)}
+        onCancel={vi.fn()}
+        onOpenEvidenceCitation={vi.fn()}
+      />,
+    );
+
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent(/Contra-Factual Premise Check/i);
+    expect(alert).toHaveTextContent(/Cross-Document Conflict/i);
+  });
 });

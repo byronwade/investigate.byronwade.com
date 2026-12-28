@@ -18,6 +18,8 @@ import {
   type AuditRecordDto,
   type CaseRecordDto,
   type EvidenceItemDto,
+  epistemicLabel,
+  type FindingRecordDto,
   formatBytes,
   type OcrBenchmarkResultDto,
   type SensitivityLevel,
@@ -37,6 +39,7 @@ export function SectionsPanel({
   evidence,
   artifacts,
   audit,
+  findings = [],
   systemStatus,
   onCreateCase,
   onCreateSubject,
@@ -55,6 +58,7 @@ export function SectionsPanel({
   evidence: EvidenceItemDto[];
   artifacts: WorkspaceArtifactDto[];
   audit: AuditRecordDto[];
+  findings?: FindingRecordDto[];
   systemStatus: SystemStatusDto | null;
   onCreateCase: (input: {
     number: string;
@@ -365,25 +369,107 @@ export function SectionsPanel({
             <header className="space-y-1 border-b border-[var(--console-hairline)] pb-3">
               <h1 className="text-[20px] font-semibold tracking-[-0.02em]">Activity & audit log</h1>
               <p className="text-[13px] text-[var(--console-muted)]">
-                Hash-chained record of evidence access, OCR runs, integrity checks, and AI policy
-                decisions.
+                Adjudicated findings, conflict flags, and hash-chained record of evidence access,
+                OCR runs, integrity checks, and AI policy decisions.
               </p>
             </header>
-            <ul className="console-list">
-              {audit.map((a) => (
-                <li key={a.id} className="console-row flex-col items-stretch gap-1 py-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[13px] font-medium">{a.action}</span>
-                    <Badge variant="outline" className="rounded-md text-[10px]">
-                      {a.outcome}
-                    </Badge>
-                  </div>
-                  <p className="console-meta">
-                    #{a.seq} · {a.actor} · {a.resource} · {shortHash(a.recordHash)}
-                  </p>
-                </li>
-              ))}
-            </ul>
+
+            <section aria-labelledby="findings-heading" className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h2
+                  id="findings-heading"
+                  className="text-[14px] font-semibold tracking-[-0.01em] text-[var(--console-ink)]"
+                >
+                  Adjudicated & conflicting findings
+                </h2>
+                <span className="console-meta">{findings.length} recorded</span>
+              </div>
+              {findings.length === 0 ? (
+                <p className="console-meta py-2">
+                  No persisted findings yet. Record a cognitive-forcing human review from chat or
+                  run evidence analysis to surface conflicts.
+                </p>
+              ) : (
+                <ul className="console-list">
+                  {findings.map((finding) => {
+                    const isConflict = finding.epistemicStatus === 'conflicting';
+                    return (
+                      <li
+                        key={finding.id}
+                        className="console-row flex-col items-stretch gap-2 py-3"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge
+                              variant="outline"
+                              className={
+                                isConflict
+                                  ? 'rounded-md border-[var(--console-sensor)] text-[10px] text-[var(--console-sensor)]'
+                                  : finding.epistemicStatus === 'verified'
+                                    ? 'rounded-md border-[var(--console-activity)] text-[10px] text-[var(--console-activity)]'
+                                    : 'rounded-md text-[10px]'
+                              }
+                            >
+                              {epistemicLabel(finding.epistemicStatus)}
+                            </Badge>
+                            {finding.requiresHumanReview ? (
+                              <Badge
+                                variant="secondary"
+                                className="rounded-md text-[10px] text-[var(--console-sensor)]"
+                              >
+                                Needs review
+                              </Badge>
+                            ) : null}
+                          </div>
+                          <span className="console-meta">
+                            {finding.methodology} · {finding.createdBy}
+                          </span>
+                        </div>
+                        <p className="text-[13px] text-[var(--console-ink)]">{finding.summary}</p>
+                        {finding.evidenceIds.length > 0 ? (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {finding.evidenceIds.map((eid) => (
+                              <button
+                                key={eid}
+                                type="button"
+                                onClick={() => onOpenEvidenceArtifact(eid)}
+                                className="console-filter font-[family-name:var(--console-font-mono)] text-[11px]"
+                              >
+                                {eid}
+                              </button>
+                            ))}
+                          </div>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </section>
+
+            <section aria-labelledby="audit-log-heading" className="space-y-2">
+              <h2
+                id="audit-log-heading"
+                className="text-[14px] font-semibold tracking-[-0.01em] text-[var(--console-ink)]"
+              >
+                Hash-chained audit ledger
+              </h2>
+              <ul className="console-list">
+                {audit.map((a) => (
+                  <li key={a.id} className="console-row flex-col items-stretch gap-1 py-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[13px] font-medium">{a.action}</span>
+                      <Badge variant="outline" className="rounded-md text-[10px]">
+                        {a.outcome}
+                      </Badge>
+                    </div>
+                    <p className="console-meta">
+                      #{a.seq} · {a.actor} · {a.resource} · {shortHash(a.recordHash)}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            </section>
           </>
         ) : null}
 

@@ -13,6 +13,7 @@ import type {
   ChatMessageDto,
   ConversationRecordDto,
   EvidenceItemDto,
+  FindingRecordDto,
   HumanReviewInputDto,
   ProgressEventDto,
   SearchHitDto,
@@ -45,6 +46,7 @@ export function WorkspaceShell(): React.JSX.Element {
   const [artifacts, setArtifacts] = useState<WorkspaceArtifactDto[]>([]);
   const [activeArtifactId, setActiveArtifactId] = useState<string | null>(null);
   const [audit, setAudit] = useState<AuditRecordDto[]>([]);
+  const [findings, setFindings] = useState<FindingRecordDto[]>([]);
   const [systemStatus, setSystemStatus] = useState<SystemStatusDto | null>(null);
 
   const [attachedIds, setAttachedIds] = useState<string[]>([]);
@@ -71,18 +73,20 @@ export function WorkspaceShell(): React.JSX.Element {
   }, []);
 
   const refreshCaseData = useCallback(async (cid: string) => {
-    const [subj, ev, convos, arts, aud] = await Promise.all([
+    const [subj, ev, convos, arts, aud, fnds] = await Promise.all([
       desktopBridge.listSubjects(cid),
       desktopBridge.listEvidence(cid),
       desktopBridge.listConversations(cid),
       desktopBridge.listWorkspaceArtifacts(cid),
       desktopBridge.listAuditRecords(cid, 100),
+      desktopBridge.listCaseFindings(cid),
     ]);
     setSubjects(subj);
     setEvidence(ev);
     setConversations(convos);
     setArtifacts(arts);
     setAudit(aud);
+    setFindings(fnds);
     setActiveArtifactId((prev) => prev ?? arts[0]?.id ?? null);
     if (convos[0]) {
       setActiveConvoId(convos[0].id);
@@ -249,8 +253,12 @@ export function WorkspaceShell(): React.JSX.Element {
       setMessages((curr) => [...curr, resp.userMessage, resp.assistantMessage]);
       upsertArtifacts(resp.openedArtifacts);
       setAttachedIds([]);
-      const aud = await desktopBridge.listAuditRecords(activeCaseId, 100);
+      const [aud, fnds] = await Promise.all([
+        desktopBridge.listAuditRecords(activeCaseId, 100),
+        desktopBridge.listCaseFindings(activeCaseId),
+      ]);
       setAudit(aud);
+      setFindings(fnds);
     } catch (err) {
       showStatus(err instanceof Error ? err.message : 'Harness run failed');
     } finally {
@@ -372,8 +380,12 @@ export function WorkspaceShell(): React.JSX.Element {
 
   const handleRecordHumanReview = async (input: HumanReviewInputDto) => {
     const finding = await desktopBridge.recordHumanReview(input);
-    const aud = await desktopBridge.listAuditRecords(input.caseId, 100);
+    const [aud, fnds] = await Promise.all([
+      desktopBridge.listAuditRecords(input.caseId, 100),
+      desktopBridge.listCaseFindings(input.caseId),
+    ]);
     setAudit(aud);
+    setFindings(fnds);
     showStatus(`Recorded human review finding (${finding.epistemicStatus})`);
     return finding;
   };
@@ -505,6 +517,7 @@ export function WorkspaceShell(): React.JSX.Element {
                 evidence={evidence}
                 artifacts={artifacts}
                 audit={audit}
+                findings={findings}
                 systemStatus={systemStatus}
                 onCreateCase={handleCreateCase}
                 onCreateSubject={handleCreateSubject}
