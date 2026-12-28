@@ -51,6 +51,7 @@ export function WorkspaceShell(): React.JSX.Element {
 
   const [attachedIds, setAttachedIds] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  const [creatingChat, setCreatingChat] = useState(false);
   const [progress, setProgress] = useState<ProgressEventDto | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -234,6 +235,7 @@ export function WorkspaceShell(): React.JSX.Element {
       setAttachedIds([]);
       setActiveArtifactId(null);
       setBusy(false);
+      setCreatingChat(false);
       setProgress(null);
       setSubjects([]);
       setEvidence([]);
@@ -257,7 +259,7 @@ export function WorkspaceShell(): React.JSX.Element {
     if (!activeCaseId) return;
     const gen = caseGenRef.current;
     const convoGen = ++convoGenRef.current;
-    setBusy(true);
+    setCreatingChat(true);
     activeConvoIdRef.current = null;
     setActiveConvoId(null);
     setMessages([]);
@@ -278,7 +280,7 @@ export function WorkspaceShell(): React.JSX.Element {
       showStatus(err instanceof Error ? err.message : 'Failed to create conversation');
     } finally {
       if (gen === caseGenRef.current && convoGen === convoGenRef.current) {
-        setBusy(false);
+        setCreatingChat(false);
       }
     }
   };
@@ -286,6 +288,7 @@ export function WorkspaceShell(): React.JSX.Element {
   const handleSelectConversation = async (convoId: string) => {
     const gen = caseGenRef.current;
     const convoGen = ++convoGenRef.current;
+    setCreatingChat(false);
     try {
       activeConvoIdRef.current = convoId;
       setActiveConvoId(convoId);
@@ -340,7 +343,7 @@ export function WorkspaceShell(): React.JSX.Element {
   };
 
   const handleSend = async (prompt: string) => {
-    if (!activeCaseId || busy) return;
+    if (!activeCaseId || busy || creatingChat) return;
     const gen = caseGenRef.current;
     let convoGen = convoGenRef.current;
     let convoId = activeConvoIdRef.current ?? activeConvoId;
@@ -664,7 +667,7 @@ export function WorkspaceShell(): React.JSX.Element {
               evidenceMap={evidenceMap}
               attachedIds={attachedIds}
               progress={progress}
-              busy={busy}
+              busy={busy || creatingChat}
               onAttachFiles={() => {
                 void handleImportFiles();
               }}

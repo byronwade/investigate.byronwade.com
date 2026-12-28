@@ -1,10 +1,16 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { desktopBridge } from '#/lib/client/tauri-bridge';
+import type { ConversationRecordDto } from '#/lib/shared/harness-types';
 
 import { WorkspaceShell } from './workspace-shell';
 
 describe('WorkspaceShell', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
   it('renders Master Prompt §3 sidebar destinations without permanent tool nav items', async () => {
     render(<WorkspaceShell />);
 
@@ -90,5 +96,53 @@ describe('WorkspaceShell', () => {
       expect(screen.getByRole('heading', { name: /Engines & connections/i })).toBeInTheDocument();
     });
     expect(screen.getByText(/browser-preview/i)).toBeInTheDocument();
+  });
+
+  it('unlocks Run when switching to an existing conversation during pending New chat', async () => {
+    const user = userEvent.setup();
+    let resolveCreate!: (convo: ConversationRecordDto) => void;
+    vi.spyOn(desktopBridge, 'createConversation').mockImplementation(
+      () =>
+        new Promise<ConversationRecordDto>((resolve) => {
+          resolveCreate = resolve;
+        }),
+    );
+
+    const existingConvos = await desktopBridge.listConversations('case-northridge-demo');
+    const existing = existingConvos[0];
+    expect(existing).toBeDefined();
+    if (!existing) return;
+
+    render(<WorkspaceShell />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: existing.title })).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: /^New chat$/i }));
+
+    const input = screen.getByRole('textbox', { name: /Investigative objective/i });
+    await user.type(input, 'check records');
+    expect(screen.getByRole('button', { name: /^Run$/i })).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: existing.title }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /^Run$/i })).toBeEnabled();
+    });
+
+    resolveCreate({
+      id: 'convo-deferred-new',
+      caseId: 'case-northridge-demo',
+      title: 'Deferred New Chat',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: existing.title })).toHaveClass('font-medium');
+    });
+    expect(screen.queryByRole('button', { name: 'Deferred New Chat' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Run$/i })).toBeEnabled();
   });
 });

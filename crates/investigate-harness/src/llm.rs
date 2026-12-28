@@ -267,33 +267,129 @@ fn is_joint_citation_boundary(left: &str, right: &str) -> bool {
         && (is_citation_only_prefix(left) || !right_has_non_citation_content(right))
 }
 
+fn is_valid_thousands_grouped_number(token: &str) -> bool {
+    let trimmed = token
+        .trim_matches(|c: char| {
+            !c.is_ascii_alphanumeric() && c != '$' && c != '-' && c != '.' && c != ','
+        })
+        .trim_end_matches(['.', ',']);
+    if trimmed.is_empty() {
+        return false;
+    }
+    let body = trimmed.strip_prefix('$').unwrap_or(trimmed);
+    let (int_part, frac_part) = match body.split_once('.') {
+        Some((i, f)) => (i, Some(f)),
+        None => (body, None),
+    };
+    if let Some(frac) = frac_part {
+        if frac.is_empty() || !frac.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+    }
+    let parts: Vec<&str> = int_part.split(',').collect();
+    if parts.len() < 2 {
+        return false;
+    }
+    let first = parts[0];
+    if first.is_empty() || first.len() > 3 || !first.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    if !parts[1..]
+        .iter()
+        .all(|p| p.len() == 3 && p.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return false;
+    }
+    parse_numeric_or_date_word(token).is_some()
+}
+
+fn is_numeric_comma_at(line: &str, comma_idx: usize) -> bool {
+    let mut left = comma_idx;
+    for (idx, ch) in line[..comma_idx].char_indices().rev() {
+        if ch.is_whitespace() || matches!(ch, '[' | ']' | '(' | ')' | ';' | '.') {
+            break;
+        }
+        left = idx;
+    }
+    if line[..left].ends_with('.') {
+        return false;
+    }
+    let mut right = comma_idx + 1;
+    let mut seen_dot = false;
+    for (rel_idx, ch) in line[comma_idx + 1..].char_indices() {
+        if ch.is_whitespace()
+            || matches!(ch, '[' | ']' | '(' | ')' | ';')
+            || (seen_dot && ch == ',')
+        {
+            break;
+        }
+        if ch == '.' {
+            seen_dot = true;
+        }
+        right = comma_idx + 1 + rel_idx + ch.len_utf8();
+    }
+    is_valid_thousands_grouped_number(&line[left..right])
+}
+
+fn match_conjunction_after(text: &str, keywords: &[&str]) -> Option<usize> {
+    for kw in keywords {
+        if text.len() > kw.len()
+            && text.is_char_boundary(kw.len())
+            && text[..kw.len()].eq_ignore_ascii_case(kw)
+        {
+            if let Some(ws) = text[kw.len()..].chars().next() {
+                if ws.is_whitespace() {
+                    return Some(kw.len() + ws.len_utf8());
+                }
+            }
+        }
+    }
+    None
+}
+
 fn split_into_sentences(text: &str) -> Vec<&str> {
     let mut sentences = Vec::new();
     for line in text.lines() {
         let mut start = 0_usize;
-        let bytes = line.as_bytes();
         let mut in_quotes = false;
         let mut i = 0_usize;
-        while i < bytes.len() {
-            if bytes[i] == b'"' {
+        while i < line.len() {
+            let Some(ch) = line[i..].chars().next() else {
+                break;
+            };
+            let next_i = i + ch.len_utf8();
+            if ch == '"' {
                 in_quotes = !in_quotes;
-                i += 1;
+                i = next_i;
                 continue;
             }
-            if !in_quotes
-                && i + 1 < bytes.len()
-                && (bytes[i] == b'.' || bytes[i] == b';')
-                && (bytes[i + 1] == b' ' || bytes[i + 1] == b'[')
-            {
-                let seg = line[start..=i].trim();
-                if !seg.is_empty() {
-                    sentences.push(seg);
+            if !in_quotes && next_i < line.len() {
+                let next_ch = line[next_i..].chars().next();
+                let is_semicolon = ch == ';';
+                let is_period_boundary = ch == '.'
+                    && (next_ch.is_some_and(|nc| nc.is_whitespace() || nc == '[')
+                        || (i > 0 && line.as_bytes()[i - 1] == b']'));
+                if is_semicolon || is_period_boundary {
+                    let seg = line[start..=i].trim();
+                    if !seg.is_empty() {
+                        sentences.push(seg);
+                    }
+                    i = next_i;
+                    while i < line.len() {
+                        let Some(ws) = line[i..].chars().next() else {
+                            break;
+                        };
+                        if ws.is_whitespace() {
+                            i += ws.len_utf8();
+                        } else {
+                            break;
+                        }
+                    }
+                    start = i;
+                    continue;
                 }
-                i += if bytes[i + 1] == b' ' { 2 } else { 1 };
-                start = i;
-                continue;
             }
-            i += 1;
+            i = next_i;
         }
         let tail = line[start..].trim();
         if !tail.is_empty() {
@@ -304,50 +400,51 @@ fn split_into_sentences(text: &str) -> Vec<&str> {
 }
 
 fn split_into_clauses(text: &str) -> Vec<&str> {
-    let comma_conjunctions = [", while ", ", whereas ", ", but ", ", and "];
-    let bare_conjunctions = [" while ", " whereas ", " but ", " yet ", " and "];
+    let comma_conjunctions = ["while", "whereas", "but", "and"];
+    let bare_conjunctions = ["while", "whereas", "but", "yet", "and"];
     let mut clauses = Vec::new();
     for line in split_into_sentences(text) {
         let mut start = 0_usize;
-        let bytes = line.as_bytes();
         let mut in_quotes = false;
         let mut i = 0_usize;
-        while i < bytes.len() {
-            if bytes[i] == b'"' {
+        while i < line.len() {
+            let Some(ch) = line[i..].chars().next() else {
+                break;
+            };
+            let next_i = i + ch.len_utf8();
+            if ch == '"' {
                 in_quotes = !in_quotes;
-                i += 1;
+                i = next_i;
                 continue;
             }
-            if !in_quotes && bytes[i] == b',' {
-                let tail = &line[i..];
-                let tail_lower: String = tail
+            if !in_quotes && ch == ',' {
+                let after_comma = &line[next_i..];
+                let ws_len = after_comma
                     .chars()
-                    .take(12)
-                    .collect::<String>()
-                    .to_ascii_lowercase();
-                if let Some(conj) = comma_conjunctions
-                    .iter()
-                    .find(|c| tail_lower.starts_with(**c))
-                {
-                    let seg = line[start..i].trim();
-                    if !seg.is_empty() {
-                        clauses.push(seg);
+                    .take_while(|c| c.is_whitespace())
+                    .map(char::len_utf8)
+                    .sum::<usize>();
+                if ws_len > 0 {
+                    if let Some(kw_len) =
+                        match_conjunction_after(&after_comma[ws_len..], &comma_conjunctions)
+                    {
+                        let seg = line[start..i].trim();
+                        if !seg.is_empty() {
+                            clauses.push(seg);
+                        }
+                        i = next_i + ws_len + kw_len;
+                        start = i;
+                        continue;
                     }
-                    i += conj.len();
-                    start = i;
-                    continue;
                 }
-                let is_numeric_comma = i > 0
-                    && bytes[i - 1].is_ascii_digit()
-                    && bytes[i + 1..]
-                        .iter()
-                        .take_while(|b| b.is_ascii_digit())
-                        .count()
-                        == 3;
-                let sep_len = if tail_lower.starts_with(", ") {
-                    2
-                } else if i + 1 < bytes.len() && !is_numeric_comma {
-                    1
+                let sep_len = if let Some(first_ws) = after_comma.chars().next() {
+                    if first_ws.is_whitespace() {
+                        1 + first_ws.len_utf8()
+                    } else if !is_numeric_comma_at(line, i) {
+                        1
+                    } else {
+                        0
+                    }
                 } else {
                     0
                 };
@@ -368,9 +465,9 @@ fn split_into_clauses(text: &str) -> Vec<&str> {
                     }
                 }
             }
-            if !in_quotes && bytes[i] == b'/' {
+            if !in_quotes && ch == '/' {
                 let left = line[start..i].trim();
-                let right = line[i + 1..].trim_start();
+                let right = line[next_i..].trim_start();
                 if has_bracket_citation(left)
                     && !is_citation_only_prefix(left)
                     && has_bracket_citation(right)
@@ -379,16 +476,16 @@ fn split_into_clauses(text: &str) -> Vec<&str> {
                     if !left.is_empty() {
                         clauses.push(left);
                     }
-                    i += 1;
+                    i = next_i;
                     start = i;
                     continue;
                 }
             }
-            if !in_quotes && bytes[i] == b' ' {
-                let tail = &line[i..];
-                if tail.starts_with(" (") {
+            if !in_quotes && ch.is_whitespace() {
+                let after_ws = &line[next_i..];
+                if let Some(after_paren) = after_ws.strip_prefix('(') {
                     let left = line[start..i].trim();
-                    let right = line[i + 2..].trim_start();
+                    let right = after_paren.trim_start();
                     if has_bracket_citation(left)
                         && !is_citation_only_prefix(left)
                         && has_bracket_citation(right)
@@ -396,33 +493,25 @@ fn split_into_clauses(text: &str) -> Vec<&str> {
                         if !left.is_empty() {
                             clauses.push(left);
                         }
-                        i += 2;
+                        i = next_i + 1;
                         start = i;
                         continue;
                     }
                 }
                 let left_adj = line[start..i].trim();
-                let right_adj = line[i + 1..].trim_start();
+                let right_adj = after_ws.trim_start();
                 if left_adj.ends_with(']')
                     && right_adj.starts_with('[')
                     && !is_joint_citation_boundary(left_adj, right_adj)
                 {
                     clauses.push(left_adj);
-                    i += 1;
+                    i = next_i;
                     start = i;
                     continue;
                 }
-                let tail_lower: String = tail
-                    .chars()
-                    .take(12)
-                    .collect::<String>()
-                    .to_ascii_lowercase();
-                if let Some(conj) = bare_conjunctions
-                    .iter()
-                    .find(|c| tail_lower.starts_with(**c))
-                {
+                if let Some(kw_len) = match_conjunction_after(after_ws, &bare_conjunctions) {
                     let left = line[start..i].trim();
-                    let right = line[i + conj.len()..].trim_start();
+                    let right = line[next_i + kw_len..].trim_start();
                     if has_bracket_citation(left)
                         && has_bracket_citation(right)
                         && !is_joint_citation_boundary(left, right)
@@ -430,13 +519,13 @@ fn split_into_clauses(text: &str) -> Vec<&str> {
                         if !left.is_empty() {
                             clauses.push(left);
                         }
-                        i += conj.len();
+                        i = next_i + kw_len;
                         start = i;
                         continue;
                     }
                 }
             }
-            i += 1;
+            i = next_i;
         }
         let tail = line[start..].trim();
         if !tail.is_empty() {

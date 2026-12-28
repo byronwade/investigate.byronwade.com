@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::ops::Bound;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
@@ -676,6 +676,59 @@ impl SearchIndex {
         (doc_count, doc_ids, evidence_ids)
     }
 
+    fn resolve_active_backup_dir(
+        dir: &Path,
+        dir_name: &str,
+        backup_dir: &Path,
+        marker: &Path,
+    ) -> Option<PathBuf> {
+        let prefix = format!("{dir_name}.legacy-bak");
+        if let Ok(raw) = fs::read_to_string(marker) {
+            let name = raw.trim();
+            let path = Path::new(name);
+            let single_normal = path.components().count() == 1
+                && matches!(path.components().next(), Some(Component::Normal(_)));
+            if !name.is_empty() && single_normal && name.starts_with(&prefix) {
+                let candidate = dir.with_file_name(name);
+                if candidate.join("meta.json").exists() {
+                    return Some(candidate);
+                }
+            }
+        }
+        if let Some(parent) = dir.parent() {
+            let numbered_prefix = format!("{prefix}.");
+            if let Ok(entries) = fs::read_dir(parent) {
+                let mut best: Option<(u32, PathBuf)> = None;
+                for entry in entries.flatten() {
+                    let fname = entry.file_name();
+                    let Some(s) = fname.to_str() else {
+                        continue;
+                    };
+                    let Some(num_str) = s.strip_prefix(&numbered_prefix) else {
+                        continue;
+                    };
+                    let Ok(num) = num_str.parse::<u32>() else {
+                        continue;
+                    };
+                    let path = entry.path();
+                    if path.join("meta.json").exists()
+                        && best.as_ref().is_none_or(|(b, _)| num > *b)
+                    {
+                        best = Some((num, path));
+                    }
+                }
+                if let Some((_, path)) = best {
+                    return Some(path);
+                }
+            }
+        }
+        if backup_dir.join("meta.json").exists() {
+            Some(backup_dir.to_path_buf())
+        } else {
+            None
+        }
+    }
+
     fn open_internal(dir: &Path, db: Option<&crate::Database>) -> CoreResult<Self> {
         let dir_name = dir
             .file_name()
@@ -683,9 +736,12 @@ impl SearchIndex {
             .unwrap_or("tantivy_index");
         let staging_dir = dir.with_file_name(format!("{dir_name}.migrating"));
         let backup_dir = dir.with_file_name(format!("{dir_name}.legacy-bak"));
+        let active_backup_marker = dir.with_file_name(format!("{dir_name}.migrating.backup"));
 
         // Recover if a prior migration was interrupted between directory renames.
         if !dir.join("meta.json").exists() {
+            let active_backup =
+                Self::resolve_active_backup_dir(dir, dir_name, &backup_dir, &active_backup_marker);
             if staging_dir.exists() {
                 let mut recovered_staging = false;
                 if staging_dir.join("meta.json").exists() {
@@ -707,7 +763,7 @@ impl SearchIndex {
                                     _ => false,
                                 }
                             } else {
-                                !backup_dir.join("meta.json").exists()
+                                active_backup.is_none()
                             }
                         } else {
                             false
@@ -726,11 +782,16 @@ impl SearchIndex {
                     let _ = fs::remove_dir_all(&staging_dir);
                 }
             }
-            if !dir.join("meta.json").exists() && backup_dir.join("meta.json").exists() {
-                if dir.exists() {
-                    let _ = fs::remove_dir_all(dir);
+            if !dir.join("meta.json").exists() {
+                if let Some(ref restore_from) = active_backup {
+                    if dir.exists() {
+                        let _ = fs::remove_dir_all(dir);
+                    }
+                    fs::rename(restore_from, dir)?;
                 }
-                fs::rename(&backup_dir, dir)?;
+            }
+            if dir.join("meta.json").exists() {
+                let _ = fs::remove_file(&active_backup_marker);
             }
         }
 
@@ -871,12 +932,23 @@ impl SearchIndex {
                 } else {
                     backup_dir.clone()
                 };
-                fs::rename(dir, &target_backup_dir)?;
+                let target_backup_name = target_backup_dir
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .ok_or_else(|| CoreError::Internal("invalid backup dir name".to_string()))?;
+                fs::write(&active_backup_marker, target_backup_name)?;
+                if let Err(backup_err) = fs::rename(dir, &target_backup_dir) {
+                    let _ = fs::remove_file(&active_backup_marker);
+                    let _ = fs::remove_dir_all(&staging_dir);
+                    return Err(CoreError::Io(backup_err));
+                }
                 if let Err(swap_err) = fs::rename(&staging_dir, dir) {
                     let _ = fs::rename(&target_backup_dir, dir);
+                    let _ = fs::remove_file(&active_backup_marker);
                     let _ = fs::remove_dir_all(&staging_dir);
                     return Err(CoreError::Io(swap_err));
                 }
+                let _ = fs::remove_file(&active_backup_marker);
                 let reopened = Index::open_in_dir(dir)
                     .map_err(|e| CoreError::Internal(format!("tantivy reopened: {e}")))?;
                 // Only discard this migration's backup when every live legacy doc mapped and survived.

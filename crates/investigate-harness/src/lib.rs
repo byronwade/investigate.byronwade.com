@@ -792,6 +792,29 @@ mod tests {
         let trailing_next_sentence =
             verify_citations_against_excerpts("$9,000.00 [ev-a],[ev-b]. Next sentence.", &excerpts);
         assert!(trailing_next_sentence.all_verified);
+
+        let q1_comma_bad = verify_citations_against_excerpts(
+            "[ev-a] billed $9,000.00 in Q1,100 charges were disputed [ev-b].",
+            &excerpts,
+        );
+        assert!(!q1_comma_bad.all_verified);
+        assert!(q1_comma_bad.unverified_numbers.iter().any(|n| n == "9000"));
+
+        let tight_semicolon_bad = verify_citations_against_excerpts(
+            "[ev-a] billed $9,000.00;[ev-b] disputed.",
+            &excerpts,
+        );
+        assert!(!tight_semicolon_bad.all_verified);
+        assert!(tight_semicolon_bad
+            .unverified_numbers
+            .iter()
+            .any(|n| n == "9000"));
+
+        let tab_next_sentence = verify_citations_against_excerpts(
+            "$9,000.00 [ev-a],[ev-b].\tNext sentence.",
+            &excerpts,
+        );
+        assert!(tab_next_sentence.all_verified);
     }
 
     #[tokio::test]
@@ -815,6 +838,59 @@ mod tests {
             updated_at: Utc::now(),
         };
         storage.db.create_conversation(&convo).unwrap();
+        let now = Utc::now();
+        for (ev_id, filename, hash_ch, body) in [
+            (
+                "ev-epoch-a",
+                "invoice_a.pdf",
+                "a",
+                "Record DE-8801 billed $1,000.00 on 2026-01-10.",
+            ),
+            (
+                "ev-epoch-b",
+                "invoice_b.pdf",
+                "b",
+                "Record DE-8801 billed $9,000.00 on 2026-01-10.",
+            ),
+        ] {
+            storage
+                .db
+                .insert_evidence(&EvidenceItem {
+                    id: ev_id.to_string(),
+                    case_id: "case-northridge-demo".to_string(),
+                    original_filename: filename.to_string(),
+                    mime_type: "application/pdf".to_string(),
+                    byte_size: 120,
+                    blake3_hex: hash_ch.repeat(64),
+                    sha256_hex: hash_ch.repeat(64),
+                    vault_rel_path: format!("originals/{ev_id}/{filename}"),
+                    media_kind: MediaKind::Pdf,
+                    sensitivity: SensitivityLevel::Internal,
+                    custody_state: CustodyState::Sealed,
+                    collected_at: now,
+                    collected_by: "det-1".to_string(),
+                    source_attribution: "test".to_string(),
+                    metadata_json: serde_json::json!({}),
+                    perceptual_hash: None,
+                    ocr_status: OcrStatus::Completed,
+                    is_synthetic_demo: true,
+                    created_at: now,
+                })
+                .unwrap();
+            storage
+                .search
+                .index_text_document(&investigate_storage::IndexDocument {
+                    doc_id: &format!("{ev_id}:p1"),
+                    case_id: "case-northridge-demo",
+                    evidence_id: ev_id,
+                    kind: "ocr_page",
+                    title: filename,
+                    body,
+                    page_number: 1,
+                    source_label: "test",
+                })
+                .unwrap();
+        }
         let turn_epoch = storage.search.policy_epoch();
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -848,7 +924,7 @@ mod tests {
                     ctx: &ctx,
                     case_id: "case-northridge-demo",
                     conversation_id: &convo.id,
-                    prompt: "Check records",
+                    prompt: "Check DE-8801",
                     attached_evidence_ids: &[],
                     provider_config: &cfg,
                     api_key: None,
@@ -905,7 +981,7 @@ mod tests {
                     ctx: &ctx,
                     case_id: "case-northridge-demo",
                     conversation_id: &convo.id,
-                    prompt: "Check records",
+                    prompt: "Check DE-8801",
                     attached_evidence_ids: &[],
                     provider_config: &cfg,
                     api_key: None,
