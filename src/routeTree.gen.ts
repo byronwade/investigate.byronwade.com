@@ -12,6 +12,7 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as ConsoleRouteRouteImport } from './routes/console/route'
 import { Route as FoundationRouteImport } from './routes/foundation'
+import { Route as WorkspaceRouteImport } from './routes/workspace'
 import { Route as ConsoleIndexRouteImport } from './routes/console/index'
 import { Route as ConsoleScreenRouteImport } from './routes/console/$screen'
 import { Route as ConsoleWorkspaceRouteRouteImport } from './routes/console/_workspace/route'
@@ -72,6 +73,11 @@ const ConsoleRouteRoute = ConsoleRouteRouteImport.update({
 const FoundationRoute = FoundationRouteImport.update({
   id: '/foundation',
   path: '/foundation',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const WorkspaceRoute = WorkspaceRouteImport.update({
+  id: '/workspace',
+  path: '/workspace',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ConsoleIndexRoute = ConsoleIndexRouteImport.update({
@@ -336,6 +342,7 @@ export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/console': typeof ConsoleRouteRouteWithChildren
   '/foundation': typeof FoundationRoute
+  '/workspace': typeof WorkspaceRoute
   '/console/$screen': typeof ConsoleScreenRoute
   '/console/': typeof ConsoleIndexRoute
   '/console/cases/$caseId': typeof ConsoleCasesCaseIdRouteRouteWithChildren
@@ -385,6 +392,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/foundation': typeof FoundationRoute
+  '/workspace': typeof WorkspaceRoute
   '/console': typeof ConsoleIndexRoute
   '/console/$screen': typeof ConsoleScreenRoute
   '/console/cases/$caseId': typeof ConsoleCasesCaseIdRouteRouteWithChildren
@@ -436,6 +444,7 @@ export interface FileRoutesById {
   '/': typeof IndexRoute
   '/console': typeof ConsoleRouteRouteWithChildren
   '/foundation': typeof FoundationRoute
+  '/workspace': typeof WorkspaceRoute
   '/console/_workspace': typeof ConsoleWorkspaceRouteRouteWithChildren
   '/console/$screen': typeof ConsoleScreenRoute
   '/console/': typeof ConsoleIndexRoute
@@ -489,6 +498,7 @@ export interface FileRouteTypes {
     | '/'
     | '/console'
     | '/foundation'
+    | '/workspace'
     | '/console/$screen'
     | '/console/'
     | '/console/cases/$caseId'
@@ -538,6 +548,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/foundation'
+    | '/workspace'
     | '/console'
     | '/console/$screen'
     | '/console/cases/$caseId'
@@ -588,6 +599,7 @@ export interface FileRouteTypes {
     | '/'
     | '/console'
     | '/foundation'
+    | '/workspace'
     | '/console/_workspace'
     | '/console/$screen'
     | '/console/'
@@ -640,6 +652,7 @@ export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   ConsoleRouteRoute: typeof ConsoleRouteRouteWithChildren
   FoundationRoute: typeof FoundationRoute
+  WorkspaceRoute: typeof WorkspaceRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -663,6 +676,13 @@ declare module '@tanstack/react-router' {
       path: '/foundation'
       fullPath: '/foundation'
       preLoaderRoute: typeof FoundationRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/workspace': {
+      id: '/workspace'
+      path: '/workspace'
+      fullPath: '/workspace'
+      preLoaderRoute: typeof WorkspaceRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/console/': {
@@ -1134,6 +1154,7 @@ const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   ConsoleRouteRoute: ConsoleRouteRouteWithChildren,
   FoundationRoute: FoundationRoute,
+  WorkspaceRoute: WorkspaceRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

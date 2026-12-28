@@ -25,6 +25,8 @@ export default defineConfig({
     env: {
       ...process.env,
       PORT: String(port),
+      HOST: '127.0.0.1',
+      NITRO_PRESET: 'node-server',
       NODE_ENV: 'production',
       VITE_APP_NAME: 'Investigate',
       VITE_APP_URL: baseURL,

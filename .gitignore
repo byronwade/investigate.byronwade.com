@@ -5,9 +5,13 @@ node_modules
 .output
 .vinxi
 dist
+dist-desktop
 .turbo
 .tanstack
 .nitro
+target
+src-tauri/target
+src-tauri/gen
 
 # Env
 .env

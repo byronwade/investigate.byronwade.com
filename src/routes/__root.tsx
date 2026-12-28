@@ -72,7 +72,11 @@ function RootDocument({ children }: { children: ReactNode }) {
 
 function RootComponent() {
   const pathname = useRouterState({ select: (state) => state.location.pathname });
-  const isConsole = pathname === '/console' || pathname.startsWith('/console/');
+  const isConsole =
+    pathname === '/console' ||
+    pathname.startsWith('/console/') ||
+    pathname === '/workspace' ||
+    pathname.startsWith('/workspace/');
 
   return (
     <AppQueryProvider>

@@ -62,6 +62,43 @@ body:has([data-surface='console']) {
   background: var(--console-ground);
 }
 
+[data-theme='dark'] [data-surface='console'],
+.dark [data-surface='console'] {
+  --console-ink: #f4f4f5;
+  --console-body: #d4d4d8;
+  --console-muted: #a1a1aa;
+  --console-hairline: #27272a;
+  --console-ground: #0c0c0e;
+  --console-strip: #141418;
+  --console-sidebar: #101014;
+  --console-row-active: #1c1c22;
+  --console-offence: #3b9eff;
+  --console-sensor: #f59e0b;
+  --console-tip: #c084fc;
+  --console-activity: #4ade80;
+  --console-danger: #f87171;
+  --console-ok: #4ade80;
+
+  --primary: #f4f4f5;
+  --primary-foreground: #0c0c0e;
+  --background: var(--console-ground);
+  --foreground: var(--console-ink);
+  --card: var(--console-strip);
+  --card-foreground: var(--console-ink);
+  --popover: var(--console-strip);
+  --popover-foreground: var(--console-ink);
+  --secondary: var(--console-row-active);
+  --secondary-foreground: var(--console-ink);
+  --muted: var(--console-strip);
+  --muted-foreground: var(--console-muted);
+  --accent: var(--console-row-active);
+  --accent-foreground: var(--console-ink);
+  --destructive: var(--console-danger);
+  --border: var(--console-hairline);
+  --input: var(--console-hairline);
+  --ring: var(--console-ink);
+}
+
 .console-app {
   display: flex;
   min-height: 100vh;
