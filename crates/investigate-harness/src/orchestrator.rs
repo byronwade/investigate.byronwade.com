@@ -941,39 +941,6 @@ impl HarnessOrchestrator {
             });
         }
 
-        let deterministic_summary = if summary_lines.is_empty() {
-            format!(
-                "No matching indexed evidence was found for that query yet. This case currently holds {} sealed evidence item(s). Attach images, PDFs, DOCX, spreadsheets, or media clips to run local hashing, OCR, metadata inspection, and Tantivy indexing automatically.",
-                case_evidence.len()
-            )
-        } else {
-            format!(
-                "Deterministic Rust evidence analysis complete ({} step(s)):\n\n{}\n\nAll automated extractions are tagged as `reported` or `verified` by cryptographic digest. Consequential investigative conclusions require human review.",
-                steps.len(),
-                summary_lines.join("\n")
-            )
-        };
-
-        let trusted_observations = {
-            let mut obs = vec![format!(
-                "case_evidence_count={}, analyzed_targets={}, steps_completed={}, conflict_flagged={has_conflict}",
-                case_evidence.len(),
-                target_items.len(),
-                steps.len()
-            )];
-            for item in &target_items {
-                obs.push(format!(
-                    "target id={} kind={} bytes={} blake3_prefix={}",
-                    item.id,
-                    item.media_kind.as_str(),
-                    item.byte_size,
-                    &item.blake3_hex[..12.min(item.blake3_hex.len())]
-                ));
-            }
-            obs.extend(trusted_obs_lines);
-            obs.join("\n")
-        };
-
         let mut outbound_sensitivities = vec![case_record.sensitivity];
         for item in &target_items {
             outbound_sensitivities.push(item.sensitivity);
@@ -1095,6 +1062,39 @@ impl HarnessOrchestrator {
             }
         }
 
+        let deterministic_summary = if summary_lines.is_empty() {
+            format!(
+                "No matching indexed evidence was found for that query yet. This case currently holds {} sealed evidence item(s). Attach images, PDFs, DOCX, spreadsheets, or media clips to run local hashing, OCR, metadata inspection, and Tantivy indexing automatically.",
+                case_evidence.len()
+            )
+        } else {
+            format!(
+                "Deterministic Rust evidence analysis complete ({} step(s)):\n\n{}\n\nAll automated extractions are tagged as `reported` or `verified` by cryptographic digest. Consequential investigative conclusions require human review.",
+                steps.len(),
+                summary_lines.join("\n")
+            )
+        };
+
+        let trusted_observations = {
+            let mut obs = vec![format!(
+                "case_evidence_count={}, analyzed_targets={}, steps_completed={}, conflict_flagged={has_conflict}",
+                case_evidence.len(),
+                target_items.len(),
+                steps.len()
+            )];
+            for item in &target_items {
+                obs.push(format!(
+                    "target id={} kind={} bytes={} blake3_prefix={}",
+                    item.id,
+                    item.media_kind.as_str(),
+                    item.byte_size,
+                    &item.blake3_hex[..12.min(item.blake3_hex.len())]
+                ));
+            }
+            obs.extend(trusted_obs_lines);
+            obs.join("\n")
+        };
+
         if turn_epoch != self.storage.search.policy_epoch() {
             return Err(CoreError::Unauthorized("stale_policy_epoch".to_string()));
         }
@@ -1116,6 +1116,9 @@ impl HarnessOrchestrator {
             return Err(CoreError::Unauthorized("stale_policy_epoch".to_string()));
         }
 
+        let has_external_research = opened_artifacts
+            .iter()
+            .any(|art| art.kind == ArtifactKind::ExternalResearch);
         let epistemic = if has_conflict || !synthesis.citation_verification.all_verified {
             EpistemicStatus::Conflicting
         } else if synthesis.provider_used == "deterministic-rust-local"
@@ -1124,7 +1127,7 @@ impl HarnessOrchestrator {
             && synthesis.policy_note.is_none()
         {
             EpistemicStatus::Verified
-        } else if !citations.is_empty() {
+        } else if !citations.is_empty() || has_external_research {
             EpistemicStatus::Reported
         } else {
             EpistemicStatus::Unknown

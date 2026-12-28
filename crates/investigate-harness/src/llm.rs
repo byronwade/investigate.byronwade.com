@@ -1181,6 +1181,53 @@ pub fn detect_contra_factual_premise(
     None
 }
 
+fn split_conflict_segments(text: &str) -> Vec<&str> {
+    let mut segments = Vec::new();
+    for line in text.lines() {
+        let mut start = 0_usize;
+        let bytes = line.as_bytes();
+        let mut idx = 0_usize;
+        while idx < bytes.len() {
+            if bytes[idx] == b'.' && bytes.get(idx + 1) == Some(&b' ') {
+                let next_after_space = bytes.get(idx + 2).copied();
+                if !next_after_space.is_some_and(|b| b.is_ascii_digit()) {
+                    let seg = line[start..=idx].trim();
+                    if !seg.is_empty() {
+                        segments.push(seg);
+                    }
+                    start = idx + 2;
+                    idx = start;
+                    continue;
+                }
+            }
+            idx += 1;
+        }
+        let tail = line[start..].trim();
+        if !tail.is_empty() {
+            segments.push(tail);
+        }
+    }
+    segments
+}
+
+fn currency_tokens_for_id(text: &str, shared_id: &str) -> BTreeSet<String> {
+    let mut scoped = BTreeSet::new();
+    for seg in split_conflict_segments(text) {
+        if extract_exact_identifiers(seg)
+            .iter()
+            .any(|id| id == shared_id)
+        {
+            let (curr, _) = extract_typed_tokens(seg);
+            scoped.extend(curr);
+        }
+    }
+    if scoped.is_empty() {
+        extract_typed_tokens(text).0
+    } else {
+        scoped
+    }
+}
+
 /// Detect disagreeing currency amounts across distinct excerpts that reference a shared identifier.
 #[must_use]
 pub fn detect_cross_document_conflicts(excerpts: &[EvidenceExcerpt]) -> Vec<CrossDocumentConflict> {
@@ -1215,11 +1262,18 @@ pub fn detect_cross_document_conflicts(excerpts: &[EvidenceExcerpt]) -> Vec<Cros
                 .filter(|id| !is_iso_date(id))
                 .collect();
             let (curr_b, _) = extract_typed_tokens(&ex_b.content);
-            if curr_b.is_empty() || !curr_a.is_disjoint(&curr_b) {
+            if curr_b.is_empty() {
                 continue;
             }
 
-            if let Some(shared_id) = ids_a.intersection(&ids_b).next() {
+            for shared_id in ids_a.intersection(&ids_b) {
+                let scoped_a = currency_tokens_for_id(&ex_a.content, shared_id);
+                let scoped_b = currency_tokens_for_id(&ex_b.content, shared_id);
+                let values_a: Vec<String> = scoped_a.difference(&scoped_b).cloned().collect();
+                let values_b: Vec<String> = scoped_b.difference(&scoped_a).cloned().collect();
+                if values_a.is_empty() || values_b.is_empty() {
+                    continue;
+                }
                 let (first_id, second_id) = if ex_a.evidence_id < ex_b.evidence_id {
                     (ex_a.evidence_id.clone(), ex_b.evidence_id.clone())
                 } else {
@@ -1228,8 +1282,6 @@ pub fn detect_cross_document_conflicts(excerpts: &[EvidenceExcerpt]) -> Vec<Cros
                 if !seen_pairs.insert((shared_id.clone(), first_id, second_id)) {
                     continue;
                 }
-                let values_a: Vec<String> = curr_a.iter().cloned().collect();
-                let values_b: Vec<String> = curr_b.iter().cloned().collect();
                 conflicts.push(CrossDocumentConflict {
                     shared_identifier: shared_id.clone(),
                     evidence_a_id: ex_a.evidence_id.clone(),

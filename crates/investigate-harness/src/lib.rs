@@ -393,6 +393,63 @@ mod tests {
     }
 
     #[test]
+    fn detect_cross_document_conflicts_should_preserve_conflict_when_another_amount_agrees() {
+        let excerpts = vec![
+            EvidenceExcerpt {
+                evidence_id: "ev-a".to_string(),
+                label: "invoice_a.pdf".to_string(),
+                sensitivity: SensitivityLevel::Internal,
+                content: "Invoice DE-1183 total $1,000.00; fee $50.00.".to_string(),
+            },
+            EvidenceExcerpt {
+                evidence_id: "ev-b".to_string(),
+                label: "invoice_b.pdf".to_string(),
+                sensitivity: SensitivityLevel::Internal,
+                content: "Invoice DE-1183 total $10,000.00; fee $50.00.".to_string(),
+            },
+        ];
+        let conflicts = detect_cross_document_conflicts(&excerpts);
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].shared_identifier, "DE-1183");
+        assert_eq!(conflicts[0].values_a, vec!["1000"]);
+        assert_eq!(conflicts[0].values_b, vec!["10000"]);
+
+        let subset = vec![
+            EvidenceExcerpt {
+                evidence_id: "ev-a".to_string(),
+                label: "invoice_a.pdf".to_string(),
+                sensitivity: SensitivityLevel::Internal,
+                content: "Invoice DE-1183 total $1,000.00; fee $50.00.".to_string(),
+            },
+            EvidenceExcerpt {
+                evidence_id: "ev-b".to_string(),
+                label: "fee_note.txt".to_string(),
+                sensitivity: SensitivityLevel::Internal,
+                content: "Invoice DE-1183 fee $50.00.".to_string(),
+            },
+        ];
+        assert!(detect_cross_document_conflicts(&subset).is_empty());
+
+        let multi_invoice = vec![
+            EvidenceExcerpt {
+                evidence_id: "ev-a".to_string(),
+                label: "batch_a.txt".to_string(),
+                sensitivity: SensitivityLevel::Internal,
+                content: "Invoice DE-1183 total $1,000.00.\nInvoice DE-9999 total $200.00."
+                    .to_string(),
+            },
+            EvidenceExcerpt {
+                evidence_id: "ev-b".to_string(),
+                label: "batch_b.txt".to_string(),
+                sensitivity: SensitivityLevel::Internal,
+                content: "Invoice DE-1183 total $1,000.00.\nInvoice DE-8888 total $300.00."
+                    .to_string(),
+            },
+        ];
+        assert!(detect_cross_document_conflicts(&multi_invoice).is_empty());
+    }
+
+    #[test]
     fn verify_citations_should_reject_misattributed_amount_from_other_excerpt() {
         let excerpts = vec![
             EvidenceExcerpt {
@@ -1198,13 +1255,122 @@ mod tests {
     #[test]
     fn treg_transport_and_meta_sanitization_should_be_strict() {
         assert!(validate_treg_transport("http://api.example.com", Some("tok")).is_err());
+        assert!(validate_treg_transport("http://localhost.example.com", Some("tok")).is_err());
+        assert!(validate_treg_transport("http://127.0.0.1@attacker.example", Some("tok")).is_err());
+        assert!(validate_treg_transport("http://127.0.0.1.evil.test", Some("tok")).is_err());
+        assert!(validate_treg_transport("https://user:pass@treg.to", Some("tok")).is_err());
+        assert!(validate_treg_transport("ftp://127.0.0.1", Some("tok")).is_err());
         assert!(validate_treg_transport("https://treg.to/", Some("tok")).is_ok());
         assert!(validate_treg_transport("http://127.0.0.1:9999", Some("tok")).is_ok());
+        assert!(validate_treg_transport("http://localhost:8787", Some("tok")).is_ok());
+        assert!(validate_treg_transport("http://[::1]:8787", Some("tok")).is_ok());
         assert_eq!(
             sanitize_meta_value("alice@example.com"),
             "alice_example.com"
         );
         assert_eq!(sanitize_meta_value("   "), "unknown");
+    }
+
+    #[tokio::test]
+    async fn harness_deterministic_summary_should_reflect_external_research_outcome() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        let router = OcrRouter::new(dir.path());
+        let orch = HarnessOrchestrator::new(storage, router);
+        let ctx = CaseAuthContext::local_investigator(
+            "det-1",
+            BTreeSet::from(["case-northridge-demo".to_string()]),
+        );
+        let provider_cfg = AiProviderConfig::default();
+
+        // Policy-blocked (disabled connector)
+        let disabled_cfg = investigate_core::TregConnectorConfig {
+            enabled: false,
+            base_url: "https://treg.to".to_string(),
+            max_cost_usd: 0.05,
+            allow_external_for_non_restricted: false,
+            has_token: false,
+        };
+        let blocked_resp = orch
+            .run_turn(
+                &HarnessTurnRequest {
+                    ctx: &ctx,
+                    case_id: "case-northridge-demo",
+                    conversation_id: "convo-demo-1",
+                    prompt: "whois example.com",
+                    attached_evidence_ids: &[],
+                    provider_config: &provider_cfg,
+                    api_key: None,
+                    policy_epoch: None,
+                    treg_config: Some(&disabled_cfg),
+                    treg_token: None,
+                },
+                |_| {},
+            )
+            .await
+            .unwrap();
+        assert!(blocked_resp
+            .assistant_message
+            .content
+            .contains("External OSINT skipped"));
+        assert!(!blocked_resp
+            .assistant_message
+            .content
+            .contains("No matching indexed evidence was found"));
+
+        // Enabled mock loopback server
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0_u8; 4096];
+            let _ = stream.read(&mut buf);
+            let body = r#"{"domain":"example.com","registrar":"Example Registrar"}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nX-Treg-Call-Id: call-whois-1\r\nX-Treg-Cost-Micro: 640\r\nX-Treg-Served-By: crawl4ai.domains.whois.lookup\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        });
+
+        let enabled_cfg = investigate_core::TregConnectorConfig {
+            enabled: true,
+            base_url: format!("http://{addr}"),
+            max_cost_usd: 0.05,
+            allow_external_for_non_restricted: true,
+            has_token: true,
+        };
+        let ok_resp = orch
+            .run_turn(
+                &HarnessTurnRequest {
+                    ctx: &ctx,
+                    case_id: "case-northridge-demo",
+                    conversation_id: "convo-demo-1",
+                    prompt: "whois example.com",
+                    attached_evidence_ids: &[],
+                    provider_config: &provider_cfg,
+                    api_key: None,
+                    policy_epoch: None,
+                    treg_config: Some(&enabled_cfg),
+                    treg_token: Some("tok-local"),
+                },
+                |_| {},
+            )
+            .await
+            .unwrap();
+        server_handle.join().unwrap();
+        assert!(ok_resp.assistant_message.content.contains("External OSINT"));
+        assert!(!ok_resp
+            .assistant_message
+            .content
+            .contains("No matching indexed evidence was found"));
+        assert_eq!(
+            ok_resp.assistant_message.epistemic_status,
+            Some(investigate_core::EpistemicStatus::Reported)
+        );
     }
 
     #[tokio::test]

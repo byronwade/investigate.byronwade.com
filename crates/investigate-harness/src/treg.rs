@@ -108,28 +108,23 @@ pub struct TregResearchOutcome {
     pub fetched_at: String,
 }
 
-/// Reject cleartext HTTP token transmission except to local loopback hosts.
-pub fn validate_treg_transport(base_url: &str, token: Option<&str>) -> Result<String, String> {
+/// Reject cleartext HTTP token transmission except to exact local loopback hosts.
+pub fn validate_treg_transport(base_url: &str, _token: Option<&str>) -> Result<String, String> {
     let trimmed = base_url.trim().trim_end_matches('/');
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("https://") {
-        return Ok(trimmed.to_string());
+    let parsed = reqwest::Url::parse(trimmed)
+        .map_err(|_| "treg base URL must be a valid URL".to_string())?;
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("refusing treg base URL containing embedded userinfo (@)".to_string());
     }
-    let has_token = token.is_some_and(|t| !t.trim().is_empty());
-    let Some(rest) = lower.strip_prefix("http://") else {
-        return Err("treg base URL must use https:// (or loopback http:// for tests)".to_string());
-    };
-    let host_port = rest.split('/').next().unwrap_or("");
-    let is_loopback = host_port.starts_with("127.0.0.1")
-        || host_port.starts_with("localhost")
-        || host_port.starts_with("[::1]");
-    if is_loopback || !has_token {
-        return Ok(trimmed.to_string());
+    match parsed.scheme() {
+        "https" if parsed.host_str().is_some() => Ok(trimmed.to_string()),
+        "http" if investigate_core::is_loopback_base_url(trimmed) => Ok(trimmed.to_string()),
+        "http" => Err(
+            "refusing to transmit treg requests over cleartext HTTP to a non-loopback host; use https://"
+                .to_string(),
+        ),
+        _ => Err("treg base URL must use https:// (or loopback http:// for tests)".to_string()),
     }
-    Err(
-        "refusing to transmit treg token over cleartext HTTP to a non-loopback host; use https://"
-            .to_string(),
-    )
 }
 
 /// Sanitize a single `X-Treg-Meta` value (letters, digits, `. _ - :`, no emails, <= 128 chars).

@@ -2,7 +2,14 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { ServerEnv } from '#/lib/shared/env';
 
-import { executeTregResearch, getTregConnectorStatus, validateTregBaseUrl } from './treg';
+import {
+  authorizeTregWebOperator,
+  buildPolicyBlockedWebResponse,
+  executeTregResearch,
+  getTregConnectorStatus,
+  getUnauthorizedTregStatus,
+  validateTregBaseUrl,
+} from './treg';
 
 const configuredEnv: ServerEnv = {
   NODE_ENV: 'test',
@@ -257,5 +264,33 @@ describe('server treg connector', () => {
         )
       ).status,
     ).toBe('upstreamError');
+  });
+
+  it('fails closed on web operator authorization and avoids disclosing TREG_TOKEN presence', () => {
+    const operatorSecret = 's'.repeat(32);
+    const authedEnv: ServerEnv = {
+      ...configuredEnv,
+      SERVER_SESSION_SECRET: operatorSecret,
+    };
+
+    expect(authorizeTregWebOperator(`Bearer ${operatorSecret}`, configuredEnv)).toBe(false);
+    expect(authorizeTregWebOperator(undefined, authedEnv)).toBe(false);
+    expect(authorizeTregWebOperator(`Basic ${operatorSecret}`, authedEnv)).toBe(false);
+    expect(authorizeTregWebOperator(`Bearer ${'x'.repeat(32)}`, authedEnv)).toBe(false);
+    expect(authorizeTregWebOperator(`Bearer ${operatorSecret}x`, authedEnv)).toBe(false);
+    expect(authorizeTregWebOperator(`Bearer ${operatorSecret}`, authedEnv)).toBe(true);
+
+    const unauthorizedStatus = getUnauthorizedTregStatus(authedEnv);
+    expect(unauthorizedStatus.configured).toBe(false);
+    expect(unauthorizedStatus.baseUrl).toBe('https://treg.to');
+    expect(unauthorizedStatus.note).not.toMatch(/TREG_TOKEN/);
+    expect(unauthorizedStatus.note).toMatch(/authenticated operator/i);
+
+    const blocked = buildPolicyBlockedWebResponse('peopleSearch');
+    expect(blocked.ok).toBe(false);
+    expect(blocked.status).toBe('policyBlocked');
+    expect(blocked.operation).toBe('peopleSearch');
+    expect(blocked.epistemicStatus).toBe('reported');
+    expect(blocked.requiresHumanReview).toBe(true);
   });
 });

@@ -85,6 +85,63 @@ export function getTregConnectorStatus(envOverride?: ServerEnv): TregConnectorSt
   };
 }
 
+function constantTimeEqual(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const left = enc.encode(a);
+  const right = enc.encode(b);
+  const maxLen = Math.max(left.length, right.length);
+  let diff = left.length ^ right.length;
+  for (let i = 0; i < maxLen; i += 1) {
+    diff |= (left[i] ?? 0) ^ (right[i] ?? 0);
+  }
+  return diff === 0;
+}
+
+/** Fail-closed operator authorization for web-hosted paid treg lookups. */
+export function authorizeTregWebOperator(
+  authorizationHeader: string | undefined,
+  envOverride?: ServerEnv,
+): boolean {
+  const env = envOverride ?? getServerEnv();
+  const secret = env.SERVER_SESSION_SECRET;
+  if (!secret || secret.length < 32) {
+    return false;
+  }
+  if (!authorizationHeader) {
+    return false;
+  }
+  const match = /^Bearer\s+(\S+)$/i.exec(authorizationHeader.trim());
+  const token = match?.[1];
+  if (!token) {
+    return false;
+  }
+  return constantTimeEqual(token, secret);
+}
+
+/** Neutral status returned to unauthenticated web callers without disclosing TREG_TOKEN presence. */
+export function getUnauthorizedTregStatus(envOverride?: ServerEnv): TregConnectorStatus {
+  const env = envOverride ?? getServerEnv();
+  const baseUrl = validateTregBaseUrl(env.TREG_BASE_URL);
+  return {
+    configured: false,
+    baseUrl,
+    maxCostUsd: env.TREG_MAX_COST_USD,
+    note: 'Live web OSINT lookups require an authenticated operator session. Use the local desktop workspace or configure server operator authentication.',
+  };
+}
+
+/** Policy-blocked outcome returned when a web caller lacks operator authorization. */
+export function buildPolicyBlockedWebResponse(
+  operation: TregResearchResponse['operation'],
+): TregResearchResponse {
+  return {
+    ...buildBaseResponse(operation, 'policy-gate'),
+    status: 'policyBlocked',
+    message:
+      'Live web OSINT lookups require an authenticated operator session. Configure server operator authentication or use the local desktop workspace.',
+  };
+}
+
 function redactTeamErrorMessage(status: number, errorCode: string | null): string {
   if (errorCode === 'route_max_cost') {
     return 'Lookup stopped before execution because the estimated cost exceeded the configured per-call cap.';
