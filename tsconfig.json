@@ -6,11 +6,22 @@
     "scripts/**/*.mjs",
     "e2e/**/*.ts",
     "vite.config.ts",
+    "vite.desktop.config.ts",
     "vitest.config.ts",
     "playwright.config.ts",
     "knip.config.ts"
   ],
-  "exclude": ["node_modules", ".output", "dist", "coverage", "test-results", "playwright-report"],
+  "exclude": [
+    "node_modules",
+    ".output",
+    "dist",
+    "dist-desktop",
+    "target",
+    "src-tauri",
+    "coverage",
+    "test-results",
+    "playwright-report"
+  ],
   "compilerOptions": {
     "target": "ES2022",
     "lib": ["ES2022", "DOM", "DOM.Iterable"],

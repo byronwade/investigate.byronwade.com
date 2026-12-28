@@ -1,0 +1,27 @@
+[package]
+name = "investigate-media"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+investigate-core.workspace = true
+investigate-ocr.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+image.workspace = true
+kamadak-exif.workspace = true
+lopdf.workspace = true
+calamine.workspace = true
+zip.workspace = true
+quick-xml.workspace = true
+regex.workspace = true
+chrono.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

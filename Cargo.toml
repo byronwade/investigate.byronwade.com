@@ -1,0 +1,74 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/investigate-core",
+  "crates/investigate-storage",
+  "crates/investigate-ocr",
+  "crates/investigate-media",
+  "crates/investigate-harness",
+  "src-tauri",
+]
+
+[workspace.package]
+edition = "2021"
+version = "0.1.0"
+license = "MIT"
+rust-version = "1.97"
+
+[workspace.dependencies]
+# Internal crates
+investigate-core = { path = "crates/investigate-core" }
+investigate-storage = { path = "crates/investigate-storage" }
+investigate-ocr = { path = "crates/investigate-ocr" }
+investigate-media = { path = "crates/investigate-media" }
+investigate-harness = { path = "crates/investigate-harness" }
+
+# Core runtime & serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2.0.25"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter", "json"] }
+tokio = { version = "1.55.1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "fs", "io-util"] }
+rayon = "1.12.0"
+uuid = { version = "1.30.0", features = ["v4", "serde"] }
+chrono = { version = "0.4.46", features = ["serde"] }
+regex = "1.13.2"
+hex = "0.4.3"
+base64 = "0.23.1"
+
+# Storage, hashing, search
+rusqlite = { version = "0.44.0", default-features = false, features = ["bundled", "chrono", "serde_json", "uuid"] }
+tantivy = "0.27.0"
+blake3 = "1.8.9"
+sha2 = "0.11.3"
+
+# Image, OCR, document intelligence
+image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp", "rayon"] }
+kamadak-exif = "0.6.2"
+lopdf = "0.48.0"
+calamine = "0.41.0"
+zip = "9.10.1"
+quick-xml = "0.43.0"
+ocrs = { version = "0.14.0", default-features = false, features = ["rten", "onnx"] }
+rten = "0.28.0"
+
+# HTTP (rustls)
+reqwest = { version = "0.12.28", default-features = false, features = ["json", "rustls-tls"] }
+
+# Testing
+tempfile = "3"
+
+[workspace.lints.rust]
+unsafe_code = "warn"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+dbg_macro = "deny"
+todo = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = 3

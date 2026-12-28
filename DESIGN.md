@@ -231,6 +231,14 @@ Product UI for the AI-led case platform (Paper design language). Spec: `docs/sup
 - Paper dumps (exact JSX): `/console/reference` and `/console/reference/$slug` (`src/features/console/screens/paper/*`, Biome-ignored)
 - Phase C plan: `docs/superpowers/plans/2026-07-31-investigation-console-phase-c.md`
 
+### Dark mode console tokens & Conversational Harness (`/workspace`)
+
+- `[data-theme='dark'] [data-surface='console']` and `.dark [data-surface='console']` in `src/features/console/styles/console.css` override `--console-*` and shadcn aliases (`--console-ground: #0c0c0e`, `--console-strip: #141418`, `--console-sidebar: #101014`, `--console-ink: #f4f4f5`, `--console-muted: #a1a1aa`, `--console-hairline: #27272a`) for WCAG 2.2 AA contrast in both light and dark modes.
+- Conversational AI Harness & Dynamic Artifact Runtime (`src/features/workspace/`, served at `/workspace` on web in honest Browser Preview mode and directly via `desktop.html` in Tauri v2):
+  - Default sidebar strictly includes New chat, Search (`⌘K`), Activity, Cases, Subjects (case-scoped), Evidence, Sources, Library, Workspaces, Recent conversations, Connections, and Settings — no permanent nav items for specialized forensic tools.
+  - Persistent tabbed right-hand `ArtifactRuntime` opens contextual `OCR Inspector`, `Photo Lab` (non-destructive sliders, redaction boxes, undo/redo), `Custody & Integrity`, `Media Probe`, and `Search Results` panes with persistent annotations and fullscreen toggle.
+  - `role="tablist"` contains only `<button role="tab">` elements; the close button lives beside annotations/fullscreen in the artifact toolbar for strict ARIA compliance.
+
 ## Extending the design system
 
 1. Add/adjust tokens in `src/styles/tokens.css` (marketing) or `src/features/console/styles/console.css` (console)

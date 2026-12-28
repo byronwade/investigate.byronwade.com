@@ -38,6 +38,8 @@ Details: [docs/architecture/overview.md](./docs/architecture/overview.md)
 - Node.js 22 LTS
 - pnpm 10.33.3+
 - Git
+- Rust `1.101.0` (pinned automatically via `rust-toolchain.toml`) + platform Tauri v2 prerequisites (for desktop builds)
+- Optional: `ffmpeg` / `ffprobe` on `PATH` for video/audio stream probing and keyframe extraction
 
 ## Quick start
 
@@ -49,7 +51,23 @@ pnpm dev
 
 Open [http://localhost:3000](http://localhost:3000).
 
+**Conversational AI Harness & Artifact Workspace:** [http://localhost:3000/workspace](http://localhost:3000/workspace) (Browser Preview mode using synthetic demo fixtures; launch the native Tauri desktop app for real BLAKE3/SHA-256 vault sealing, Windows OCR, Tantivy search, and FFprobe inspection).
+
 **Investigation Console:** [http://localhost:3000/console](http://localhost:3000/console) redirects to the command center. Agency/media/system routes live under `/console/…`; case pages under `/console/cases/$caseId/…`. Exact Paper dumps: `/console/reference`.
+
+## Native desktop app (Tauri v2 + Rust)
+
+```bash
+pnpm dev:desktop      # Vite desktop SPA dev server on :1420
+pnpm build:desktop    # Build static SPA to dist-desktop/
+pnpm tauri:dev        # Launch native Tauri v2 desktop window
+pnpm tauri:build      # Build native release installer/binary
+pnpm rust:check       # cargo check --workspace
+pnpm rust:clippy      # cargo clippy --workspace --all-targets -- -D warnings
+pnpm rust:test        # cargo test --workspace
+```
+
+On Windows hosts with limited free space on `C:`, redirect Cargo build artifacts (e.g., `$env:CARGO_TARGET_DIR='E:\tmp-cargo-target\investigate'`). See [ADR-0011](./docs/decisions/0011-tauri-rust-desktop-architecture.md).
 
 **First command for a new owner:** `pnpm install && cp .env.example .env && pnpm verify`
 

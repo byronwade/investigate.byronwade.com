@@ -1,0 +1,245 @@
+pub mod llm;
+pub mod orchestrator;
+
+pub use llm::{synthesize_with_policy, EvidenceExcerpt, SynthesisResult};
+pub use orchestrator::{HarnessOrchestrator, HarnessRunResponse, HarnessTurnRequest};
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use chrono::Utc;
+    use investigate_core::{
+        AiProviderConfig, AiProviderKind, CaseAuthContext, CustodyState, EvidenceItem, MediaKind,
+        OcrStatus, SensitivityLevel,
+    };
+    use investigate_ocr::{generate_synthetic_ocr_png, OcrRouter};
+    use investigate_storage::Storage;
+    use uuid::Uuid;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn harness_should_block_external_ai_for_restricted_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        let router = OcrRouter::new(dir.path());
+        let ctx = CaseAuthContext::local_investigator(
+            "det-1",
+            BTreeSet::from(["case-northridge-demo".to_string()]),
+        );
+
+        let cfg = AiProviderConfig {
+            provider_kind: AiProviderKind::OpenAiCompatible,
+            base_url: "https://api.example.invalid".to_string(),
+            model: "test-model".to_string(),
+            allow_external_for_non_restricted: true,
+            has_api_key: true,
+        };
+        let res = synthesize_with_policy(
+            &ctx,
+            "case-northridge-demo",
+            &cfg,
+            Some("fake-key"),
+            "summarize",
+            &[EvidenceExcerpt {
+                evidence_id: "ev-1".to_string(),
+                label: "restricted.pdf".to_string(),
+                sensitivity: SensitivityLevel::Restricted,
+                content: "sensitive text".to_string(),
+            }],
+            "local summary",
+        )
+        .await
+        .unwrap();
+
+        assert!(res.policy_blocked_external);
+        assert_eq!(res.provider_used, "deterministic-rust-local");
+
+        let _ = (storage, router);
+    }
+
+    #[tokio::test]
+    async fn harness_should_orchestrate_image_ocr_and_custody_verification() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        let router = OcrRouter::new(dir.path());
+        let png = generate_synthetic_ocr_png(&["CASE 2026 EXHIBIT 99"], 4);
+        let write = storage.vault.ingest_bytes(&png).unwrap();
+        let ev_id = Uuid::new_v4().to_string();
+        let now = Utc::now();
+        let item = EvidenceItem {
+            id: ev_id.clone(),
+            case_id: "case-northridge-demo".to_string(),
+            original_filename: "dock_sign.png".to_string(),
+            mime_type: "image/png".to_string(),
+            byte_size: write.byte_size,
+            blake3_hex: write.blake3_hex,
+            sha256_hex: write.sha256_hex,
+            vault_rel_path: write.rel_path,
+            media_kind: MediaKind::Image,
+            sensitivity: SensitivityLevel::Confidential,
+            custody_state: CustodyState::Sealed,
+            collected_at: now,
+            collected_by: "det-1".to_string(),
+            source_attribution: "synthetic test".to_string(),
+            metadata_json: serde_json::json!({}),
+            perceptual_hash: None,
+            ocr_status: OcrStatus::NotRun,
+            is_synthetic_demo: true,
+            created_at: now,
+        };
+        storage.db.insert_evidence(&item).unwrap();
+
+        let orch = HarnessOrchestrator::new(storage.clone(), router);
+        let ctx = CaseAuthContext::local_investigator(
+            "det-1",
+            BTreeSet::from(["case-northridge-demo".to_string()]),
+        );
+        let mut progress_count = 0_usize;
+        let attached = vec![ev_id];
+        let provider_cfg = AiProviderConfig::default();
+        let resp = orch
+            .run_turn(
+                &HarnessTurnRequest {
+                    ctx: &ctx,
+                    case_id: "case-northridge-demo",
+                    conversation_id: "convo-demo-1",
+                    prompt: "Read text and verify integrity hash",
+                    attached_evidence_ids: &attached,
+                    provider_config: &provider_cfg,
+                    api_key: None,
+                },
+                |_| {
+                    progress_count += 1;
+                },
+            )
+            .await
+            .unwrap();
+
+        assert!(progress_count >= 3);
+        assert!(!resp.opened_artifacts.is_empty());
+        assert!(resp
+            .opened_artifacts
+            .iter()
+            .any(|a| a.kind == investigate_core::ArtifactKind::CustodyVault));
+    }
+
+    #[test]
+    fn llm_transport_should_reject_cleartext_api_key_for_remote_hosts() {
+        assert!(llm::check_api_key_transport("http://api.example.com", Some("sk-test")).is_err());
+        assert!(llm::check_api_key_transport("https://api.example.com", Some("sk-test")).is_ok());
+        assert!(llm::check_api_key_transport("http://127.0.0.1:11434", Some("sk-local")).is_ok());
+        assert!(llm::check_api_key_transport("http://localhost:8080", Some("sk-local")).is_ok());
+        assert!(llm::check_api_key_transport("http://api.example.com", None).is_ok());
+    }
+
+    #[tokio::test]
+    async fn harness_should_reject_cross_case_conversation_and_biometric_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        let router = OcrRouter::new(dir.path());
+        let now = Utc::now();
+
+        storage
+            .db
+            .create_case(&investigate_core::CaseRecord {
+                id: "case-other".to_string(),
+                number: "NR-OTHER".to_string(),
+                title: "Other Case".to_string(),
+                description: String::new(),
+                case_type: "Test".to_string(),
+                status: investigate_core::CaseStatus::Open,
+                sensitivity: SensitivityLevel::Restricted,
+                authorization_scope: "other".to_string(),
+                is_synthetic_demo: true,
+                lead_investigator: "det-2".to_string(),
+                created_at: now,
+                updated_at: now,
+            })
+            .unwrap();
+        storage
+            .db
+            .create_conversation(&investigate_core::ConversationRecord {
+                id: "convo-other".to_string(),
+                case_id: "case-other".to_string(),
+                title: "Other".to_string(),
+                created_at: now,
+                updated_at: now,
+            })
+            .unwrap();
+
+        let orch = HarnessOrchestrator::new(storage.clone(), router);
+        let ctx = CaseAuthContext::local_investigator(
+            "det-1",
+            BTreeSet::from(["case-northridge-demo".to_string()]),
+        );
+        let cfg = AiProviderConfig::default();
+        let mismatch = orch
+            .run_turn(
+                &HarnessTurnRequest {
+                    ctx: &ctx,
+                    case_id: "case-northridge-demo",
+                    conversation_id: "convo-other",
+                    prompt: "read",
+                    attached_evidence_ids: &[],
+                    provider_config: &cfg,
+                    api_key: None,
+                },
+                |_| {},
+            )
+            .await;
+        assert!(matches!(
+            mismatch,
+            Err(investigate_core::CoreError::Unauthorized(_))
+        ));
+
+        let bio_id = Uuid::new_v4().to_string();
+        let write = storage.vault.ingest_bytes(b"biometric-test").unwrap();
+        storage
+            .db
+            .insert_evidence(&EvidenceItem {
+                id: bio_id.clone(),
+                case_id: "case-northridge-demo".to_string(),
+                original_filename: "bio.png".to_string(),
+                mime_type: "image/png".to_string(),
+                byte_size: write.byte_size,
+                blake3_hex: write.blake3_hex,
+                sha256_hex: write.sha256_hex,
+                vault_rel_path: write.rel_path,
+                media_kind: MediaKind::Image,
+                sensitivity: SensitivityLevel::BiometricRestricted,
+                custody_state: CustodyState::Sealed,
+                collected_at: now,
+                collected_by: "det-1".to_string(),
+                source_attribution: "test".to_string(),
+                metadata_json: serde_json::json!({}),
+                perceptual_hash: None,
+                ocr_status: OcrStatus::NotRun,
+                is_synthetic_demo: true,
+                created_at: now,
+            })
+            .unwrap();
+
+        let attached = vec![bio_id];
+        let bio_denied = orch
+            .run_turn(
+                &HarnessTurnRequest {
+                    ctx: &ctx,
+                    case_id: "case-northridge-demo",
+                    conversation_id: "convo-demo-1",
+                    prompt: "inspect",
+                    attached_evidence_ids: &attached,
+                    provider_config: &cfg,
+                    api_key: None,
+                },
+                |_| {},
+            )
+            .await;
+        assert!(matches!(
+            bio_denied,
+            Err(investigate_core::CoreError::Unauthorized(_))
+        ));
+    }
+}

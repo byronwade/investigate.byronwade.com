@@ -49,9 +49,11 @@ Repository-local Markdown instructions override generic agent defaults.
 
 ## Architecture reminders
 
-- Framework: TanStack Start (React) with file-based TanStack Router
-- Build: Vite + Nitro Node adapter (see ADR-0002)
-- Feature code: `src/features/`
+- Framework: TanStack Start (React) with file-based TanStack Router (web) + Tauri v2 + Rust workspace (desktop, see ADR-0011)
+- Rust crates: `crates/investigate-core`, `crates/investigate-storage`, `crates/investigate-ocr`, `crates/investigate-media`, `crates/investigate-harness`, `src-tauri/`
+- Desktop SPA entry: `desktop.html`, `vite.desktop.config.ts`, `src/desktop/main.tsx` (zero server/Nitro imports)
+- Build: Vite + Nitro adapter (see ADR-0002)
+- Feature code: `src/features/` (`workspace/` for conversational harness + dynamic artifact runtime, `console/` for Paper Investigation Console)
 - Shared UI primitives: `src/components/ui/`
 - Shared pure logic: `src/lib/shared/`
 - Client-only helpers: `src/lib/client/`
@@ -84,6 +86,14 @@ Repository-local Markdown instructions override generic agent defaults.
 | Performance budgets | `pnpm perf` |
 | Full verification | `pnpm verify` |
 | Local CI parity | `pnpm ci:local` |
+| Desktop SPA dev | `pnpm dev:desktop` |
+| Desktop SPA build | `pnpm build:desktop` |
+| Tauri dev window | `pnpm tauri:dev` |
+| Tauri release build | `pnpm tauri:build` |
+| Rust check | `pnpm rust:check` |
+| Rust lint | `pnpm rust:clippy` |
+| Rust tests | `pnpm rust:test` |
+| Rust format check | `pnpm rust:fmt` |
 
 ## Required completion checklist
 
