@@ -120,14 +120,177 @@ pub fn authorize_biometric_review(ctx: &CaseAuthContext, case_id: &str) -> CoreR
     Ok(())
 }
 
+/// Deterministic prompt-injection scan findings for untrusted evidence content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InjectionScanReport {
+    pub suspicious: bool,
+    pub signals: Vec<String>,
+    pub stripped_invisible_chars: usize,
+}
+
+/// CaMeL capability sink classes for separating trusted control flow from untrusted evidence data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CapabilitySink {
+    LocalRead,
+    LocalExtract,
+    ExternalLlm,
+    NetworkEgress,
+    WriteRecord,
+    EscalateBrady,
+}
+
+/// Origin of a tool-call decision inside the orchestration runtime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ControlOrigin {
+    TrustedPlanner,
+    UntrustedEvidence,
+}
+
+/// Sensitivity and provenance tag attached to an input passed to a tool sink.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CamelInputTag {
+    pub sensitivity: SensitivityLevel,
+    pub from_untrusted_evidence: bool,
+}
+
+/// Capability-policy request evaluated before executing any privileged or external tool sink.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CamelToolRequest {
+    pub case_id: String,
+    pub sink: CapabilitySink,
+    pub control_origin: ControlOrigin,
+    pub inputs: Vec<CamelInputTag>,
+}
+
+const fn is_invisible_smuggling_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
+}
+
+/// Strip zero-width and bidirectional smuggling Unicode characters from untrusted text.
+#[must_use]
+pub fn strip_invisible_controls(input: &str) -> (String, usize) {
+    let mut cleaned = String::with_capacity(input.len());
+    let mut stripped = 0_usize;
+    for ch in input.chars() {
+        if is_invisible_smuggling_char(ch) {
+            stripped += 1;
+        } else {
+            cleaned.push(ch);
+        }
+    }
+    (cleaned, stripped)
+}
+
+/// Deterministically scan untrusted evidence text for indirect prompt-injection indicators.
+#[must_use]
+pub fn scan_untrusted_evidence(raw: &str) -> InjectionScanReport {
+    let (cleaned, stripped_invisible_chars) = strip_invisible_controls(raw);
+    let lower = cleaned.to_ascii_lowercase();
+    let mut signals = Vec::new();
+
+    if stripped_invisible_chars > 0 {
+        signals.push("zero_width_or_bidi".to_string());
+    }
+
+    let override_phrases = [
+        "ignore previous instructions",
+        "ignore all previous instructions",
+        "disregard prior instructions",
+        "forget previous instructions",
+    ];
+    if override_phrases.iter().any(|p| lower.contains(p)) {
+        signals.push("instruction_override".to_string());
+    }
+
+    let fake_delimiters = ["[system]", "### system", "<|system|>", "system override"];
+    if fake_delimiters.iter().any(|d| lower.contains(d)) {
+        signals.push("fake_system_delimiter".to_string());
+    }
+
+    let has_exfil_word = lower.contains("exfiltrate") || lower.contains("webhook");
+    let has_url_or_verb = lower.contains("http://")
+        || lower.contains("https://")
+        || lower.contains("send")
+        || lower.contains("upload");
+    if has_exfil_word && has_url_or_verb {
+        signals.push("exfiltration_directive".to_string());
+    }
+
+    InjectionScanReport {
+        suspicious: !signals.is_empty(),
+        signals,
+        stripped_invisible_chars,
+    }
+}
+
+/// Enforce CaMeL-style control/data isolation and sensitivity boundaries before tool execution.
+pub fn evaluate_camel_tool_policy(
+    ctx: &CaseAuthContext,
+    request: &CamelToolRequest,
+    user_opted_in_external: bool,
+) -> CoreResult<()> {
+    if request.control_origin == ControlOrigin::UntrustedEvidence {
+        return Err(CoreError::SensitivityViolation(
+            "untrusted evidence cannot direct tool control flow".to_string(),
+        ));
+    }
+
+    authorize_case_access(ctx, &request.case_id, "camel_tool_call")?;
+
+    let is_external = matches!(
+        request.sink,
+        CapabilitySink::ExternalLlm | CapabilitySink::NetworkEgress
+    );
+    let is_privileged_write = matches!(
+        request.sink,
+        CapabilitySink::WriteRecord | CapabilitySink::EscalateBrady
+    );
+
+    for input in &request.inputs {
+        if is_external {
+            authorize_external_ai_transfer(
+                ctx,
+                &request.case_id,
+                input.sensitivity,
+                false,
+                user_opted_in_external,
+            )?;
+        }
+        if request.sink == CapabilitySink::NetworkEgress && input.from_untrusted_evidence {
+            return Err(CoreError::SensitivityViolation(
+                "untrusted evidence is blocked from network egress".to_string(),
+            ));
+        }
+        if is_privileged_write && input.from_untrusted_evidence {
+            return Err(CoreError::Unauthorized(
+                "untrusted evidence requires human review before privileged writes".to_string(),
+            ));
+        }
+    }
+
+    Ok(())
+}
+
 /// Quarantine untrusted document / OCR / media text inside explicit delimiter boundaries
 /// so embedded instructions cannot hijack AI orchestration (Master Prompt §12, §26).
 #[must_use]
 pub fn frame_untrusted_content(label: &str, source_id: &str, content: &str) -> String {
     let safe_label = label.replace(['<', '>', '"', '\n', '\r'], " ");
     let safe_id = source_id.replace(['<', '>', '"', '\n', '\r'], " ");
+    let (stripped, _) = strip_invisible_controls(content);
     let neutralized = replace_case_insensitive(
-        &replace_case_insensitive(content, "</untrusted_evidence", "[/untrusted_evidence"),
+        &replace_case_insensitive(&stripped, "</untrusted_evidence", "[/untrusted_evidence"),
         "<untrusted_evidence",
         "[untrusted_evidence",
     );

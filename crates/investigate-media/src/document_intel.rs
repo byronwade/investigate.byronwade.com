@@ -1,7 +1,10 @@
+use std::collections::BTreeSet;
 use std::io::{Cursor, Read};
 
 use calamine::{open_workbook_auto_from_rs, Reader};
-use investigate_core::{CoreError, CoreResult, EpistemicStatus, MediaKind, OcrPageResult};
+use investigate_core::{
+    scan_untrusted_evidence, CoreError, CoreResult, EpistemicStatus, MediaKind, OcrPageResult,
+};
 use investigate_ocr::OcrRouter;
 use quick_xml::events::Event;
 use quick_xml::Reader as XmlReader;
@@ -10,9 +13,36 @@ use serde::{Deserialize, Serialize};
 use zip::ZipArchive;
 
 const MIN_EMBEDDED_PDF_CHARS: usize = 20;
+const MIN_PRINTABLE_RATIO: f32 = 0.85;
+const MAX_REPLACEMENT_RATIO: f32 = 0.01;
+const MAX_CONTROL_RATIO: f32 = 0.02;
+const VISUAL_DIVERGENCE_THRESHOLD: f32 = 0.25;
 const MAX_TEXT_PREVIEW_BYTES: usize = 4 * 1024 * 1024;
 const MAX_DOCUMENT_INPUT_BYTES: usize = 50 * 1024 * 1024;
 const MAX_DOCX_ENTRIES: usize = 2048;
+
+/// Quality telemetry computed on a PDF page's embedded text stream.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfStreamQuality {
+    pub non_whitespace_chars: usize,
+    pub printable_ratio: f32,
+    pub replacement_char_ratio: f32,
+    pub cid_token_count: usize,
+    pub control_char_ratio: f32,
+}
+
+/// Forensic warning emitted when a PDF page's embedded stream diverges from visual content.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfPageWarning {
+    pub page_number: u32,
+    pub chosen_source: String,
+    pub flags: Vec<String>,
+    pub visual_divergence: f32,
+    pub embedded_numeric_tokens: Vec<String>,
+    pub visual_numeric_tokens: Vec<String>,
+}
 
 /// Deterministic entity hint extracted from document text (never treated as verified fact).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -33,6 +63,8 @@ pub struct DocumentExtraction {
     pub pages: Vec<OcrPageResult>,
     pub ocr_pages_run: u32,
     pub entity_hints: Vec<EntityHint>,
+    #[serde(default)]
+    pub pdf_warnings: Vec<PdfPageWarning>,
 }
 
 /// Extract text, tables, scanned-page OCR fallback, and deterministic entity hints.
@@ -49,11 +81,11 @@ pub fn extract_document(
         )));
     }
     let kind = MediaKind::from_filename_and_mime(filename, mime_type);
-    let (pages, ocr_pages_run) = match kind {
+    let (pages, ocr_pages_run, pdf_warnings) = match kind {
         MediaKind::Pdf => extract_pdf(bytes, ocr_router)?,
-        MediaKind::Document => (extract_docx(bytes)?, 0),
-        MediaKind::Spreadsheet => (extract_spreadsheet(bytes, filename)?, 0),
-        MediaKind::Text => (extract_plain_text(bytes), 0),
+        MediaKind::Document => (extract_docx(bytes)?, 0, Vec::new()),
+        MediaKind::Spreadsheet => (extract_spreadsheet(bytes, filename)?, 0, Vec::new()),
+        MediaKind::Text => (extract_plain_text(bytes), 0, Vec::new()),
         _ => {
             return Err(CoreError::Validation(format!(
                 "unsupported document modality for '{filename}'"
@@ -69,34 +101,280 @@ pub fn extract_document(
         pages,
         ocr_pages_run,
         entity_hints,
+        pdf_warnings,
     })
 }
 
-fn extract_pdf(bytes: &[u8], ocr_router: &OcrRouter) -> CoreResult<(Vec<OcrPageResult>, u32)> {
-    let embedded_pages: Vec<(u32, String)> = match lopdf::Document::load_mem(bytes) {
+/// Compute embedded PDF stream validity ratios and `cid:` glyph artifacts.
+#[must_use]
+pub fn compute_pdf_stream_quality(text: &str) -> PdfStreamQuality {
+    let mut non_whitespace_chars = 0_usize;
+    let mut printable_chars = 0_usize;
+    let mut replacement_chars = 0_usize;
+    let mut control_chars = 0_usize;
+
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            continue;
+        }
+        non_whitespace_chars += 1;
+        if ch == '\u{FFFD}' {
+            replacement_chars += 1;
+            continue;
+        }
+        let code = ch as u32;
+        if (code < 0x20 && ch != '\t' && ch != '\n' && ch != '\r') || code == 0x7F {
+            control_chars += 1;
+            continue;
+        }
+        if (0x20..=0x7E).contains(&code) || code >= 0xA0 {
+            printable_chars += 1;
+        }
+    }
+
+    let cid_token_count = Regex::new(r"(?i)cid:\d+")
+        .map(|re| re.find_iter(text).count())
+        .unwrap_or(0);
+
+    if non_whitespace_chars == 0 {
+        return PdfStreamQuality {
+            non_whitespace_chars: 0,
+            printable_ratio: 0.0,
+            replacement_char_ratio: 0.0,
+            cid_token_count,
+            control_char_ratio: 0.0,
+        };
+    }
+
+    let denom = non_whitespace_chars as f32;
+    PdfStreamQuality {
+        non_whitespace_chars,
+        printable_ratio: printable_chars as f32 / denom,
+        replacement_char_ratio: replacement_chars as f32 / denom,
+        cid_token_count,
+        control_char_ratio: control_chars as f32 / denom,
+    }
+}
+
+/// Extract normalized deduplicated currency, date, and numeric tokens (`>= 3` digits).
+#[must_use]
+pub fn extract_numeric_date_tokens(text: &str) -> Vec<String> {
+    let Ok(re) = Regex::new(
+        r"(?:\$\d{1,3}(?:,\d{3})*(?:\.\d{2})?|\$\d+(?:\.\d{2})?|\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}/\d{1,2}/\d{2,4}\b|\b\d{3,}\b)",
+    ) else {
+        return Vec::new();
+    };
+    let mut set = BTreeSet::new();
+    for m in re.find_iter(text) {
+        set.insert(m.as_str().trim().to_string());
+    }
+    set.into_iter().collect()
+}
+
+/// Compute normalized token Jaccard divergence (`0.0` identical, `1.0` disjoint).
+#[must_use]
+pub fn compute_token_jaccard_divergence(a: &str, b: &str) -> f32 {
+    let tokenize = |s: &str| -> BTreeSet<String> {
+        s.split(|c: char| {
+            !(c.is_ascii_alphanumeric() || c == '$' || c == '.' || c == '/' || c == '-')
+        })
+        .filter(|t| !t.is_empty())
+        .map(|t| t.to_ascii_lowercase())
+        .collect()
+    };
+    let set_a = tokenize(a);
+    let set_b = tokenize(b);
+    if set_a.is_empty() && set_b.is_empty() {
+        return 0.0;
+    }
+    let intersection = set_a.intersection(&set_b).count();
+    let union = set_a.len() + set_b.len() - intersection;
+    if union == 0 {
+        return 0.0;
+    }
+    1.0 - (intersection as f32 / union as f32)
+}
+
+/// Evaluate embedded PDF text against optional visual OCR text and embedded-image presence.
+/// Returns `(extraction_method, selected_text, optional_warning)`.
+#[must_use]
+pub fn evaluate_pdf_dual_layer(
+    page_number: u32,
+    embedded_text: &str,
+    visual_ocr_text: Option<&str>,
+    has_embedded_images: bool,
+) -> (String, String, Option<PdfPageWarning>) {
+    let quality = compute_pdf_stream_quality(embedded_text);
+    let scan = scan_untrusted_evidence(embedded_text);
+    let mut flags: Vec<String> = Vec::new();
+
+    let is_sparse = quality.non_whitespace_chars < MIN_EMBEDDED_PDF_CHARS;
+    if is_sparse {
+        flags.push("empty_or_sparse_stream".to_string());
+    }
+
+    let is_broken_cmap = quality.non_whitespace_chars > 0
+        && (quality.printable_ratio < MIN_PRINTABLE_RATIO
+            || quality.replacement_char_ratio > MAX_REPLACEMENT_RATIO
+            || quality.cid_token_count > 0
+            || quality.control_char_ratio > MAX_CONTROL_RATIO);
+    if is_broken_cmap {
+        flags.push("broken_tounicode_cmap".to_string());
+    }
+
+    if has_embedded_images {
+        flags.push("high_raster_coverage".to_string());
+    }
+
+    let embedded_numeric_tokens = extract_numeric_date_tokens(embedded_text);
+    let visual_numeric_tokens = visual_ocr_text
+        .map(extract_numeric_date_tokens)
+        .unwrap_or_default();
+
+    let mut visual_divergence = 0.0_f32;
+    let mut has_numeric_mismatch = false;
+    let mut has_hidden_injection = false;
+
+    if let Some(vis) = visual_ocr_text {
+        if quality.non_whitespace_chars > 0 {
+            visual_divergence = compute_token_jaccard_divergence(embedded_text, vis);
+            if embedded_numeric_tokens != visual_numeric_tokens {
+                has_numeric_mismatch = true;
+                flags.push("numeric_mismatch".to_string());
+            }
+            if visual_divergence > VISUAL_DIVERGENCE_THRESHOLD {
+                flags.push("text_layer_mismatch".to_string());
+            }
+            let vis_scan = scan_untrusted_evidence(vis);
+            if scan.suspicious && !vis_scan.suspicious {
+                has_hidden_injection = true;
+                flags.push("hidden_injection_signal".to_string());
+            }
+        }
+    } else if scan.suspicious {
+        has_hidden_injection = true;
+        flags.push("hidden_injection_signal".to_string());
+    }
+
+    // Mixed digital-header + embedded raster scan pages legitimately carry different tokens
+    // between header text and scanned body, so merge them unless stream is broken or injected.
+    let prefer_visual = is_sparse
+        || is_broken_cmap
+        || has_hidden_injection
+        || (has_numeric_mismatch && !has_embedded_images);
+
+    let (method, selected_text) = if let Some(vis) = visual_ocr_text {
+        let vis_trimmed = vis.trim();
+        let emb_trimmed = embedded_text.trim();
+        if prefer_visual && !vis_trimmed.is_empty() {
+            ("visual_ocr_preferred".to_string(), vis_trimmed.to_string())
+        } else if has_embedded_images && !vis_trimmed.is_empty() && !emb_trimmed.is_empty() {
+            (
+                "merged_dual_layer".to_string(),
+                format!("{emb_trimmed}\n{vis_trimmed}"),
+            )
+        } else {
+            ("embedded_text".to_string(), emb_trimmed.to_string())
+        }
+    } else {
+        (
+            "embedded_text".to_string(),
+            embedded_text.trim().to_string(),
+        )
+    };
+
+    let warning = if flags.is_empty() {
+        None
+    } else {
+        Some(PdfPageWarning {
+            page_number,
+            chosen_source: method.clone(),
+            flags,
+            visual_divergence,
+            embedded_numeric_tokens,
+            visual_numeric_tokens,
+        })
+    };
+
+    (method, selected_text, warning)
+}
+
+fn page_has_embedded_images(doc: &lopdf::Document, page_id: lopdf::ObjectId) -> bool {
+    let Ok((Some(resources), _)) = doc.get_page_resources(page_id) else {
+        return false;
+    };
+    let Ok(xobj_obj) = resources.get(b"XObject") else {
+        return false;
+    };
+    let resolved_dict = match xobj_obj {
+        lopdf::Object::Dictionary(d) => Some(d),
+        lopdf::Object::Reference(id) => doc.get_dictionary(*id).ok(),
+        _ => None,
+    };
+    let Some(xobjects) = resolved_dict else {
+        return false;
+    };
+    for (_, val) in xobjects.iter() {
+        let stream_dict = match val {
+            lopdf::Object::Stream(s) => Some(&s.dict),
+            lopdf::Object::Reference(id) => match doc.get_object(*id) {
+                Ok(lopdf::Object::Stream(s)) => Some(&s.dict),
+                Ok(lopdf::Object::Dictionary(d)) => Some(d),
+                _ => None,
+            },
+            lopdf::Object::Dictionary(d) => Some(d),
+            _ => None,
+        };
+        if let Some(d) = stream_dict {
+            if let Ok(subtype) = d.get(b"Subtype").and_then(lopdf::Object::as_name) {
+                if subtype == b"Image" {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn extract_pdf(
+    bytes: &[u8],
+    ocr_router: &OcrRouter,
+) -> CoreResult<(Vec<OcrPageResult>, u32, Vec<PdfPageWarning>)> {
+    let embedded_pages: Vec<(u32, String, bool)> = match lopdf::Document::load_mem(bytes) {
         Ok(doc) => {
-            let mut page_nums: Vec<u32> = doc.get_pages().keys().copied().collect();
-            page_nums.sort_unstable();
-            page_nums
+            let mut entries: Vec<(u32, lopdf::ObjectId)> = doc.get_pages().into_iter().collect();
+            entries.sort_by_key(|(p, _)| *p);
+            entries
                 .into_iter()
-                .map(|p| {
+                .map(|(p, page_id)| {
                     let text = doc.extract_text(&[p]).unwrap_or_default();
-                    (p, text)
+                    let has_img = page_has_embedded_images(&doc, page_id);
+                    (p, text, has_img)
                 })
                 .collect()
         }
         Err(_) => {
             let count = ocr_router.pdf_page_count(bytes).unwrap_or(1);
-            (1..=count).map(|p| (p, String::new())).collect()
+            (1..=count).map(|p| (p, String::new(), true)).collect()
         }
     };
 
     let mut pages = Vec::with_capacity(embedded_pages.len());
+    let mut warnings = Vec::new();
     let mut ocr_pages_run = 0_u32;
 
-    for (page_num, embedded_text) in embedded_pages {
-        let non_ws = embedded_text.chars().filter(|c| !c.is_whitespace()).count();
-        if non_ws >= MIN_EMBEDDED_PDF_CHARS {
+    for (page_num, embedded_text, has_images) in embedded_pages {
+        let quality = compute_pdf_stream_quality(&embedded_text);
+        let scan = scan_untrusted_evidence(&embedded_text);
+        let is_sparse = quality.non_whitespace_chars < MIN_EMBEDDED_PDF_CHARS;
+        let is_broken_cmap = quality.non_whitespace_chars > 0
+            && (quality.printable_ratio < MIN_PRINTABLE_RATIO
+                || quality.replacement_char_ratio > MAX_REPLACEMENT_RATIO
+                || quality.cid_token_count > 0
+                || quality.control_char_ratio > MAX_CONTROL_RATIO);
+        let needs_ocr = is_sparse || is_broken_cmap || has_images || scan.suspicious;
+
+        if !needs_ocr {
             pages.push(OcrPageResult {
                 page_number: page_num,
                 width: 0,
@@ -111,13 +389,28 @@ fn extract_pdf(bytes: &[u8], ocr_router: &OcrRouter) -> CoreResult<(Vec<OcrPageR
             continue;
         }
 
-        // Automatic OCR fallback for scanned/image-only PDF pages
         match ocr_router.recognize_pdf_page(bytes, page_num) {
-            Ok(ocr_page) => {
+            Ok(mut ocr_page) => {
                 ocr_pages_run += 1;
+                let (method, selected_text, maybe_warn) = evaluate_pdf_dual_layer(
+                    page_num,
+                    &embedded_text,
+                    Some(&ocr_page.full_text),
+                    has_images,
+                );
+                if let Some(w) = maybe_warn {
+                    warnings.push(w);
+                }
+                ocr_page.extraction_method = method;
+                ocr_page.full_text = selected_text;
                 pages.push(ocr_page);
             }
             Err(_) => {
+                let (_, selected_text, maybe_warn) =
+                    evaluate_pdf_dual_layer(page_num, &embedded_text, None, has_images);
+                if let Some(w) = maybe_warn {
+                    warnings.push(w);
+                }
                 pages.push(OcrPageResult {
                     page_number: page_num,
                     width: 0,
@@ -126,14 +419,14 @@ fn extract_pdf(bytes: &[u8], ocr_router: &OcrRouter) -> CoreResult<(Vec<OcrPageR
                     extraction_method: "ocr_unavailable".to_string(),
                     duration_ms: 0,
                     text_angle_deg: None,
-                    full_text: embedded_text.trim().to_string(),
+                    full_text: selected_text,
                     lines: Vec::new(),
                 });
             }
         }
     }
 
-    Ok((pages, ocr_pages_run))
+    Ok((pages, ocr_pages_run, warnings))
 }
 
 fn extract_docx(bytes: &[u8]) -> CoreResult<Vec<OcrPageResult>> {

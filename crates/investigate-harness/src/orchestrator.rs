@@ -1,14 +1,16 @@
+use std::collections::BTreeSet;
 use std::time::Instant;
 
 use chrono::Utc;
 use investigate_core::{
-    authorize_biometric_review, authorize_case_access, AiProviderConfig, ArtifactKind,
-    CaseAuthContext, ChatMessage, CoreError, CoreResult, EpistemicStatus, ExecutionStep,
-    FindingRecord, MediaKind, OcrDocumentResult, OcrStatus, ProgressEvent, SensitivityLevel,
-    WorkspaceArtifact,
+    authorize_biometric_review, authorize_case_access, scan_untrusted_evidence, AiProviderConfig,
+    ArtifactKind, CaseAuthContext, ChatMessage, CoreError, CoreResult, EpistemicStatus,
+    ExecutionStep, FindingRecord, MediaKind, OcrDocumentResult, OcrStatus, ProgressEvent,
+    SensitivityLevel, WorkspaceArtifact,
 };
 use investigate_media::{extract_document, inspect_image, probe_media};
 use investigate_ocr::OcrRouter;
+use investigate_storage::SearchAuthFilter;
 use investigate_storage::Storage;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -266,11 +268,13 @@ impl HarnessOrchestrator {
                             completed_at: Utc::now(),
                         };
                         let _ = self.storage.db.save_ocr_result(&ocr_doc);
-                        let _ = self.storage.search.index_ocr_pages(
+                        let _ = self.storage.search.index_ocr_pages_with_policy(
                             case_id,
                             &item.id,
                             &item.original_filename,
                             &item.source_attribution,
+                            item.sensitivity,
+                            false,
                             &ocr_doc.pages,
                         );
                         let _ = self.storage.db.update_evidence_analysis(
@@ -357,11 +361,13 @@ impl HarnessOrchestrator {
                             completed_at: Utc::now(),
                         };
                         let _ = self.storage.db.save_ocr_result(&ocr_doc);
-                        let _ = self.storage.search.index_ocr_pages(
+                        let _ = self.storage.search.index_ocr_pages_with_policy(
                             case_id,
                             &item.id,
                             &item.original_filename,
                             &item.source_attribution,
+                            item.sensitivity,
+                            false,
                             &ocr_doc.pages,
                         );
                         let _ = self.storage.db.update_evidence_analysis(
@@ -377,9 +383,10 @@ impl HarnessOrchestrator {
                             status: "done".to_string(),
                             duration_ms: ocr_doc.total_duration_ms,
                             detail: Some(format!(
-                                "{} pages, {word_count} words, {} entity hints (reported)",
+                                "{} pages, {word_count} words, {} entity hints (reported), {} pdf warnings",
                                 doc.page_count,
-                                doc.entity_hints.len()
+                                doc.entity_hints.len(),
+                                doc.pdf_warnings.len()
                             )),
                         });
                         let combined_text: String = doc
@@ -388,6 +395,58 @@ impl HarnessOrchestrator {
                             .map(|p| p.full_text.as_str())
                             .collect::<Vec<_>>()
                             .join("\n");
+                        let scan = scan_untrusted_evidence(&combined_text);
+                        if scan.suspicious {
+                            steps.push(ExecutionStep {
+                                id: Uuid::new_v4().to_string(),
+                                label: format!("Security scan alert: {}", item.original_filename),
+                                engine: "investigate-core/policy".to_string(),
+                                status: "done".to_string(),
+                                duration_ms: 0,
+                                detail: Some(format!(
+                                    "Injection signal(s): {}",
+                                    scan.signals.join(", ")
+                                )),
+                            });
+                            summary_lines.push(format!(
+                                "  - **Security Alert** (`{}`): suspicious prompt-injection signal(s): `{}` (quarantined).",
+                                item.original_filename,
+                                scan.signals.join(", ")
+                            ));
+                        }
+                        for warning in &doc.pdf_warnings {
+                            let is_high_risk = warning
+                                .flags
+                                .iter()
+                                .any(|f| f == "numeric_mismatch" || f == "hidden_injection_signal");
+                            if is_high_risk {
+                                let finding = FindingRecord {
+                                    id: Uuid::new_v4().to_string(),
+                                    case_id: case_id.to_string(),
+                                    summary: format!(
+                                        "PDF visual/text discrepancy on {} p.{}: embedded stream diverged from visual OCR (flags: {}). Selected source: {}. Human review required before relying on extracted figures.",
+                                        item.original_filename,
+                                        warning.page_number,
+                                        warning.flags.join(", "),
+                                        warning.chosen_source
+                                    ),
+                                    epistemic_status: EpistemicStatus::Conflicting,
+                                    evidence_ids: vec![item.id.clone()],
+                                    methodology: "pdf-dual-layer-guardrail".to_string(),
+                                    created_by: ctx.actor_id.clone(),
+                                    requires_human_review: true,
+                                    created_at: now,
+                                };
+                                let _ = self.storage.db.insert_finding(&finding);
+                                summary_lines.push(format!(
+                                    "  - **Conflicting PDF Layer** (`{}` p.{}): flags `{}` -> preferred `{}`.",
+                                    item.original_filename,
+                                    warning.page_number,
+                                    warning.flags.join(", "),
+                                    warning.chosen_source
+                                ));
+                            }
+                        }
                         excerpts.push(EvidenceExcerpt {
                             evidence_id: item.id.clone(),
                             label: item.original_filename.clone(),
@@ -395,12 +454,13 @@ impl HarnessOrchestrator {
                             content: combined_text,
                         });
                         summary_lines.push(format!(
-                            "- **{}** [{}]: {} page(s), {word_count} words, {} OCR fallback page(s), {} deterministic entity hint(s) (tagged `reported`).",
+                            "- **{}** [{}]: {} page(s), {word_count} words, {} OCR fallback page(s), {} deterministic entity hint(s) (tagged `reported`), {} PDF warning(s).",
                             item.original_filename,
                             item.media_kind.as_str(),
                             doc.page_count,
                             doc.ocr_pages_run,
-                            doc.entity_hints.len()
+                            doc.entity_hints.len(),
+                            doc.pdf_warnings.len()
                         ));
                         let art = WorkspaceArtifact {
                             id: format!("ocr-{}", item.id),
@@ -411,6 +471,7 @@ impl HarnessOrchestrator {
                             payload_json: serde_json::json!({
                                 "ocr": ocr_doc,
                                 "entityHints": doc.entity_hints,
+                                "pdfWarnings": doc.pdf_warnings,
                             }),
                             created_at: now,
                             updated_at: now,
@@ -540,7 +601,20 @@ impl HarnessOrchestrator {
             message: "Querying case Tantivy full-text index".to_string(),
             done: false,
         });
-        let search_resp = self.storage.search.search(Some(case_id), prompt, 12)?;
+        let search_filter = SearchAuthFilter {
+            authorized_case_ids: BTreeSet::from([case_id.to_string()]),
+            max_sensitivity_rank: if ctx.biometric_authorized {
+                SensitivityLevel::BiometricRestricted.rank()
+            } else {
+                SensitivityLevel::Restricted.rank()
+            },
+            allow_court_sealed: false,
+            required_policy_epoch: None,
+        };
+        let search_resp = self
+            .storage
+            .search
+            .search_authorized(&search_filter, prompt, 12)?;
         if search_resp.total_hits > 0 {
             steps.push(ExecutionStep {
                 id: Uuid::new_v4().to_string(),

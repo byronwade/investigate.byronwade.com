@@ -20,7 +20,7 @@ use investigate_media::{
 };
 use investigate_ocr::{OcrBenchmarkResult, OcrEngineStatus};
 use investigate_storage::{
-    ChainVerificationResult, CustodyManifest, IntegrityCheckItem, SearchResponse,
+    ChainVerificationResult, CustodyManifest, IntegrityCheckItem, SearchAuthFilter, SearchResponse,
 };
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
@@ -404,11 +404,13 @@ pub async fn ingest_evidence_files(
                                 completed_at: Utc::now(),
                             };
                             let _ = storage.db.save_ocr_result(&ocr_doc);
-                            let _ = storage.search.index_ocr_pages(
+                            let _ = storage.search.index_ocr_pages_with_policy(
                                 &case_id,
                                 &ev_id,
                                 &filename,
                                 &source,
+                                item.sensitivity,
+                                false,
                                 &ocr_doc.pages,
                             );
                             item.ocr_status = OcrStatus::Completed;
@@ -445,11 +447,13 @@ pub async fn ingest_evidence_files(
                                 completed_at: Utc::now(),
                             };
                             let _ = storage.db.save_ocr_result(&ocr_doc);
-                            let _ = storage.search.index_ocr_pages(
+                            let _ = storage.search.index_ocr_pages_with_policy(
                                 &case_id,
                                 &ev_id,
                                 &filename,
                                 &source,
+                                item.sensitivity,
+                                false,
                                 &ocr_doc.pages,
                             );
                             item.ocr_status = OcrStatus::Completed;
@@ -597,11 +601,13 @@ pub async fn run_batch_ocr(
                 completed_at: Utc::now(),
             };
             storage.db.save_ocr_result(&doc).map_err(map_err)?;
-            let _ = storage.search.index_ocr_pages(
+            let _ = storage.search.index_ocr_pages_with_policy(
                 &case_id,
                 eid,
                 &item.original_filename,
                 &item.source_attribution,
+                item.sensitivity,
+                false,
                 &doc.pages,
             );
             let _ = storage.db.update_evidence_analysis(
@@ -1027,20 +1033,28 @@ pub fn search_case_index(
     limit: Option<usize>,
 ) -> Result<SearchResponse, String> {
     let ctx = state.current_auth()?;
-    if let Some(ref cid) = case_id {
+    let authorized_case_ids = if let Some(ref cid) = case_id {
         authorize_case_access(&ctx, cid, "search").map_err(map_err)?;
-    }
-    let mut resp = state
+        std::collections::BTreeSet::from([cid.clone()])
+    } else {
+        ctx.authorized_case_ids.clone()
+    };
+    let max_sensitivity_rank = if ctx.biometric_authorized {
+        SensitivityLevel::BiometricRestricted.rank()
+    } else {
+        SensitivityLevel::Restricted.rank()
+    };
+    let filter = SearchAuthFilter {
+        authorized_case_ids,
+        max_sensitivity_rank,
+        allow_court_sealed: false,
+        required_policy_epoch: None,
+    };
+    state
         .storage
         .search
-        .search(case_id.as_deref(), &query, limit.unwrap_or(25))
-        .map_err(map_err)?;
-    if case_id.is_none() {
-        resp.hits
-            .retain(|hit| ctx.authorized_case_ids.contains(&hit.case_id));
-        resp.total_hits = resp.hits.len();
-    }
-    Ok(resp)
+        .search_authorized(&filter, &query, limit.unwrap_or(25))
+        .map_err(map_err)
 }
 
 #[tauri::command]

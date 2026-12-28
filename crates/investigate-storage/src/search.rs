@@ -1,14 +1,24 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::ops::Bound;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 
-use investigate_core::{CoreError, CoreResult, OcrPageResult};
+use investigate_core::{CoreError, CoreResult, OcrPageResult, SensitivityLevel};
 use serde::{Deserialize, Serialize};
 use tantivy::collector::TopDocs;
-use tantivy::query::{BooleanQuery, Occur, QueryParser, TermQuery};
-use tantivy::schema::{Field, IndexRecordOption, Schema, Value, FAST, STORED, STRING, TEXT};
-use tantivy::{doc, Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, Term};
+use tantivy::query::{BooleanQuery, Occur, Query, QueryParser, RangeQuery, TermQuery};
+use tantivy::schema::{
+    Field, IndexRecordOption, Schema, Value, FAST, INDEXED, STORED, STRING, TEXT,
+};
+use tantivy::{
+    doc, DocAddress, Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, Term,
+};
+
+const RRF_K: f32 = 60.0;
+const EXACT_ID_RRF_BOOST: f32 = 0.25;
 
 /// Borrowed document payload for indexing a single text item into Tantivy.
 #[derive(Debug, Clone, Copy)]
@@ -21,6 +31,15 @@ pub struct IndexDocument<'a> {
     pub body: &'a str,
     pub page_number: u64,
     pub source_label: &'a str,
+}
+
+/// Mandatory pre-scoring ACL predicate enforced directly inside Tantivy before ranking.
+#[derive(Debug, Clone)]
+pub struct SearchAuthFilter {
+    pub authorized_case_ids: BTreeSet<String>,
+    pub max_sensitivity_rank: u8,
+    pub allow_court_sealed: bool,
+    pub required_policy_epoch: Option<u64>,
 }
 
 /// Full-text search hit returned by Tantivy.
@@ -48,11 +67,74 @@ pub struct SearchResponse {
     pub hits: Vec<SearchHit>,
 }
 
-/// Incremental full-text index powered by Tantivy.
+/// Extract normalized uppercase exact identifiers (case/warrant/evidence/invoice/statute codes)
+/// so hyphenated and alphanumeric codes never lose precision to prose stemming.
+#[must_use]
+pub fn extract_exact_identifiers(text: &str) -> Vec<String> {
+    let mut ids = BTreeSet::new();
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0_usize;
+
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '§' {
+            i += 1;
+            while i < chars.len() && chars[i].is_whitespace() {
+                i += 1;
+            }
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '-') {
+                i += 1;
+            }
+            if i > start {
+                let code: String = chars[start..i].iter().collect();
+                if code.chars().any(|c| c.is_ascii_digit()) {
+                    ids.insert(format!("§{}", code.to_ascii_uppercase()));
+                }
+            }
+            continue;
+        }
+        if ch == '#' {
+            i += 1;
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '-') {
+                i += 1;
+            }
+            if i > start {
+                let code: String = chars[start..i].iter().collect();
+                if code.chars().any(|c| c.is_ascii_digit()) {
+                    ids.insert(format!("#{}", code.to_ascii_uppercase()));
+                }
+            }
+            continue;
+        }
+        if ch.is_ascii_alphanumeric() {
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '-') {
+                i += 1;
+            }
+            let raw: String = chars[start..i].iter().collect();
+            let token = raw.trim_matches('-');
+            let has_digit = token.chars().any(|c| c.is_ascii_digit());
+            let has_letter = token.chars().any(|c| c.is_ascii_alphabetic());
+            let has_hyphen = token.contains('-');
+            if token.len() >= 3 && has_digit && (has_hyphen || has_letter) {
+                ids.insert(token.to_ascii_uppercase());
+            }
+            continue;
+        }
+        i += 1;
+    }
+
+    ids.into_iter().collect()
+}
+
+/// Incremental full-text index powered by Tantivy with pre-filtered ACL + exact-ID RRF fusion.
 pub struct SearchIndex {
     index: Index,
     reader: IndexReader,
     writer: Mutex<IndexWriter>,
+    policy_epoch: AtomicU64,
     f_doc_id: Field,
     f_case_id: Field,
     f_evidence_id: Field,
@@ -61,29 +143,96 @@ pub struct SearchIndex {
     f_body: Field,
     f_page_number: Field,
     f_source_label: Field,
+    f_exact_ids: Field,
+    f_sensitivity_rank: Field,
+    f_court_sealed: Field,
+}
+
+fn build_schema() -> (
+    Schema,
+    Field,
+    Field,
+    Field,
+    Field,
+    Field,
+    Field,
+    Field,
+    Field,
+    Field,
+    Field,
+    Field,
+) {
+    let mut builder = Schema::builder();
+    let f_doc_id = builder.add_text_field("doc_id", STRING | STORED);
+    let f_case_id = builder.add_text_field("case_id", STRING | STORED);
+    let f_evidence_id = builder.add_text_field("evidence_id", STRING | STORED);
+    let f_kind = builder.add_text_field("kind", STRING | STORED);
+    let f_title = builder.add_text_field("title", TEXT | STORED);
+    let f_body = builder.add_text_field("body", TEXT | STORED);
+    let f_page_number = builder.add_u64_field("page_number", STORED | FAST);
+    let f_source_label = builder.add_text_field("source_label", STRING | STORED);
+    let f_exact_ids = builder.add_text_field("exact_ids", STRING);
+    let f_sensitivity_rank = builder.add_u64_field("sensitivity_rank", INDEXED | FAST | STORED);
+    let f_court_sealed = builder.add_u64_field("court_sealed", INDEXED | FAST | STORED);
+    (
+        builder.build(),
+        f_doc_id,
+        f_case_id,
+        f_evidence_id,
+        f_kind,
+        f_title,
+        f_body,
+        f_page_number,
+        f_source_label,
+        f_exact_ids,
+        f_sensitivity_rank,
+        f_court_sealed,
+    )
 }
 
 impl SearchIndex {
     pub fn open(dir: &Path) -> CoreResult<Self> {
         fs::create_dir_all(dir)?;
-        let mut builder = Schema::builder();
-        let f_doc_id = builder.add_text_field("doc_id", STRING | STORED);
-        let f_case_id = builder.add_text_field("case_id", STRING | STORED);
-        let f_evidence_id = builder.add_text_field("evidence_id", STRING | STORED);
-        let f_kind = builder.add_text_field("kind", STRING | STORED);
-        let f_title = builder.add_text_field("title", TEXT | STORED);
-        let f_body = builder.add_text_field("body", TEXT | STORED);
-        let f_page_number = builder.add_u64_field("page_number", STORED | FAST);
-        let f_source_label = builder.add_text_field("source_label", STRING | STORED);
-        let schema = builder.build();
+        let (
+            schema,
+            f_doc_id,
+            f_case_id,
+            f_evidence_id,
+            f_kind,
+            f_title,
+            f_body,
+            f_page_number,
+            f_source_label,
+            f_exact_ids,
+            f_sensitivity_rank,
+            f_court_sealed,
+        ) = build_schema();
 
-        let index = if dir.join("meta.json").exists() {
+        let mut index = if dir.join("meta.json").exists() {
             Index::open_in_dir(dir)
                 .map_err(|e| CoreError::Internal(format!("tantivy open: {e}")))?
         } else {
-            Index::create_in_dir(dir, schema)
+            Index::create_in_dir(dir, schema.clone())
                 .map_err(|e| CoreError::Internal(format!("tantivy create: {e}")))?
         };
+
+        let existing_schema = index.schema();
+        let schema_current = existing_schema.get_field("exact_ids").is_ok()
+            && existing_schema.get_field("sensitivity_rank").is_ok()
+            && existing_schema.get_field("court_sealed").is_ok();
+        if !schema_current {
+            for entry in fs::read_dir(dir)? {
+                let entry = entry?;
+                let path = entry.path();
+                if path.is_dir() {
+                    fs::remove_dir_all(&path)?;
+                } else {
+                    fs::remove_file(&path)?;
+                }
+            }
+            index = Index::create_in_dir(dir, schema)
+                .map_err(|e| CoreError::Internal(format!("tantivy recreate: {e}")))?;
+        }
 
         let reader = index
             .reader_builder()
@@ -99,6 +248,7 @@ impl SearchIndex {
             index,
             reader,
             writer: Mutex::new(writer),
+            policy_epoch: AtomicU64::new(1),
             f_doc_id,
             f_case_id,
             f_evidence_id,
@@ -107,26 +257,54 @@ impl SearchIndex {
             f_body,
             f_page_number,
             f_source_label,
+            f_exact_ids,
+            f_sensitivity_rank,
+            f_court_sealed,
         })
     }
 
+    #[must_use]
+    pub fn policy_epoch(&self) -> u64 {
+        self.policy_epoch.load(Ordering::Acquire)
+    }
+
+    pub fn bump_policy_epoch(&self) -> u64 {
+        self.policy_epoch.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
     pub fn index_text_document(&self, item: &IndexDocument<'_>) -> CoreResult<()> {
+        self.index_text_document_with_policy(item, SensitivityLevel::Internal, false)
+    }
+
+    pub fn index_text_document_with_policy(
+        &self,
+        item: &IndexDocument<'_>,
+        sensitivity: SensitivityLevel,
+        court_sealed: bool,
+    ) -> CoreResult<()> {
         let mut writer = self
             .writer
             .lock()
             .map_err(|_| CoreError::Internal("search writer mutex poisoned".to_string()))?;
         writer.delete_term(Term::from_field_text(self.f_doc_id, item.doc_id));
+        let mut tdoc = doc!(
+            self.f_doc_id => item.doc_id,
+            self.f_case_id => item.case_id,
+            self.f_evidence_id => item.evidence_id,
+            self.f_kind => item.kind,
+            self.f_title => item.title,
+            self.f_body => item.body,
+            self.f_page_number => item.page_number,
+            self.f_source_label => item.source_label,
+            self.f_sensitivity_rank => u64::from(sensitivity.rank()),
+            self.f_court_sealed => u64::from(u8::from(court_sealed)),
+        );
+        let combined = format!("{} {}", item.title, item.body);
+        for id_tok in extract_exact_identifiers(&combined) {
+            tdoc.add_text(self.f_exact_ids, &id_tok);
+        }
         writer
-            .add_document(doc!(
-                self.f_doc_id => item.doc_id,
-                self.f_case_id => item.case_id,
-                self.f_evidence_id => item.evidence_id,
-                self.f_kind => item.kind,
-                self.f_title => item.title,
-                self.f_body => item.body,
-                self.f_page_number => item.page_number,
-                self.f_source_label => item.source_label,
-            ))
+            .add_document(tdoc)
             .map_err(|e| CoreError::Internal(format!("tantivy add doc: {e}")))?;
         writer
             .commit()
@@ -145,6 +323,28 @@ impl SearchIndex {
         source_label: &str,
         pages: &[OcrPageResult],
     ) -> CoreResult<()> {
+        self.index_ocr_pages_with_policy(
+            case_id,
+            evidence_id,
+            title,
+            source_label,
+            SensitivityLevel::Internal,
+            false,
+            pages,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn index_ocr_pages_with_policy(
+        &self,
+        case_id: &str,
+        evidence_id: &str,
+        title: &str,
+        source_label: &str,
+        sensitivity: SensitivityLevel,
+        court_sealed: bool,
+        pages: &[OcrPageResult],
+    ) -> CoreResult<()> {
         let mut writer = self
             .writer
             .lock()
@@ -152,17 +352,24 @@ impl SearchIndex {
         writer.delete_term(Term::from_field_text(self.f_evidence_id, evidence_id));
         for page in pages {
             let doc_id = format!("{evidence_id}:p{}", page.page_number);
+            let mut tdoc = doc!(
+                self.f_doc_id => doc_id,
+                self.f_case_id => case_id,
+                self.f_evidence_id => evidence_id,
+                self.f_kind => "ocr_page",
+                self.f_title => title,
+                self.f_body => page.full_text.as_str(),
+                self.f_page_number => u64::from(page.page_number),
+                self.f_source_label => source_label,
+                self.f_sensitivity_rank => u64::from(sensitivity.rank()),
+                self.f_court_sealed => u64::from(u8::from(court_sealed)),
+            );
+            let combined = format!("{title} {}", page.full_text);
+            for id_tok in extract_exact_identifiers(&combined) {
+                tdoc.add_text(self.f_exact_ids, &id_tok);
+            }
             writer
-                .add_document(doc!(
-                    self.f_doc_id => doc_id,
-                    self.f_case_id => case_id,
-                    self.f_evidence_id => evidence_id,
-                    self.f_kind => "ocr_page",
-                    self.f_title => title,
-                    self.f_body => page.full_text.as_str(),
-                    self.f_page_number => u64::from(page.page_number),
-                    self.f_source_label => source_label,
-                ))
+                .add_document(tdoc)
                 .map_err(|e| CoreError::Internal(format!("tantivy add ocr page: {e}")))?;
         }
         writer
@@ -189,13 +396,57 @@ impl SearchIndex {
         Ok(())
     }
 
-    /// Execute a case-scoped full-text search returning hits and exact latency in microseconds.
-    pub fn search(
+    fn build_acl_clause(&self, filter: &SearchAuthFilter) -> Box<dyn Query> {
+        let mut musts: Vec<(Occur, Box<dyn Query>)> = Vec::new();
+
+        if !filter.authorized_case_ids.is_empty() {
+            let case_shoulds: Vec<(Occur, Box<dyn Query>)> = filter
+                .authorized_case_ids
+                .iter()
+                .map(|cid| {
+                    let q = TermQuery::new(
+                        Term::from_field_text(self.f_case_id, cid),
+                        IndexRecordOption::Basic,
+                    );
+                    (Occur::Should, Box::new(q) as Box<dyn Query>)
+                })
+                .collect();
+            musts.push((Occur::Must, Box::new(BooleanQuery::new(case_shoulds))));
+        }
+
+        let sens_range = RangeQuery::new(
+            Bound::Included(Term::from_field_u64(self.f_sensitivity_rank, 0)),
+            Bound::Included(Term::from_field_u64(
+                self.f_sensitivity_rank,
+                u64::from(filter.max_sensitivity_rank),
+            )),
+        );
+        musts.push((Occur::Must, Box::new(sens_range)));
+
+        if !filter.allow_court_sealed {
+            let unsealed = TermQuery::new(
+                Term::from_field_u64(self.f_court_sealed, 0),
+                IndexRecordOption::Basic,
+            );
+            musts.push((Occur::Must, Box::new(unsealed)));
+        }
+
+        Box::new(BooleanQuery::new(musts))
+    }
+
+    /// Execute an ACL pre-filtered hybrid exact-ID + BM25 search fused with RRF (`k = 60`).
+    pub fn search_authorized(
         &self,
-        case_id: Option<&str>,
+        filter: &SearchAuthFilter,
         query_text: &str,
         limit: usize,
     ) -> CoreResult<SearchResponse> {
+        if let Some(expected_epoch) = filter.required_policy_epoch {
+            if expected_epoch != self.policy_epoch() {
+                return Err(CoreError::Unauthorized("stale_policy_epoch".to_string()));
+            }
+        }
+
         let trimmed = query_text.trim();
         let started = Instant::now();
         if trimmed.is_empty() {
@@ -207,27 +458,67 @@ impl SearchIndex {
             });
         }
 
+        let clamped_limit = limit.clamp(1, 200);
+        let pool_limit = (clamped_limit * 4).clamp(20, 200);
         let searcher = self.reader.searcher();
-        let parser = QueryParser::for_index(&self.index, vec![self.f_title, self.f_body]);
-        let (parsed, _) = parser.parse_query_lenient(trimmed);
+        let acl_clause = self.build_acl_clause(filter);
 
-        let effective_query: Box<dyn tantivy::query::Query> = if let Some(cid) = case_id {
-            let case_term = Term::from_field_text(self.f_case_id, cid);
-            let case_q = TermQuery::new(case_term, IndexRecordOption::Basic);
-            Box::new(BooleanQuery::new(vec![
-                (Occur::Must, Box::new(case_q)),
-                (Occur::Must, parsed),
-            ]))
+        // Lane 1: exact normalized identifier match (pre-filtered)
+        let exact_ids = extract_exact_identifiers(trimmed);
+        let exact_docs: Vec<(f32, DocAddress)> = if !exact_ids.is_empty() {
+            let id_shoulds: Vec<(Occur, Box<dyn Query>)> = exact_ids
+                .iter()
+                .map(|id_tok| {
+                    let q = TermQuery::new(
+                        Term::from_field_text(self.f_exact_ids, id_tok),
+                        IndexRecordOption::Basic,
+                    );
+                    (Occur::Should, Box::new(q) as Box<dyn Query>)
+                })
+                .collect();
+            let exact_query = BooleanQuery::new(vec![
+                (Occur::Must, acl_clause.box_clone()),
+                (Occur::Must, Box::new(BooleanQuery::new(id_shoulds))),
+            ]);
+            searcher
+                .search(
+                    &exact_query,
+                    &TopDocs::with_limit(pool_limit).order_by_score(),
+                )
+                .map_err(|e| CoreError::Internal(format!("tantivy exact search: {e}")))?
         } else {
-            parsed
+            Vec::new()
         };
 
-        let top_docs = searcher
+        // Lane 2: BM25 title + body (pre-filtered)
+        let parser = QueryParser::for_index(&self.index, vec![self.f_title, self.f_body]);
+        let (parsed, _) = parser.parse_query_lenient(trimmed);
+        let bm25_query = BooleanQuery::new(vec![(Occur::Must, acl_clause), (Occur::Must, parsed)]);
+        let bm25_docs: Vec<(f32, DocAddress)> = searcher
             .search(
-                &effective_query,
-                &TopDocs::with_limit(limit.clamp(1, 200)).order_by_score(),
+                &bm25_query,
+                &TopDocs::with_limit(pool_limit).order_by_score(),
             )
             .map_err(|e| CoreError::Internal(format!("tantivy search: {e}")))?;
+
+        // Fuse pre-filtered lanes with Reciprocal Rank Fusion (k = 60) + exact-ID boost
+        let mut fused: BTreeMap<(u32, u32), f32> = BTreeMap::new();
+        for (rank_idx, (_, addr)) in exact_docs.iter().enumerate() {
+            let key = (addr.segment_ord, addr.doc_id);
+            let entry = fused.entry(key).or_insert(0.0);
+            *entry += 1.0 / (RRF_K + (rank_idx as f32) + 1.0) + EXACT_ID_RRF_BOOST;
+        }
+        for (rank_idx, (_, addr)) in bm25_docs.iter().enumerate() {
+            let key = (addr.segment_ord, addr.doc_id);
+            let entry = fused.entry(key).or_insert(0.0);
+            *entry += 1.0 / (RRF_K + (rank_idx as f32) + 1.0);
+        }
+
+        let mut ranked: Vec<((u32, u32), f32)> = fused.into_iter().collect();
+        ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+        let total_hits = ranked.len();
+        ranked.truncate(clamped_limit);
 
         let terms: Vec<String> = trimmed
             .split_whitespace()
@@ -235,8 +526,9 @@ impl SearchIndex {
             .filter(|t| t.len() >= 2)
             .collect();
 
-        let mut hits = Vec::with_capacity(top_docs.len());
-        for (score, addr) in top_docs {
+        let mut hits = Vec::with_capacity(ranked.len());
+        for ((segment_ord, doc_id), score) in ranked {
+            let addr = DocAddress::new(segment_ord, doc_id);
             let retrieved: TantivyDocument = searcher
                 .doc(addr)
                 .map_err(|e| CoreError::Internal(format!("tantivy doc fetch: {e}")))?;
@@ -269,10 +561,30 @@ impl SearchIndex {
 
         Ok(SearchResponse {
             query: trimmed.to_string(),
-            total_hits: hits.len(),
+            total_hits,
             latency_us: started.elapsed().as_micros() as u64,
             hits,
         })
+    }
+
+    /// Execute a case-scoped full-text search returning hits and exact latency in microseconds.
+    pub fn search(
+        &self,
+        case_id: Option<&str>,
+        query_text: &str,
+        limit: usize,
+    ) -> CoreResult<SearchResponse> {
+        let authorized_case_ids = match case_id {
+            Some(cid) => BTreeSet::from([cid.to_string()]),
+            None => BTreeSet::new(),
+        };
+        let filter = SearchAuthFilter {
+            authorized_case_ids,
+            max_sensitivity_rank: SensitivityLevel::BiometricRestricted.rank(),
+            allow_court_sealed: true,
+            required_policy_epoch: None,
+        };
+        self.search_authorized(&filter, query_text, limit)
     }
 }
 

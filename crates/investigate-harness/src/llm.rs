@@ -1,8 +1,74 @@
+use std::collections::BTreeSet;
+
 use investigate_core::{
-    authorize_external_ai_transfer, frame_untrusted_content, AiProviderConfig, AiProviderKind,
-    CaseAuthContext, CoreResult, SensitivityLevel,
+    authorize_external_ai_transfer, frame_untrusted_content, scan_untrusted_evidence,
+    AiProviderConfig, AiProviderKind, CaseAuthContext, CoreResult, SensitivityLevel,
 };
 use serde::{Deserialize, Serialize};
+
+/// Deterministic verification report for bracketed `[evidence-id]` citations in LLM prose.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CitationVerificationSummary {
+    pub cited_ids: Vec<String>,
+    pub valid_ids: Vec<String>,
+    pub unverified_ids: Vec<String>,
+    pub all_verified: bool,
+}
+
+/// Inspect bracketed tokens resembling evidence IDs and flag any not present in `allowed_ids`.
+#[must_use]
+pub fn verify_bracket_citations(
+    text: &str,
+    allowed_evidence_ids: &BTreeSet<String>,
+) -> CitationVerificationSummary {
+    let allowed_lower: BTreeSet<String> = allowed_evidence_ids
+        .iter()
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+    let mut cited_set = BTreeSet::new();
+    let mut valid_set = BTreeSet::new();
+    let mut unverified_set = BTreeSet::new();
+
+    let mut rest = text;
+    while let Some(open) = rest.find('[') {
+        let after_open = &rest[open + 1..];
+        let Some(close) = after_open.find(']') else {
+            break;
+        };
+        let raw_token = after_open[..close].trim();
+        rest = &after_open[close + 1..];
+
+        if raw_token.is_empty() || raw_token.contains(' ') || raw_token.len() > 64 {
+            continue;
+        }
+        let lower = raw_token.to_ascii_lowercase();
+        let looks_like_id = allowed_lower.contains(&lower)
+            || (raw_token.contains('-') && raw_token.chars().any(|c| c.is_ascii_digit()))
+            || lower.starts_with("ev")
+            || lower.starts_with("de")
+            || lower.starts_with("tip");
+        if !looks_like_id {
+            continue;
+        }
+
+        cited_set.insert(raw_token.to_string());
+        if allowed_lower.contains(&lower) {
+            valid_set.insert(raw_token.to_string());
+        } else {
+            unverified_set.insert(raw_token.to_string());
+        }
+    }
+
+    let unverified_ids: Vec<String> = unverified_set.into_iter().collect();
+    let all_verified = unverified_ids.is_empty();
+    CitationVerificationSummary {
+        cited_ids: cited_set.into_iter().collect(),
+        valid_ids: valid_set.into_iter().collect(),
+        unverified_ids,
+        all_verified,
+    }
+}
 
 /// Excerpt passed to the synthesis layer (always tagged with sensitivity + source id).
 #[derive(Debug, Clone)]
@@ -34,12 +100,34 @@ pub async fn synthesize_with_policy(
     excerpts: &[EvidenceExcerpt],
     deterministic_summary: &str,
 ) -> CoreResult<SynthesisResult> {
+    let mut injection_alerts = Vec::new();
+    let mut allowed_evidence_ids = BTreeSet::new();
+    for ex in excerpts {
+        allowed_evidence_ids.insert(ex.evidence_id.clone());
+        let scan = scan_untrusted_evidence(&ex.content);
+        if scan.suspicious {
+            injection_alerts.push(format!("{}({})", ex.evidence_id, scan.signals.join(",")));
+        }
+    }
+    let injection_note = if injection_alerts.is_empty() {
+        None
+    } else {
+        Some(format!(
+            "Prompt-injection signals detected & stripped in untrusted evidence: {}",
+            injection_alerts.join("; ")
+        ))
+    };
+
     if config.provider_kind == AiProviderKind::DeterministicLocal {
+        let text = match &injection_note {
+            Some(note) => format!("{deterministic_summary}\n\n[Security Notice] {note}"),
+            None => deterministic_summary.to_string(),
+        };
         return Ok(SynthesisResult {
             provider_used: "deterministic-rust-local".to_string(),
             policy_blocked_external: false,
-            policy_note: None,
-            text: deterministic_summary.to_string(),
+            policy_note: injection_note,
+            text,
         });
     }
 
@@ -119,12 +207,32 @@ pub async fn synthesize_with_policy(
     };
 
     match remote_result {
-        Ok(text) if !text.trim().is_empty() => Ok(SynthesisResult {
-            provider_used: format!("{:?}:{}", config.provider_kind, config.model),
-            policy_blocked_external: false,
-            policy_note: None,
-            text,
-        }),
+        Ok(mut text) if !text.trim().is_empty() => {
+            let citation_check = verify_bracket_citations(&text, &allowed_evidence_ids);
+            let mut notes = Vec::new();
+            if let Some(note) = injection_note {
+                notes.push(note);
+            }
+            if !citation_check.all_verified {
+                let warn = format!(
+                    "Unverified citation reference(s) detected: {}",
+                    citation_check.unverified_ids.join(", ")
+                );
+                text = format!("{text}\n\n[Citation Gate Warning] {warn}");
+                notes.push(warn);
+            }
+            let policy_note = if notes.is_empty() {
+                None
+            } else {
+                Some(notes.join(" | "))
+            };
+            Ok(SynthesisResult {
+                provider_used: format!("{:?}:{}", config.provider_kind, config.model),
+                policy_blocked_external: false,
+                policy_note,
+                text,
+            })
+        }
         Ok(_) => Ok(SynthesisResult {
             provider_used: "deterministic-rust-local".to_string(),
             policy_blocked_external: false,

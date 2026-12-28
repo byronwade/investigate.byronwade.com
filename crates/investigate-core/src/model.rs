@@ -35,6 +35,17 @@ impl SensitivityLevel {
             Self::BiometricRestricted => "biometricRestricted",
         }
     }
+
+    #[must_use]
+    pub const fn rank(self) -> u8 {
+        match self {
+            Self::Public => 0,
+            Self::Internal => 1,
+            Self::Confidential => 2,
+            Self::Restricted => 3,
+            Self::BiometricRestricted => 4,
+        }
+    }
 }
 
 /// Case lifecycle state.

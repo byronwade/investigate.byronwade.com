@@ -8,7 +8,10 @@ use std::sync::Arc;
 use investigate_core::CoreResult;
 
 pub use db::{ChainVerificationResult, CustodyManifest, Database};
-pub use search::{IndexDocument, SearchHit, SearchIndex, SearchResponse};
+pub use search::{
+    extract_exact_identifiers, IndexDocument, SearchAuthFilter, SearchHit, SearchIndex,
+    SearchResponse,
+};
 pub use vault::{EvidenceVault, IntegrityCheckItem, VaultWriteResult};
 
 /// Unified local storage engine combining SQLite WAL, immutable Evidence Vault, and Tantivy FTS.
@@ -189,5 +192,144 @@ mod tests {
             resp.latency_us, resp.total_hits
         );
         assert!(resp.total_hits >= 1);
+    }
+
+    #[test]
+    fn search_should_prefilter_cases_sensitivity_and_policy_epoch() {
+        use investigate_core::{CoreError, SensitivityLevel};
+        use std::collections::BTreeSet;
+
+        let dir = tempfile::tempdir().unwrap();
+        let idx = SearchIndex::open(&dir.path().join("idx")).unwrap();
+
+        // 80% unauthorized-case skew matching identical query terms
+        for i in 0..8_u32 {
+            let doc_id = format!("other-{i}");
+            let ev_id = format!("ev-other-{i}");
+            idx.index_text_document_with_policy(
+                &IndexDocument {
+                    doc_id: &doc_id,
+                    case_id: "case-other",
+                    evidence_id: &ev_id,
+                    kind: "text",
+                    title: "Secret Note",
+                    body: "Northridge corruption wire northridge wire transfer",
+                    page_number: 1,
+                    source_label: "other",
+                },
+                SensitivityLevel::Confidential,
+                false,
+            )
+            .unwrap();
+        }
+        idx.index_text_document_with_policy(
+            &IndexDocument {
+                doc_id: "open-1",
+                case_id: "case-a",
+                evidence_id: "ev-open-1",
+                kind: "text",
+                title: "Open Invoice",
+                body: "Northridge corruption wire transfer review appendix",
+                page_number: 1,
+                source_label: "open",
+            },
+            SensitivityLevel::Internal,
+            false,
+        )
+        .unwrap();
+        idx.index_text_document_with_policy(
+            &IndexDocument {
+                doc_id: "bio-1",
+                case_id: "case-a",
+                evidence_id: "ev-bio-1",
+                kind: "text",
+                title: "Biometric Face Scan",
+                body: "Northridge corruption wire biometric template",
+                page_number: 1,
+                source_label: "bio",
+            },
+            SensitivityLevel::BiometricRestricted,
+            false,
+        )
+        .unwrap();
+
+        let filter_no_bio = SearchAuthFilter {
+            authorized_case_ids: BTreeSet::from(["case-a".to_string()]),
+            max_sensitivity_rank: SensitivityLevel::Restricted.rank(),
+            allow_court_sealed: false,
+            required_policy_epoch: Some(idx.policy_epoch()),
+        };
+        let resp = idx
+            .search_authorized(&filter_no_bio, "northridge corruption wire", 5)
+            .unwrap();
+        assert_eq!(resp.total_hits, 1);
+        assert_eq!(resp.hits[0].evidence_id, "ev-open-1");
+
+        let filter_with_bio = SearchAuthFilter {
+            max_sensitivity_rank: SensitivityLevel::BiometricRestricted.rank(),
+            ..filter_no_bio.clone()
+        };
+        let resp_bio = idx
+            .search_authorized(&filter_with_bio, "northridge corruption wire", 5)
+            .unwrap();
+        assert_eq!(resp_bio.total_hits, 2);
+
+        idx.bump_policy_epoch();
+        let stale = idx.search_authorized(&filter_no_bio, "northridge", 5);
+        assert!(matches!(stale, Err(CoreError::Unauthorized(_))));
+    }
+
+    #[test]
+    fn search_should_boost_exact_identifiers_via_rrf_over_prose_noise() {
+        use investigate_core::SensitivityLevel;
+        use std::collections::BTreeSet;
+
+        let dir = tempfile::tempdir().unwrap();
+        let idx = SearchIndex::open(&dir.path().join("idx")).unwrap();
+        for i in 0..10_u32 {
+            let doc_id = format!("noise-{i}");
+            let ev_id = format!("ev-noise-{i}");
+            idx.index_text_document_with_policy(
+                &IndexDocument {
+                    doc_id: &doc_id,
+                    case_id: "case-a",
+                    evidence_id: &ev_id,
+                    kind: "text",
+                    title: "Award Note",
+                    body: "Invoice award vote sequence invoice award vote sequence",
+                    page_number: 1,
+                    source_label: "noise",
+                },
+                SensitivityLevel::Internal,
+                false,
+            )
+            .unwrap();
+        }
+        idx.index_text_document_with_policy(
+            &IndexDocument {
+                doc_id: "target-id",
+                case_id: "case-a",
+                evidence_id: "ev-de-1183",
+                kind: "text",
+                title: "Vendor Invoice DE-1183",
+                body: "Case 245D-CG-3881127 dated before award vote.",
+                page_number: 1,
+                source_label: "invoice",
+            },
+            SensitivityLevel::Internal,
+            false,
+        )
+        .unwrap();
+
+        let filter = SearchAuthFilter {
+            authorized_case_ids: BTreeSet::from(["case-a".to_string()]),
+            max_sensitivity_rank: SensitivityLevel::Restricted.rank(),
+            allow_court_sealed: false,
+            required_policy_epoch: None,
+        };
+        let resp = idx
+            .search_authorized(&filter, "DE-1183 invoice award vote", 5)
+            .unwrap();
+        assert_eq!(resp.hits[0].evidence_id, "ev-de-1183");
     }
 }
