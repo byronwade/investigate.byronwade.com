@@ -256,6 +256,7 @@ export function WorkspaceShell(): React.JSX.Element {
     const convoGen = ++convoGenRef.current;
     try {
       setActiveConvoId(convoId);
+      setMessages([]);
       const msgs = await desktopBridge.getConversationMessages(convoId);
       if (gen !== caseGenRef.current || convoGen !== convoGenRef.current) return;
       setMessages(msgs);
@@ -263,6 +264,7 @@ export function WorkspaceShell(): React.JSX.Element {
       setMobileDrawerOpen(false);
     } catch (err) {
       if (gen !== caseGenRef.current || convoGen !== convoGenRef.current) return;
+      setMessages([]);
       showStatus(err instanceof Error ? err.message : 'Failed to load conversation');
     }
   };
@@ -309,7 +311,13 @@ export function WorkspaceShell(): React.JSX.Element {
     const gen = caseGenRef.current;
     let convoId = activeConvoId;
     if (!convoId) {
-      const convo = await desktopBridge.createConversation(activeCaseId, prompt.slice(0, 42));
+      const hasBioAttached = attachedIds.some(
+        (id) => evidenceMap.get(id)?.sensitivity === 'biometricRestricted',
+      );
+      const convo = await desktopBridge.createConversation(
+        activeCaseId,
+        hasBioAttached ? 'Restricted investigation chat' : prompt.slice(0, 42),
+      );
       if (gen !== caseGenRef.current) return;
       setConversations((curr) => [convo, ...curr]);
       setActiveConvoId(convo.id);

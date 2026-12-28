@@ -55,8 +55,8 @@ export function ArtifactRuntime({
   useEffect(() => {
     let alive = true;
     setNoteInput('');
+    setAnnotations([]);
     if (!active) {
-      setAnnotations([]);
       return;
     }
     desktopBridge

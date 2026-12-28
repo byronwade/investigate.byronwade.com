@@ -719,6 +719,22 @@ impl HarnessOrchestrator {
                     });
                 }
             }
+            let has_biometric_context = target_items
+                .iter()
+                .any(|e| e.sensitivity == SensitivityLevel::BiometricRestricted)
+                || search_resp.hits.iter().any(|h| {
+                    case_evidence.iter().any(|e| {
+                        e.id == h.evidence_id
+                            && e.sensitivity == SensitivityLevel::BiometricRestricted
+                    })
+                });
+            let mut payload_json =
+                serde_json::to_value(&search_resp).unwrap_or(serde_json::json!({}));
+            if has_biometric_context {
+                if let Some(obj) = payload_json.as_object_mut() {
+                    obj.insert("biometricContext".to_string(), serde_json::json!(true));
+                }
+            }
             let art = WorkspaceArtifact {
                 id: format!("search-{case_id}"),
                 case_id: case_id.to_string(),
@@ -729,7 +745,7 @@ impl HarnessOrchestrator {
                     format!("Search · {} hits", search_resp.total_hits)
                 },
                 evidence_id: None,
-                payload_json: serde_json::to_value(&search_resp).unwrap_or(serde_json::json!({})),
+                payload_json,
                 created_at: now,
                 updated_at: now,
             };

@@ -129,6 +129,7 @@ impl MediaKind {
             return Self::Document;
         }
         if lower_name.ends_with(".xlsx")
+            || lower_name.ends_with(".xlsm")
             || lower_name.ends_with(".xls")
             || lower_name.ends_with(".ods")
             || lower_name.ends_with(".csv")

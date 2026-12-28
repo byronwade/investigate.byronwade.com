@@ -149,7 +149,85 @@ export function OcrInspectorArtifact({
     };
   }, [evidence]);
 
+  function renderTablesList(tables: StructuredTableDto[]): React.JSX.Element {
+    return (
+      <div className="space-y-3 border-t border-[var(--console-hairline)] pt-3">
+        <p className="text-[11px] font-semibold tracking-wide text-[var(--console-muted)] uppercase">
+          Structured tables ({tables.length})
+        </p>
+        {tables.map((table) => {
+          const headers = keyItems(table.headers, `${table.title}-h`);
+          const rowCounts = new Map<string, number>();
+          const keyedRows = table.rows.map((row) => {
+            const sig = row.join('\u001f');
+            const seen = (rowCounts.get(sig) ?? 0) + 1;
+            rowCounts.set(sig, seen);
+            const rowKey = `${table.title}-r-${sig}-${seen}`;
+            return {
+              key: rowKey,
+              cells: keyItems(row, rowKey),
+            };
+          });
+          return (
+            <div
+              key={`${table.title}-p${table.pageNumber}`}
+              className="space-y-1.5 rounded-md border border-[var(--console-hairline)] bg-[var(--console-ground)]"
+            >
+              <div className="border-b border-[var(--console-hairline)] bg-[var(--console-strip)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--console-ink)]">
+                {table.title}
+                {table.truncated ? (
+                  <span className="ml-1.5 text-[11px] font-normal text-[var(--console-muted)]">
+                    (truncated)
+                  </span>
+                ) : null}
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left font-[family-name:var(--console-font-mono)] text-[11px]">
+                  <thead>
+                    <tr className="border-b border-[var(--console-hairline)] bg-[var(--console-strip)]">
+                      {headers.map((header) => (
+                        <th
+                          key={header.key}
+                          scope="col"
+                          className="whitespace-nowrap px-2.5 py-1.5 font-semibold text-[var(--console-ink)]"
+                        >
+                          {header.value || 'Column'}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {keyedRows.map((row) => (
+                      <tr
+                        key={row.key}
+                        className="border-b border-[var(--console-hairline)] last:border-b-0"
+                      >
+                        {row.cells.map((cell) => (
+                          <td
+                            key={cell.key}
+                            className="whitespace-nowrap px-2.5 py-1.5 text-[var(--console-body)]"
+                          >
+                            {cell.value}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+
   if (!ocrDoc || ocrDoc.pages.length === 0) {
+    if (structuredTables.length > 0) {
+      return (
+        <ScrollArea className="h-full px-4 py-3">{renderTablesList(structuredTables)}</ScrollArea>
+      );
+    }
     return (
       <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
         <Scan aria-hidden="true" weight="duotone" className="size-8 text-[var(--console-muted)]" />
@@ -398,76 +476,7 @@ export function OcrInspectorArtifact({
                 </pre>
               )}
 
-              {pageTables.length > 0 ? (
-                <div className="space-y-3 border-t border-[var(--console-hairline)] pt-3">
-                  <p className="text-[11px] font-semibold tracking-wide text-[var(--console-muted)] uppercase">
-                    Structured tables ({pageTables.length})
-                  </p>
-                  {pageTables.map((table) => {
-                    const headers = keyItems(table.headers, `${table.title}-h`);
-                    const rowCounts = new Map<string, number>();
-                    const keyedRows = table.rows.map((row) => {
-                      const sig = row.join('\u001f');
-                      const seen = (rowCounts.get(sig) ?? 0) + 1;
-                      rowCounts.set(sig, seen);
-                      const rowKey = `${table.title}-r-${sig}-${seen}`;
-                      return {
-                        key: rowKey,
-                        cells: keyItems(row, rowKey),
-                      };
-                    });
-                    return (
-                      <div
-                        key={`${table.title}-p${table.pageNumber}`}
-                        className="space-y-1.5 rounded-md border border-[var(--console-hairline)] bg-[var(--console-ground)]"
-                      >
-                        <div className="border-b border-[var(--console-hairline)] bg-[var(--console-strip)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--console-ink)]">
-                          {table.title}
-                          {table.truncated ? (
-                            <span className="ml-1.5 text-[11px] font-normal text-[var(--console-muted)]">
-                              (truncated)
-                            </span>
-                          ) : null}
-                        </div>
-                        <div className="overflow-x-auto">
-                          <table className="w-full border-collapse text-left font-[family-name:var(--console-font-mono)] text-[11px]">
-                            <thead>
-                              <tr className="border-b border-[var(--console-hairline)] bg-[var(--console-strip)]">
-                                {headers.map((header) => (
-                                  <th
-                                    key={header.key}
-                                    scope="col"
-                                    className="whitespace-nowrap px-2.5 py-1.5 font-semibold text-[var(--console-ink)]"
-                                  >
-                                    {header.value || 'Column'}
-                                  </th>
-                                ))}
-                              </tr>
-                            </thead>
-                            <tbody>
-                              {keyedRows.map((row) => (
-                                <tr
-                                  key={row.key}
-                                  className="border-b border-[var(--console-hairline)] last:border-b-0"
-                                >
-                                  {row.cells.map((cell) => (
-                                    <td
-                                      key={cell.key}
-                                      className="whitespace-nowrap px-2.5 py-1.5 text-[var(--console-body)]"
-                                    >
-                                      {cell.value}
-                                    </td>
-                                  ))}
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : null}
+              {pageTables.length > 0 ? renderTablesList(pageTables) : null}
 
               {entityHints.length > 0 ? (
                 <div className="space-y-2 border-t border-[var(--console-hairline)] pt-3">

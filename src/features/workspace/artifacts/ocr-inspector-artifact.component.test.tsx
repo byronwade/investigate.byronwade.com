@@ -166,4 +166,25 @@ describe('OcrInspectorArtifact', () => {
     expect(screen.getByRole('cell', { name: 'Dock Fee' })).toBeInTheDocument();
     expect(screen.getByRole('cell', { name: '$1,000.00' })).toBeInTheDocument();
   });
+
+  it('renders structured tables even when OCR pages are absent', () => {
+    const artifact = buildArtifact({
+      ocr: null,
+      tables: [
+        {
+          title: 'Ledger',
+          pageNumber: 1,
+          headers: ['Item'],
+          rows: [['Dock']],
+          truncated: false,
+        },
+      ],
+    });
+
+    render(<OcrInspectorArtifact artifact={artifact} evidence={undefined} onStatus={vi.fn()} />);
+
+    expect(screen.queryByText(/No OCR pages recorded/i)).not.toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: 'Item' })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: 'Dock' })).toBeInTheDocument();
+  });
 });

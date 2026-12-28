@@ -1122,19 +1122,24 @@ fn extract_xlsx_streaming(bytes: &[u8]) -> CoreResult<(Vec<OcrPageResult>, Vec<S
             table_rows.entry(r).or_default().insert(c, s);
         }
 
+        let has_non_empty_cell = index_rows
+            .values()
+            .any(|cols| cols.values().any(|v| !v.trim().is_empty()));
         let mut text = format!("# Sheet: {name}\n");
         for cols in index_rows.into_values() {
             if text.len() >= MAX_TEXT_PREVIEW_BYTES {
                 break;
             }
-            for (pos, val) in cols.into_values().enumerate() {
-                if pos > 0 && text.len() < MAX_TEXT_PREVIEW_BYTES {
+            let max_col = cols.keys().next_back().copied().unwrap_or(0);
+            for col_idx in 0..=max_col {
+                if col_idx > 0 && text.len() < MAX_TEXT_PREVIEW_BYTES {
                     text.push('\t');
                 }
+                let val = cols.get(&col_idx).map(String::as_str).unwrap_or("");
                 if text.len().saturating_add(val.len()) > MAX_TEXT_PREVIEW_BYTES {
                     break;
                 }
-                text.push_str(&val);
+                text.push_str(val);
             }
             if text.len() < MAX_TEXT_PREVIEW_BYTES {
                 text.push('\n');
@@ -1156,17 +1161,19 @@ fn extract_xlsx_streaming(bytes: &[u8]) -> CoreResult<(Vec<OcrPageResult>, Vec<S
         {
             tables.push(table);
         }
-        pages.push(OcrPageResult {
-            page_number,
-            width: 0,
-            height: 0,
-            engine: "calamine-streaming".to_string(),
-            extraction_method: "structured_table".to_string(),
-            duration_ms: 0,
-            text_angle_deg: None,
-            full_text: text.trim().to_string(),
-            lines: Vec::new(),
-        });
+        if has_non_empty_cell {
+            pages.push(OcrPageResult {
+                page_number,
+                width: 0,
+                height: 0,
+                engine: "calamine-streaming".to_string(),
+                extraction_method: "structured_table".to_string(),
+                duration_ms: 0,
+                text_angle_deg: None,
+                full_text: text.trim().to_string(),
+                lines: Vec::new(),
+            });
+        }
     }
     Ok((pages, tables))
 }
@@ -1184,6 +1191,9 @@ fn extract_spreadsheet(
         };
         let raw = String::from_utf8_lossy(slice);
         let text = format_csv_index_text(&raw, MAX_TEXT_PREVIEW_BYTES);
+        if text.trim().is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
         let (display_rows, display_truncated) = parse_csv_rows_bounded(
             &raw,
             Some(MAX_TABLE_ROWS),
@@ -1228,6 +1238,7 @@ fn extract_spreadsheet(
         let page_number = (idx as u32) + 1;
         if let Ok(range) = workbook.worksheet_range(&name) {
             let mut text = format!("# Sheet: {name}\n");
+            let mut has_non_empty_cell = false;
             let mut sheet_rows: Vec<Vec<String>> = Vec::new();
             let mut sheet_truncated = false;
             let mut sheet_cells = 0_usize;
@@ -1237,6 +1248,9 @@ fn extract_spreadsheet(
                 if text.len() < MAX_TEXT_PREVIEW_BYTES {
                     for (col_idx, cell) in row.iter().take(MAX_SPREADSHEET_INDEX_COLS).enumerate() {
                         let s = cell.to_string();
+                        if !s.trim().is_empty() {
+                            has_non_empty_cell = true;
+                        }
                         if col_idx > 0 && text.len() < MAX_TEXT_PREVIEW_BYTES {
                             text.push('\t');
                         }
@@ -1269,6 +1283,9 @@ fn extract_spreadsheet(
                         break;
                     }
                     let s = cell.to_string();
+                    if !s.trim().is_empty() {
+                        has_non_empty_cell = true;
+                    }
                     if sheet_bytes.saturating_add(s.len()) > MAX_TABLE_BYTES {
                         sheet_truncated = true;
                         stop_table_collect = true;
@@ -1287,17 +1304,19 @@ fn extract_spreadsheet(
             {
                 tables.push(table);
             }
-            pages.push(OcrPageResult {
-                page_number,
-                width: 0,
-                height: 0,
-                engine: "calamine".to_string(),
-                extraction_method: "structured_table".to_string(),
-                duration_ms: 0,
-                text_angle_deg: None,
-                full_text: text.trim().to_string(),
-                lines: Vec::new(),
-            });
+            if has_non_empty_cell {
+                pages.push(OcrPageResult {
+                    page_number,
+                    width: 0,
+                    height: 0,
+                    engine: "calamine".to_string(),
+                    extraction_method: "structured_table".to_string(),
+                    duration_ms: 0,
+                    text_angle_deg: None,
+                    full_text: text.trim().to_string(),
+                    lines: Vec::new(),
+                });
+            }
         }
     }
     Ok((pages, tables))

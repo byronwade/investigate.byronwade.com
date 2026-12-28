@@ -322,6 +322,11 @@ fn redact_biometric_search_artifact(
 ) -> WorkspaceArtifact {
     if !biometric_authorized && art.kind == ArtifactKind::SearchResults {
         if let Some(obj) = art.payload_json.as_object_mut() {
+            let biometric_context = obj
+                .get("biometricContext")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            let mut removed = 0_usize;
             if let Some(hits) = obj
                 .get_mut("hits")
                 .and_then(serde_json::Value::as_array_mut)
@@ -332,7 +337,7 @@ fn redact_biometric_search_artifact(
                         .and_then(serde_json::Value::as_str)
                         .is_none_or(|id| !bio_ids.contains(id))
                 });
-                let removed = before.saturating_sub(hits.len());
+                removed = before.saturating_sub(hits.len());
                 if removed > 0 {
                     let prev_total = obj
                         .get("totalHits")
@@ -344,12 +349,38 @@ fn redact_biometric_search_artifact(
                         "redactedBiometricHits".to_string(),
                         serde_json::json!(removed),
                     );
-                    art.title = format!("Search · {next_total} hits");
+                    let partial = if obj
+                        .get("denseTruncated")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false)
+                    {
+                        " (partial)"
+                    } else {
+                        ""
+                    };
+                    art.title = format!("Search · {next_total} hits{partial}");
                 }
+            }
+            if removed > 0 || biometric_context {
+                obj.insert(
+                    "query".to_string(),
+                    serde_json::json!("[redacted: biometric authorization required]"),
+                );
             }
         }
     }
     art
+}
+
+fn redact_biometric_conversation(
+    mut convo: ConversationRecord,
+    has_biometric_messages: bool,
+    biometric_authorized: bool,
+) -> ConversationRecord {
+    if !biometric_authorized && has_biometric_messages {
+        convo.title = "[Redacted biometric conversation]".to_string();
+    }
+    convo
 }
 
 fn redact_biometric_message(
@@ -1496,11 +1527,30 @@ pub fn list_conversations(
 ) -> Result<Vec<ConversationRecord>, String> {
     let ctx = state.current_auth()?;
     authorize_case_access(&ctx, &case_id, "list_conversations").map_err(map_err)?;
-    state
+    let convos = state
         .storage
         .db
         .list_conversations(&case_id)
-        .map_err(map_err)
+        .map_err(map_err)?;
+    if ctx.biometric_authorized {
+        return Ok(convos);
+    }
+    let bio_ids = biometric_evidence_ids(&state.storage.db, &case_id)?;
+    if bio_ids.is_empty() {
+        return Ok(convos);
+    }
+    let mut out = Vec::with_capacity(convos.len());
+    for convo in convos {
+        let has_bio = state
+            .storage
+            .db
+            .list_messages(&convo.id)
+            .map_err(map_err)?
+            .iter()
+            .any(|msg| msg.citations.iter().any(|cid| bio_ids.contains(cid)));
+        out.push(redact_biometric_conversation(convo, has_bio, false));
+    }
+    Ok(out)
 }
 
 #[tauri::command]
@@ -1853,6 +1903,8 @@ fn guess_mime(filename: &str) -> String {
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     } else if lower.ends_with(".xlsx") {
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    } else if lower.ends_with(".xlsm") {
+        "application/vnd.ms-excel.sheet.macroEnabled.12"
     } else if lower.ends_with(".csv") {
         "text/csv"
     } else if lower.ends_with(".json") {
@@ -1973,10 +2025,12 @@ mod tests {
             id: "search-c1".to_string(),
             case_id: "c1".to_string(),
             kind: ArtifactKind::SearchResults,
-            title: "Search · 2 hits".to_string(),
+            title: "Search · 2 hits (partial)".to_string(),
             evidence_id: None,
             payload_json: serde_json::json!({
+                "query": "sensitive biometric query",
                 "totalHits": 2,
+                "denseTruncated": true,
                 "hits": [
                     { "evidenceId": "ev-bio", "snippet": "sensitive" },
                     { "evidenceId": "ev-open", "snippet": "safe" }
@@ -1986,7 +2040,11 @@ mod tests {
             updated_at: now,
         };
         let redacted_art = redact_biometric_search_artifact(art, &bio_ids, false);
-        assert_eq!(redacted_art.title, "Search · 1 hits");
+        assert_eq!(redacted_art.title, "Search · 1 hits (partial)");
+        assert_eq!(
+            redacted_art.payload_json["query"],
+            "[redacted: biometric authorization required]"
+        );
         assert_eq!(
             redacted_art.payload_json["hits"].as_array().map(Vec::len),
             Some(1)
@@ -1994,6 +2052,43 @@ mod tests {
         assert_eq!(
             redacted_art.payload_json["hits"][0]["evidenceId"],
             "ev-open"
+        );
+
+        let bio_ctx_art = WorkspaceArtifact {
+            id: "search-c2".to_string(),
+            case_id: "c1".to_string(),
+            kind: ArtifactKind::SearchResults,
+            title: "Search · 0 hits".to_string(),
+            evidence_id: None,
+            payload_json: serde_json::json!({
+                "query": "biometric face match",
+                "totalHits": 0,
+                "biometricContext": true,
+                "hits": []
+            }),
+            created_at: now,
+            updated_at: now,
+        };
+        let redacted_ctx = redact_biometric_search_artifact(bio_ctx_art, &bio_ids, false);
+        assert_eq!(
+            redacted_ctx.payload_json["query"],
+            "[redacted: biometric authorization required]"
+        );
+
+        let convo = ConversationRecord {
+            id: "convo-1".to_string(),
+            case_id: "c1".to_string(),
+            title: "Biometric subject prompt".to_string(),
+            created_at: now,
+            updated_at: now,
+        };
+        assert_eq!(
+            redact_biometric_conversation(convo.clone(), true, false).title,
+            "[Redacted biometric conversation]"
+        );
+        assert_eq!(
+            redact_biometric_conversation(convo, true, true).title,
+            "Biometric subject prompt"
         );
 
         let msg = ChatMessage {

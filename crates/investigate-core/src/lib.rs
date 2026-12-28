@@ -129,6 +129,10 @@ mod tests {
             MediaKind::Spreadsheet
         );
         assert_eq!(
+            MediaKind::from_filename_and_mime("macro.xlsm", ""),
+            MediaKind::Spreadsheet
+        );
+        assert_eq!(
             MediaKind::from_filename_and_mime("statement.docx", ""),
             MediaKind::Document
         );

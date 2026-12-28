@@ -551,35 +551,87 @@ impl SearchIndex {
         Ok(written)
     }
 
-    fn collect_distinct_evidence_ids(index: &Index) -> BTreeSet<String> {
-        let mut present = BTreeSet::new();
-        let Ok(f_evidence_id) = index.schema().get_field("evidence_id") else {
-            return present;
-        };
-        let Ok(reader) = index
+    fn collect_index_coverage(
+        index: &Index,
+    ) -> CoreResult<(u64, BTreeSet<String>, BTreeSet<String>)> {
+        let f_doc_id = index.schema().get_field("doc_id").ok();
+        let f_evidence_id = index.schema().get_field("evidence_id").ok();
+        let reader = index
             .reader_builder()
             .reload_policy(ReloadPolicy::Manual)
             .try_into()
-        else {
-            return present;
-        };
+            .map_err(|e| CoreError::Internal(format!("tantivy coverage reader: {e}")))?;
         let searcher = reader.searcher();
+        let mut live_docs = 0_u64;
+        let mut doc_ids = BTreeSet::new();
+        let mut evidence_ids = BTreeSet::new();
         for (segment_ord, segment_reader) in searcher.segment_readers().iter().enumerate() {
             for doc_id in 0..segment_reader.max_doc() {
                 if segment_reader.is_deleted(doc_id) {
                     continue;
                 }
+                live_docs = live_docs.saturating_add(1);
+                if f_doc_id.is_none() && f_evidence_id.is_none() {
+                    continue;
+                }
                 let addr = DocAddress::new(segment_ord as u32, doc_id);
-                if let Ok(doc) = searcher.doc::<TantivyDocument>(addr) {
-                    if let Some(ev_id) = doc.get_first(f_evidence_id).and_then(|v| v.as_str()) {
-                        if !ev_id.is_empty() {
-                            present.insert(ev_id.to_string());
+                let doc = searcher
+                    .doc::<TantivyDocument>(addr)
+                    .map_err(|e| CoreError::Internal(format!("tantivy coverage doc read: {e}")))?;
+                if let Some(fd) = f_doc_id {
+                    if let Some(val) = doc.get_first(fd).and_then(|v| v.as_str()) {
+                        if !val.is_empty() {
+                            doc_ids.insert(val.to_string());
+                        }
+                    }
+                }
+                if let Some(fe) = f_evidence_id {
+                    if let Some(val) = doc.get_first(fe).and_then(|v| v.as_str()) {
+                        if !val.is_empty() {
+                            evidence_ids.insert(val.to_string());
                         }
                     }
                 }
             }
         }
-        present
+        Ok((live_docs, doc_ids, evidence_ids))
+    }
+
+    fn expected_ocr_coverage(
+        records: &[(
+            investigate_core::EvidenceItem,
+            investigate_core::OcrDocumentResult,
+        )],
+    ) -> (u64, BTreeSet<String>, BTreeSet<String>) {
+        let mut doc_count = 0_u64;
+        let mut doc_ids = BTreeSet::new();
+        let mut evidence_ids = BTreeSet::new();
+        for (evidence, ocr_doc) in records {
+            let mut any_written = false;
+            for page in &ocr_doc.pages {
+                let chunks = chunk_page_with_breadcrumbs(
+                    &evidence.original_filename,
+                    page.page_number,
+                    &page.full_text,
+                    DEFAULT_CHUNK_MAX_CHARS,
+                );
+                let multi_chunk = chunks.len() > 1;
+                for (chunk_idx, _) in chunks.iter().enumerate() {
+                    let doc_id = if multi_chunk {
+                        format!("{}:p{}:c{}", evidence.id, page.page_number, chunk_idx + 1)
+                    } else {
+                        format!("{}:p{}", evidence.id, page.page_number)
+                    };
+                    doc_ids.insert(doc_id);
+                    doc_count = doc_count.saturating_add(1);
+                    any_written = true;
+                }
+            }
+            if any_written {
+                evidence_ids.insert(evidence.id.clone());
+            }
+        }
+        (doc_count, doc_ids, evidence_ids)
     }
 
     fn open_internal(dir: &Path, db: Option<&crate::Database>) -> CoreResult<Self> {
@@ -599,22 +651,21 @@ impl SearchIndex {
                         let schema_ok = Self::schema_is_current(&candidate);
                         let coverage_ok = if schema_ok {
                             if let Some(database) = db {
-                                match database.list_all_ocr_results_with_evidence() {
-                                    Ok(records) => {
-                                        let expected: BTreeSet<String> = records
-                                            .iter()
-                                            .filter(|(_, ocr)| {
-                                                ocr.pages
-                                                    .iter()
-                                                    .any(|p| !p.full_text.trim().is_empty())
-                                            })
-                                            .map(|(ev, _)| ev.id.clone())
-                                            .collect();
-                                        let present =
-                                            Self::collect_distinct_evidence_ids(&candidate);
-                                        expected.is_subset(&present)
+                                match (
+                                    database.list_all_ocr_results_with_evidence(),
+                                    Self::collect_index_coverage(&candidate),
+                                ) {
+                                    (
+                                        Ok(records),
+                                        Ok((staged_docs, staged_doc_ids, staged_ev_ids)),
+                                    ) => {
+                                        let (expected_docs, expected_doc_ids, expected_ev_ids) =
+                                            Self::expected_ocr_coverage(&records);
+                                        staged_docs == expected_docs
+                                            && expected_doc_ids.is_subset(&staged_doc_ids)
+                                            && expected_ev_ids.is_subset(&staged_ev_ids)
                                     }
-                                    Err(_) => false,
+                                    _ => false,
                                 }
                             } else {
                                 !backup_dir.join("meta.json").exists()
@@ -666,14 +717,7 @@ impl SearchIndex {
             if Self::schema_is_current(&existing) {
                 existing
             } else {
-                let legacy_doc_count = existing
-                    .reader_builder()
-                    .reload_policy(ReloadPolicy::Manual)
-                    .try_into()
-                    .ok()
-                    .map(|r: IndexReader| r.searcher().num_docs())
-                    .unwrap_or(0);
-                let legacy_evidence_ids = Self::collect_distinct_evidence_ids(&existing);
+                let legacy_coverage = Self::collect_index_coverage(&existing);
                 drop(existing);
                 let Some(database) = db else {
                     return Err(CoreError::Internal(
@@ -765,11 +809,13 @@ impl SearchIndex {
                 }
                 let reopened = Index::open_in_dir(dir)
                     .map_err(|e| CoreError::Internal(format!("tantivy reopened: {e}")))?;
-                // Only discard backup when all legacy documents and evidence IDs survived.
-                if staged_doc_count >= legacy_doc_count
-                    && legacy_evidence_ids.is_subset(&migrated_evidence_ids)
-                {
-                    let _ = fs::remove_dir_all(&backup_dir);
+                // Only discard backup when legacy coverage read cleanly and all docs/IDs survived.
+                if let Ok((legacy_doc_count, _, legacy_evidence_ids)) = legacy_coverage {
+                    if staged_doc_count >= legacy_doc_count
+                        && legacy_evidence_ids.is_subset(&migrated_evidence_ids)
+                    {
+                        let _ = fs::remove_dir_all(&backup_dir);
+                    }
                 }
                 reopened
             }

@@ -467,4 +467,98 @@ mod tests {
         assert!(ext.pages[0].full_text.contains("Dock"));
         assert!(!ext.pages[0].full_text.contains("Overflow"));
     }
+
+    fn build_minimal_xlsx_zip(sheet_xml: &[u8]) -> Vec<u8> {
+        let mut buf = Vec::new();
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+        let opts = zip::write::SimpleFileOptions::default();
+        zip.start_file("[Content_Types].xml", opts).unwrap();
+        zip.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+  <Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>
+  <Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>
+</Types>"#,
+        )
+        .unwrap();
+        zip.start_file("_rels/.rels", opts).unwrap();
+        zip.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
+</Relationships>"#,
+        )
+        .unwrap();
+        zip.start_file("xl/workbook.xml", opts).unwrap();
+        zip.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Ledger" sheetId="1" r:id="rId1"/></sheets>
+</workbook>"#,
+        )
+        .unwrap();
+        zip.start_file("xl/_rels/workbook.xml.rels", opts).unwrap();
+        zip.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>"#,
+        )
+        .unwrap();
+        zip.start_file("xl/worksheets/sheet1.xml", opts).unwrap();
+        zip.write_all(sheet_xml).unwrap();
+        zip.finish().unwrap();
+        buf
+    }
+
+    #[test]
+    fn extract_xlsx_blank_should_return_zero_pages_and_sparse_xlsm_should_preserve_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let router = OcrRouter::new(dir.path());
+
+        let blank_buf = build_minimal_xlsx_zip(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData/></worksheet>"#,
+        );
+        let blank = extract_document(
+            &blank_buf,
+            "blank.xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            &router,
+        )
+        .unwrap();
+        assert_eq!(blank.page_count, 0);
+        assert!(blank.pages.is_empty());
+        assert!(blank.tables.is_empty());
+
+        let sparse_buf = build_minimal_xlsx_zip(
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1">
+      <c r="A1" t="inlineStr"><is><t>Name</t></is></c>
+      <c r="B1" t="inlineStr"><is><t>Notes</t></is></c>
+      <c r="C1" t="inlineStr"><is><t>Amount</t></is></c>
+    </row>
+    <row r="2">
+      <c r="A2" t="inlineStr"><is><t>Dock</t></is></c>
+      <c r="C2"><v>100</v></c>
+    </row>
+  </sheetData>
+</worksheet>"#,
+        );
+        let xlsm = extract_document(
+            &sparse_buf,
+            "sparse.xlsm",
+            "application/vnd.ms-excel.sheet.macroEnabled.12",
+            &router,
+        )
+        .unwrap();
+        assert_eq!(xlsm.tables.len(), 1);
+        assert_eq!(xlsm.tables[0].headers, vec!["Name", "Notes", "Amount"]);
+        assert_eq!(xlsm.tables[0].rows, vec![vec!["Dock", "", "100"]]);
+        assert!(xlsm.pages[0].full_text.contains("Dock\t\t100"));
+    }
 }

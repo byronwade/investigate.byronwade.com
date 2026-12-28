@@ -674,6 +674,106 @@ mod tests {
         let bad_two_digit = verify_citations_against_excerpts("[ev-a] billed 50.", &excerpts);
         assert!(!bad_two_digit.all_verified);
         assert!(bad_two_digit.unverified_numbers.iter().any(|n| n == "50"));
+
+        let bad_left_only = verify_citations_against_excerpts(
+            "[ev-a] billed 9000 and [ev-b] disputed the charge.",
+            &excerpts,
+        );
+        assert!(!bad_left_only.all_verified);
+        assert!(bad_left_only.unverified_numbers.iter().any(|n| n == "9000"));
+
+        let bad_right_only = verify_citations_against_excerpts(
+            "[ev-a] disputed the charge and [ev-b] billed $1,000.00.",
+            &excerpts,
+        );
+        assert!(!bad_right_only.all_verified);
+        assert!(bad_right_only
+            .unverified_numbers
+            .iter()
+            .any(|n| n == "1000"));
+
+        let bad_paren = verify_citations_against_excerpts(
+            "[ev-a] billed $9,000.00 (disputed by [ev-b]).",
+            &excerpts,
+        );
+        assert!(!bad_paren.all_verified);
+        assert!(bad_paren.unverified_numbers.iter().any(|n| n == "9000"));
+
+        let joint =
+            verify_citations_against_excerpts("[ev-a] and [ev-b] billed $9,000.00.", &excerpts);
+        assert!(joint.all_verified);
+    }
+
+    #[tokio::test]
+    async fn run_turn_should_reject_in_flight_policy_epoch_bump_after_synthesis() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        let router = OcrRouter::new(dir.path());
+        let orchestrator = HarnessOrchestrator::new(storage.clone(), router);
+        let ctx = CaseAuthContext::local_investigator(
+            "det-1",
+            BTreeSet::from(["case-northridge-demo".to_string()]),
+        );
+        let convo = investigate_core::ConversationRecord {
+            id: Uuid::new_v4().to_string(),
+            case_id: "case-northridge-demo".to_string(),
+            title: "In-flight epoch test".to_string(),
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        storage.db.create_conversation(&convo).unwrap();
+        let turn_epoch = storage.search.policy_epoch();
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let storage_clone = storage.clone();
+        let server = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0_u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                // Bump policy epoch after search passed and while synthesis is in flight.
+                storage_clone.search.bump_policy_epoch();
+                let body = r#"{"message":{"content":"Simulated synthesis"}}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let cfg = AiProviderConfig {
+            provider_kind: AiProviderKind::Ollama,
+            base_url: format!("http://{addr}"),
+            model: "llama3".to_string(),
+            allow_external_for_non_restricted: false,
+            has_api_key: false,
+        };
+        let err = orchestrator
+            .run_turn(
+                &HarnessTurnRequest {
+                    ctx: &ctx,
+                    case_id: "case-northridge-demo",
+                    conversation_id: &convo.id,
+                    prompt: "Check records",
+                    attached_evidence_ids: &[],
+                    provider_config: &cfg,
+                    api_key: None,
+                    policy_epoch: Some(turn_epoch),
+                },
+                |_| {},
+            )
+            .await;
+        let _ = server.await;
+        assert!(matches!(
+            err,
+            Err(investigate_core::CoreError::Unauthorized(ref msg)) if msg == "stale_policy_epoch"
+        ));
+        let msgs = storage.db.list_messages(&convo.id).unwrap();
+        assert!(!msgs.iter().any(|m| m.role == "assistant"));
     }
 
     #[tokio::test]

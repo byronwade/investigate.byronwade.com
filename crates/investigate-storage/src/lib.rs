@@ -1161,4 +1161,120 @@ mod tests {
         let _migrated = SearchIndex::open_with_db_migration(&idx_dir, &db).unwrap();
         assert!(dir.path().join("tantivy_index.legacy-bak").exists());
     }
+
+    #[test]
+    fn partial_page_staging_should_be_rejected_and_remigrated_from_backup() {
+        use chrono::Utc;
+        use investigate_core::{
+            CustodyState, EvidenceItem, MediaKind, OcrDocumentResult, OcrPageResult, OcrStatus,
+            SensitivityLevel,
+        };
+        use std::collections::BTreeSet;
+        use tantivy::schema::{Schema, STORED, STRING, TEXT};
+        use tantivy::{doc, Index};
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("investigate.sqlite3")).unwrap();
+        let now = Utc::now();
+        db.insert_evidence(&EvidenceItem {
+            id: "ev-two-pages".to_string(),
+            case_id: "case-northridge-demo".to_string(),
+            original_filename: "twopage.pdf".to_string(),
+            mime_type: "application/pdf".to_string(),
+            byte_size: 200,
+            blake3_hex: "7".repeat(64),
+            sha256_hex: "8".repeat(64),
+            vault_rel_path: "originals/77/twopage".to_string(),
+            media_kind: MediaKind::Pdf,
+            sensitivity: SensitivityLevel::Confidential,
+            custody_state: CustodyState::Sealed,
+            collected_at: now,
+            collected_by: "det-1".to_string(),
+            source_attribution: "test".to_string(),
+            metadata_json: serde_json::json!({}),
+            perceptual_hash: None,
+            ocr_status: OcrStatus::Completed,
+            is_synthetic_demo: true,
+            created_at: now,
+        })
+        .unwrap();
+        db.save_ocr_result(&OcrDocumentResult {
+            evidence_id: "ev-two-pages".to_string(),
+            case_id: "case-northridge-demo".to_string(),
+            engine: "test".to_string(),
+            total_duration_ms: 1,
+            page_count: 2,
+            word_count: 6,
+            pages: vec![
+                OcrPageResult {
+                    page_number: 1,
+                    width: 100,
+                    height: 100,
+                    engine: "test".to_string(),
+                    extraction_method: "embedded".to_string(),
+                    duration_ms: 1,
+                    text_angle_deg: None,
+                    full_text: "Page one ALPHA-11".to_string(),
+                    lines: Vec::new(),
+                },
+                OcrPageResult {
+                    page_number: 2,
+                    width: 100,
+                    height: 100,
+                    engine: "test".to_string(),
+                    extraction_method: "embedded".to_string(),
+                    duration_ms: 1,
+                    text_angle_deg: None,
+                    full_text: "Page two OMEGA-99".to_string(),
+                    lines: Vec::new(),
+                },
+            ],
+            completed_at: now,
+        })
+        .unwrap();
+
+        // Build current-schema staging index containing only page 1 of 2
+        let staging_dir = dir.path().join("tantivy_index.migrating");
+        let staging = SearchIndex::open(&staging_dir).unwrap();
+        staging
+            .index_text_document(&IndexDocument {
+                doc_id: "ev-two-pages:p1",
+                case_id: "case-northridge-demo",
+                evidence_id: "ev-two-pages",
+                kind: "ocr_page",
+                title: "twopage.pdf",
+                body: "Page one ALPHA-11",
+                page_number: 1,
+                source_label: "test",
+            })
+            .unwrap();
+        drop(staging);
+
+        // Provide valid legacy backup so rejection triggers full remigration
+        let backup_dir = dir.path().join("tantivy_index.legacy-bak");
+        fs::create_dir_all(&backup_dir).unwrap();
+        let mut legacy_schema = Schema::builder();
+        let f_id = legacy_schema.add_text_field("doc_id", STRING | STORED);
+        let f_body = legacy_schema.add_text_field("body", TEXT | STORED);
+        let legacy_idx = Index::create_in_dir(&backup_dir, legacy_schema.build()).unwrap();
+        let mut legacy_writer = legacy_idx.writer(16_000_000).unwrap();
+        legacy_writer
+            .add_document(doc!(f_id => "old-1", f_body => "legacy"))
+            .unwrap();
+        legacy_writer.commit().unwrap();
+        drop(legacy_writer);
+        drop(legacy_idx);
+
+        let idx_dir = dir.path().join("tantivy_index");
+        let recovered = SearchIndex::open_with_db_migration(&idx_dir, &db).unwrap();
+        let filter = SearchAuthFilter {
+            authorized_case_ids: BTreeSet::from(["case-northridge-demo".to_string()]),
+            max_sensitivity_rank: SensitivityLevel::Restricted.rank(),
+            allow_court_sealed: false,
+            required_policy_epoch: Some(recovered.policy_epoch()),
+        };
+        let p2_hits = recovered.search_authorized(&filter, "OMEGA-99", 5).unwrap();
+        assert_eq!(p2_hits.total_hits, 1);
+        assert_eq!(p2_hits.hits[0].page_number, 2);
+    }
 }

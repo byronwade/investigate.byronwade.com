@@ -213,9 +213,39 @@ fn has_claim_token(segment: &str) -> bool {
         || !extract_double_quoted_spans_with_pos(segment).is_empty()
 }
 
+fn right_has_non_citation_content(segment: &str) -> bool {
+    let mut s = segment.trim_start();
+    loop {
+        if let Some(after_open) = s.strip_prefix('[') {
+            if let Some(rel_close) = after_open.find(']') {
+                s = after_open[rel_close + 1..].trim_start();
+                continue;
+            }
+        }
+        if let Some(rest) = s.strip_prefix(',').or_else(|| s.strip_prefix('/')) {
+            s = rest.trim_start();
+            continue;
+        }
+        let lower: String = s.chars().take(4).collect::<String>().to_ascii_lowercase();
+        if lower.starts_with("and ") {
+            s = s[4..].trim_start();
+            continue;
+        }
+        break;
+    }
+    s.chars()
+        .any(|c| c.is_alphanumeric() || c == '$' || c == '"')
+}
+
+fn is_joint_citation_boundary(left: &str, right: &str) -> bool {
+    left.ends_with(']')
+        && right.starts_with('[')
+        && (!has_claim_token(left) || !right_has_non_citation_content(right))
+}
+
 fn split_into_clauses(text: &str) -> Vec<&str> {
     let comma_conjunctions = [", while ", ", whereas ", ", but ", ", and "];
-    let bare_conjunctions = [" while ", " whereas ", " but ", " and "];
+    let bare_conjunctions = [" while ", " whereas ", " but ", " yet ", " and "];
     let mut clauses = Vec::new();
     for line in text.lines() {
         let mut start = 0_usize;
@@ -266,7 +296,7 @@ fn split_into_clauses(text: &str) -> Vec<&str> {
                     if has_bracket_citation(left)
                         && has_claim_token(left)
                         && has_bracket_citation(right)
-                        && has_claim_token(right)
+                        && !is_joint_citation_boundary(left, right)
                     {
                         if !left.is_empty() {
                             clauses.push(left);
@@ -279,6 +309,21 @@ fn split_into_clauses(text: &str) -> Vec<&str> {
             }
             if !in_quotes && bytes[i] == b' ' {
                 let tail = &line[i..];
+                if tail.starts_with(" (") {
+                    let left = line[start..i].trim();
+                    let right = line[i + 2..].trim_start();
+                    if has_bracket_citation(left)
+                        && has_claim_token(left)
+                        && has_bracket_citation(right)
+                    {
+                        if !left.is_empty() {
+                            clauses.push(left);
+                        }
+                        i += 2;
+                        start = i;
+                        continue;
+                    }
+                }
                 let tail_lower: String = tail
                     .chars()
                     .take(12)
@@ -291,9 +336,8 @@ fn split_into_clauses(text: &str) -> Vec<&str> {
                     let left = line[start..i].trim();
                     let right = line[i + conj.len()..].trim_start();
                     if has_bracket_citation(left)
-                        && has_claim_token(left)
                         && has_bracket_citation(right)
-                        && has_claim_token(right)
+                        && !is_joint_citation_boundary(left, right)
                     {
                         if !left.is_empty() {
                             clauses.push(left);
