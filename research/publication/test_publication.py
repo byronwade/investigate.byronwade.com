@@ -254,5 +254,35 @@ class Publication(unittest.TestCase):
         self.assertEqual(digest({"a": 1}), digest({"a": 1}))
 
 
+class CleanHeadCheck(unittest.TestCase):
+    def test_clean_head_allows_expected_catalog_only_during_preview(self):
+        catalog_rel = delivery.CATALOG.relative_to(records.ROOT).as_posix()
+
+        def fake_git(status_output):
+            def _run(*args):
+                if args[0] == "status":
+                    return status_output.encode("utf-8")
+                if args[0] == "rev-parse":
+                    return (REV + "\n").encode("utf-8")
+                raise AssertionError(args)
+
+            return _run
+
+        with patch.object(delivery, "git", side_effect=fake_git(f" M {catalog_rel}\n")):
+            self.assertEqual(delivery.clean_head(allow_catalog=True), REV)
+            with self.assertRaises(Invalid):
+                delivery.clean_head()
+
+        with patch.object(
+            delivery, "git", side_effect=fake_git(f" M {catalog_rel}\n M README.md\n")
+        ):
+            with self.assertRaises(Invalid):
+                delivery.clean_head(allow_catalog=True)
+
+        with patch.object(delivery, "git", side_effect=fake_git("?? extra.txt\n")):
+            with self.assertRaises(Invalid):
+                delivery.clean_head(allow_catalog=True)
+
+
 if __name__ == "__main__":
     unittest.main()

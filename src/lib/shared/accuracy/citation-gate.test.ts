@@ -196,4 +196,63 @@ describe('citation-gate', () => {
     expect(exact.results[0]?.status).toBe('verified_supported');
     expect(exact.canExportToLegalFiling).toBe(true);
   });
+
+  it('matches non-currency decimals completely and detects negated payment predicates', () => {
+    const weightText = 'The measured weight was 12.34 kg.';
+    const weightVault = new Map<string, VaultDocument>([
+      ['EV-WT', { evidenceId: 'EV-WT', sha256: HASH_A, text: weightText }],
+    ]);
+    const weightAnchor = {
+      evidenceId: 'EV-WT',
+      sha256Prefix: HASH_A.slice(0, 12),
+      charStart: 0,
+      charEnd: weightText.length,
+      quotedText: weightText,
+    };
+
+    const swapped = runCitationVerificationGate(
+      [
+        {
+          claimId: 'c-wt-bad',
+          text: 'The measured weight was 34.12 kg.',
+          citations: [weightAnchor],
+        },
+      ],
+      weightVault,
+    );
+    expect(swapped.results[0]?.status).toBe('quarantined_unsupported_entailment');
+    expect(swapped.canExportToLegalFiling).toBe(false);
+
+    const matched = runCitationVerificationGate(
+      [
+        {
+          claimId: 'c-wt-ok',
+          text: 'The measured weight was 12.34 kg.',
+          citations: [weightAnchor],
+        },
+      ],
+      weightVault,
+    );
+    expect(matched.results[0]?.status).toBe('verified_supported');
+
+    const paidText = 'The invoice was paid.';
+    const paidVault = new Map<string, VaultDocument>([
+      ['EV-PAY', { evidenceId: 'EV-PAY', sha256: HASH_A, text: paidText }],
+    ]);
+    const paidAnchor = {
+      evidenceId: 'EV-PAY',
+      sha256Prefix: HASH_A.slice(0, 12),
+      charStart: 0,
+      charEnd: paidText.length,
+      quotedText: paidText,
+    };
+
+    const negated = runCitationVerificationGate(
+      [{ claimId: 'c-pay-bad', text: 'The invoice was not paid.', citations: [paidAnchor] }],
+      paidVault,
+    );
+    expect(negated.results[0]?.status).toBe('quarantined_unsupported_entailment');
+    expect(negated.results[0]?.reasons).toContain('payment_polarity_conflict');
+    expect(negated.canExportToLegalFiling).toBe(false);
+  });
 });

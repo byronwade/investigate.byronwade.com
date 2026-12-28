@@ -169,11 +169,17 @@ def environment(production=False):
     }
 
 
-def clean_head():
-    require(
-        not git("status", "--porcelain", "--untracked-files=normal"),
-        "promotion requires a clean, committed checkout",
-    )
+def clean_head(*, allow_catalog=False):
+    status = git("status", "--porcelain", "--untracked-files=normal").decode("utf-8", "replace")
+    dirty = [line for line in status.splitlines() if line.strip()]
+    if allow_catalog:
+        catalog_rel = CATALOG.relative_to(ROOT).as_posix()
+        dirty = [
+            line
+            for line in dirty
+            if not (len(line) >= 4 and line[:2] == " M" and line[3:] == catalog_rel)
+        ]
+    require(not dirty, "promotion requires a clean, committed checkout")
     return git("rev-parse", "HEAD").decode().strip()
 
 
@@ -242,7 +248,9 @@ class Website:
         require(run.returncode == 0, "website build failed")
         build_marker = ROOT / ".output/BUILD_ID"
         build_marker.parent.mkdir(parents=True, exist_ok=True)
-        build_marker.write_text(clean_head()[:16] + "\n", encoding="utf-8")
+        build_marker.write_text(
+            clean_head(allow_catalog=(target == "preview"))[:16] + "\n", encoding="utf-8"
+        )
         return build_marker.read_text(encoding="utf-8").strip()
 
     def preview(self, catalog, build_id, *, inspect=None):

@@ -98,22 +98,25 @@ const ABBREVIATIONS = [
 ];
 
 const NUMERIC_TOKEN_REGEX =
-  /(?:\$\d{1,3}(?:,\d{3})+(?:\.\d+)?(?!\d)|\$\d+(?:\.\d+)?(?!\d)|\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}\/\d{1,2}\/\d{2,4}\b|\b\d+\b)/g;
+  /(?:\$\d{1,3}(?:,\d{3})+(?:\.\d+)?(?!\d)|\$\d+(?:\.\d+)?(?!\d)|\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}\/\d{1,2}\/\d{2,4}\b|\b\d{1,3}(?:,\d{3})+(?:\.\d+)?\b|\b\d+(?:\.\d+)?\b)/g;
 
 const POLARITY_PAIRS: ReadonlyArray<{ positive: RegExp; negative: RegExp; label: string }> = [
   {
     positive: /\b(?:present|attended|on-site|inside)\b/i,
-    negative: /\b(?:off-site|absent|not\s+present|outside|never\s+attended)\b/i,
+    negative:
+      /\b(?:off-site|absent|not\s+(?:present|on-site|inside)|never\s+(?:present|attended)|outside)\b/i,
     label: 'presence_polarity_conflict',
   },
   {
     positive: /\b(?:approved|signed|authorized|confirmed)\b/i,
-    negative: /\b(?:denied|rejected|unsigned|unauthorized|never\s+signed|declined)\b/i,
+    negative:
+      /\b(?:denied|rejected|unsigned|unauthorized|not\s+(?:approved|signed|authorized|confirmed)|never\s+(?:approved|signed|authorized|confirmed)|declined)\b/i,
     label: 'authorization_polarity_conflict',
   },
   {
     positive: /\b(?:paid|settled|received)\b/i,
-    negative: /\b(?:unpaid|never\s+paid|not\s+received|missing|withheld)\b/i,
+    negative:
+      /\b(?:unpaid|not\s+(?:paid|settled|received)|never\s+(?:paid|settled|received)|missing|withheld)\b/i,
     label: 'payment_polarity_conflict',
   },
 ];
@@ -201,14 +204,12 @@ export function verifyCitationAnchor(
 
 function hasPolarityConflict(claimText: string, evidenceText: string): string | null {
   for (const pair of POLARITY_PAIRS) {
-    const claimPos = pair.positive.test(claimText) && !pair.negative.test(claimText);
-    const evNeg = pair.negative.test(evidenceText);
-    if (claimPos && evNeg) {
-      return pair.label;
-    }
+    const negGlobal = new RegExp(pair.negative.source, 'gi');
     const claimNeg = pair.negative.test(claimText);
-    const evPos = pair.positive.test(evidenceText) && !pair.negative.test(evidenceText);
-    if (claimNeg && evPos) {
+    const evNeg = pair.negative.test(evidenceText);
+    const claimPos = pair.positive.test(claimText.replace(negGlobal, ' ')) && !claimNeg;
+    const evPos = pair.positive.test(evidenceText.replace(negGlobal, ' ')) && !evNeg;
+    if ((claimPos && evNeg) || (claimNeg && evPos)) {
       return pair.label;
     }
   }
