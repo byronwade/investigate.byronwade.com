@@ -1,14 +1,18 @@
+pub mod entity_linkage;
 pub mod error;
 pub mod model;
 pub mod policy;
+pub mod temporal;
 
+pub use entity_linkage::*;
 pub use error::{CoreError, CoreResult};
 pub use model::*;
 pub use policy::*;
+pub use temporal::*;
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use super::*;
 
@@ -208,5 +212,292 @@ mod tests {
             }],
         };
         assert!(evaluate_camel_tool_policy(&ctx, &local_ok, false).is_ok());
+    }
+
+    #[test]
+    fn calibrate_timestamp_should_apply_offset_drift_precision_and_tz_padding() {
+        let base = UncertainTimestamp {
+            raw_timestamp_str: "2026-07-01T12:00:00Z".to_string(),
+            nominal_epoch_ms: 1_000_000_000,
+            precision_window_ms: 1_001,
+            tz_certainty: TzCertainty::ExplicitUtc,
+            skew_model: ClockSkewModel {
+                source_clock_id: "dvr-1".to_string(),
+                offset_ms: 300_000,
+                uncertainty_ms: 5_000,
+                drift_ppm: 50,
+                elapsed_from_anchor_ms: 86_400_000,
+            },
+        };
+        let calibrated = calibrate_timestamp(&base);
+        // drift = ceil(86_400_000 * 50 / 1_000_000) = 4_320, precision = ceil(1_001 / 2) = 501
+        assert_eq!(calibrated.total_uncertainty_ms, 5_000 + 4_320 + 501);
+        assert_eq!(calibrated.min_ms, 999_700_000 - 9_821);
+        assert_eq!(calibrated.max_ms, 999_700_000 + 9_821);
+
+        let mut dst = base.clone();
+        dst.tz_certainty = TzCertainty::LocalAmbiguousDst;
+        assert_eq!(
+            calibrate_timestamp(&dst).total_uncertainty_ms,
+            calibrated.total_uncertainty_ms + 3_600_000
+        );
+
+        let mut unknown = base;
+        unknown.tz_certainty = TzCertainty::UnknownTz;
+        assert_eq!(
+            calibrate_timestamp(&unknown).total_uncertainty_ms,
+            calibrated.total_uncertainty_ms + 12 * 3_600_000
+        );
+    }
+
+    #[test]
+    fn allen_relation_should_classify_all_thirteen_relations() {
+        let mk = |min_ms: i64, max_ms: i64| CalibratedInterval {
+            raw_timestamp_str: String::new(),
+            source_clock_id: "c".to_string(),
+            min_ms,
+            max_ms,
+            total_uncertainty_ms: 0,
+        };
+        assert_eq!(
+            allen_relation(&mk(0, 5), &mk(10, 15)),
+            AllenRelation::Before
+        );
+        assert_eq!(
+            allen_relation(&mk(0, 10), &mk(10, 15)),
+            AllenRelation::Meets
+        );
+        assert_eq!(
+            allen_relation(&mk(0, 12), &mk(10, 15)),
+            AllenRelation::Overlaps
+        );
+        assert_eq!(
+            allen_relation(&mk(0, 15), &mk(10, 15)),
+            AllenRelation::FinishedBy
+        );
+        assert_eq!(
+            allen_relation(&mk(0, 20), &mk(10, 15)),
+            AllenRelation::Contains
+        );
+        assert_eq!(
+            allen_relation(&mk(10, 12), &mk(10, 15)),
+            AllenRelation::Starts
+        );
+        assert_eq!(
+            allen_relation(&mk(10, 15), &mk(10, 15)),
+            AllenRelation::Equals
+        );
+        assert_eq!(
+            allen_relation(&mk(10, 20), &mk(10, 15)),
+            AllenRelation::StartedBy
+        );
+        assert_eq!(
+            allen_relation(&mk(11, 14), &mk(10, 15)),
+            AllenRelation::During
+        );
+        assert_eq!(
+            allen_relation(&mk(12, 15), &mk(10, 15)),
+            AllenRelation::Finishes
+        );
+        assert_eq!(
+            allen_relation(&mk(12, 20), &mk(10, 15)),
+            AllenRelation::OverlappedBy
+        );
+        assert_eq!(
+            allen_relation(&mk(15, 20), &mk(10, 15)),
+            AllenRelation::MetBy
+        );
+        assert_eq!(
+            allen_relation(&mk(20, 25), &mk(10, 15)),
+            AllenRelation::After
+        );
+    }
+
+    #[test]
+    fn evaluate_interval_alibi_should_distinguish_skewed_ambiguity_from_contradiction() {
+        let base_ms = 1_700_000_000_000_i64;
+        let synced_a = calibrate_timestamp(&UncertainTimestamp {
+            raw_timestamp_str: "a".to_string(),
+            nominal_epoch_ms: base_ms,
+            precision_window_ms: 0,
+            tz_certainty: TzCertainty::ExplicitUtc,
+            skew_model: ClockSkewModel {
+                source_clock_id: "ntp-a".to_string(),
+                offset_ms: 0,
+                uncertainty_ms: 15_000,
+                drift_ppm: 0,
+                elapsed_from_anchor_ms: 0,
+            },
+        });
+        let skewed_b = calibrate_timestamp(&UncertainTimestamp {
+            raw_timestamp_str: "b".to_string(),
+            nominal_epoch_ms: base_ms + 120_000,
+            precision_window_ms: 0,
+            tz_certainty: TzCertainty::ExplicitUtc,
+            skew_model: ClockSkewModel {
+                source_clock_id: "dvr-b".to_string(),
+                offset_ms: 300_000,
+                uncertainty_ms: 0,
+                drift_ppm: 0,
+                elapsed_from_anchor_ms: 0,
+            },
+        });
+        // Separation spans [165s, 195s], straddling required 180s travel gap.
+        let ambig = evaluate_interval_alibi(&synced_a, &skewed_b, 180_000);
+        assert_eq!(ambig.status, AlibiStatus::AmbiguousVerifyClock);
+
+        let synced_b = calibrate_timestamp(&UncertainTimestamp {
+            raw_timestamp_str: "b-sync".to_string(),
+            nominal_epoch_ms: base_ms + 20_000,
+            precision_window_ms: 0,
+            tz_certainty: TzCertainty::ExplicitUtc,
+            skew_model: ClockSkewModel {
+                source_clock_id: "ntp-b".to_string(),
+                offset_ms: 0,
+                uncertainty_ms: 5_000,
+                drift_ppm: 0,
+                elapsed_from_anchor_ms: 0,
+            },
+        });
+        let contra = evaluate_interval_alibi(&synced_a, &synced_b, 180_000);
+        assert_eq!(contra.status, AlibiStatus::ProvablyDisjointContradiction);
+    }
+
+    #[test]
+    fn evaluate_ach_matrix_should_rank_inconsistency_and_flag_diagnostic_items() {
+        let hypotheses = vec!["h1".to_string(), "h2".to_string()];
+        let evidence = vec![
+            AchEvidenceItem {
+                id: "e-diag".to_string(),
+                ratings: BTreeMap::from([
+                    ("h1".to_string(), AchCell::Consistent),
+                    ("h2".to_string(), AchCell::StrongInconsistent),
+                ]),
+            },
+            AchEvidenceItem {
+                id: "e-non-diag".to_string(),
+                ratings: BTreeMap::from([
+                    ("h1".to_string(), AchCell::Inconsistent),
+                    ("h2".to_string(), AchCell::Inconsistent),
+                ]),
+            },
+        ];
+        let result = evaluate_ach_matrix(&hypotheses, &evidence);
+        assert_eq!(result.inconsistency_scores.get("h1"), Some(&1));
+        assert_eq!(result.inconsistency_scores.get("h2"), Some(&3));
+        assert_eq!(result.least_inconsistent_hypothesis.as_deref(), Some("h1"));
+        assert_eq!(result.diagnostic_evidence_ids, vec!["e-diag".to_string()]);
+    }
+
+    #[test]
+    fn ocr_normalized_similarity_should_collapse_homoglyphs() {
+        let sim = ocr_normalized_similarity("M1chael 0'Conne11", "Michael O'Connell");
+        assert!(sim >= 0.99);
+    }
+
+    #[test]
+    fn check_must_not_link_and_score_pair_should_enforce_negative_precedence() {
+        let a = EntityMention {
+            mention_id: "a".to_string(),
+            name: "Jordan Ellis".to_string(),
+            dob: Some("1980-04-12".to_string()),
+            city: Some("Seattle".to_string()),
+            verified_identifier: Some("DL-111".to_string()),
+            identifier_kind: Some("drivers_license".to_string()),
+            location_window: Some(LocationWindow {
+                start_ms: 100,
+                end_ms: 200,
+                place: "Pier 4".to_string(),
+            }),
+        };
+        let b = EntityMention {
+            mention_id: "b".to_string(),
+            name: "Jordan Ellis".to_string(),
+            dob: Some("1992-09-01".to_string()),
+            city: Some("Seattle".to_string()),
+            verified_identifier: Some("DL-222".to_string()),
+            identifier_kind: Some("drivers_license".to_string()),
+            location_window: Some(LocationWindow {
+                start_ms: 150,
+                end_ms: 250,
+                place: "Harbor Gate".to_string(),
+            }),
+        };
+        let reasons = check_must_not_link(&a, &b);
+        assert!(reasons
+            .iter()
+            .any(|r| r == "distinct_verified_id:drivers_license"));
+        assert!(reasons.iter().any(|r| r == "distinct_dob"));
+        assert!(reasons
+            .iter()
+            .any(|r| r == "impossible_simultaneous_location"));
+
+        let scored = score_entity_pair(&a, &b);
+        assert_eq!(scored.classification, LinkClassification::MustNotLink);
+        assert!(scored.requires_human_approval);
+
+        let exact = EntityMention {
+            mention_id: "a2".to_string(),
+            dob: Some("1980-04-12".to_string()),
+            verified_identifier: Some("DL-111".to_string()),
+            location_window: None,
+            ..a.clone()
+        };
+        let exact_link = score_entity_pair(&a, &exact);
+        assert_eq!(exact_link.classification, LinkClassification::ExactIdentity);
+        assert!(!exact_link.requires_human_approval);
+
+        let candidate_b = EntityMention {
+            mention_id: "a3".to_string(),
+            name: "J0rdan E11is".to_string(),
+            dob: None,
+            city: Some("Seattle".to_string()),
+            verified_identifier: None,
+            identifier_kind: None,
+            location_window: None,
+        };
+        let cand = score_entity_pair(&a, &candidate_b);
+        assert_eq!(cand.classification, LinkClassification::CandidateLink);
+        assert!(cand.requires_human_approval);
+    }
+
+    #[test]
+    fn cluster_correlation_safe_should_block_homonym_bridge_merge() {
+        let p1 = EntityMention {
+            mention_id: "p1".to_string(),
+            name: "Alex Morgan".to_string(),
+            dob: Some("1980-01-15".to_string()),
+            city: Some("Seattle".to_string()),
+            verified_identifier: None,
+            identifier_kind: None,
+            location_window: None,
+        };
+        let bridge = EntityMention {
+            mention_id: "bridge".to_string(),
+            name: "Alex Morgan".to_string(),
+            dob: None,
+            city: Some("Seattle".to_string()),
+            verified_identifier: None,
+            identifier_kind: None,
+            location_window: None,
+        };
+        let p2 = EntityMention {
+            mention_id: "p2".to_string(),
+            name: "Alex Morgan".to_string(),
+            dob: Some("1992-07-22".to_string()),
+            city: Some("Seattle".to_string()),
+            verified_identifier: None,
+            identifier_kind: None,
+            location_window: None,
+        };
+        let mentions = vec![p1.clone(), bridge.clone(), p2.clone()];
+        let links = vec![
+            score_entity_pair(&p1, &bridge),
+            score_entity_pair(&bridge, &p2),
+            score_entity_pair(&p1, &p2),
+        ];
+        let clusters = cluster_correlation_safe(&mentions, &links, 4.0);
+        assert_eq!(clusters.len(), 2);
+        assert!(clusters.iter().all(|c| c.must_not_link_violations == 0));
     }
 }
