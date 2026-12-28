@@ -1507,4 +1507,88 @@ mod tests {
         let _ = SearchIndex::open_with_db_migration(&idx2, &db2).unwrap();
         assert!(!dir2.path().join("tantivy_index.legacy-bak").exists());
     }
+
+    #[test]
+    fn migration_should_preserve_previously_retained_legacy_backup() {
+        use chrono::Utc;
+        use investigate_core::{
+            CustodyState, EvidenceItem, MediaKind, OcrDocumentResult, OcrPageResult, OcrStatus,
+            SensitivityLevel,
+        };
+        use tantivy::schema::{Schema, STORED, STRING, TEXT};
+        use tantivy::{doc, Index};
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("investigate.sqlite3")).unwrap();
+        let now = Utc::now();
+        db.insert_evidence(&EvidenceItem {
+            id: "ev-pres".to_string(),
+            case_id: "case-northridge-demo".to_string(),
+            original_filename: "pres.pdf".to_string(),
+            mime_type: "application/pdf".to_string(),
+            byte_size: 100,
+            blake3_hex: "e".repeat(64),
+            sha256_hex: "f".repeat(64),
+            vault_rel_path: "originals/ee/pres".to_string(),
+            media_kind: MediaKind::Pdf,
+            sensitivity: SensitivityLevel::Confidential,
+            custody_state: CustodyState::Sealed,
+            collected_at: now,
+            collected_by: "det-1".to_string(),
+            source_attribution: "test".to_string(),
+            metadata_json: serde_json::json!({}),
+            perceptual_hash: None,
+            ocr_status: OcrStatus::Completed,
+            is_synthetic_demo: true,
+            created_at: now,
+        })
+        .unwrap();
+        db.save_ocr_result(&OcrDocumentResult {
+            evidence_id: "ev-pres".to_string(),
+            case_id: "case-northridge-demo".to_string(),
+            engine: "test".to_string(),
+            total_duration_ms: 1,
+            page_count: 1,
+            word_count: 2,
+            pages: vec![OcrPageResult {
+                page_number: 1,
+                width: 100,
+                height: 100,
+                engine: "test".to_string(),
+                extraction_method: "embedded".to_string(),
+                duration_ms: 1,
+                text_angle_deg: None,
+                full_text: "Preserved backup test".to_string(),
+                lines: Vec::new(),
+            }],
+            completed_at: now,
+        })
+        .unwrap();
+
+        let existing_bak = dir.path().join("tantivy_index.legacy-bak");
+        fs::create_dir_all(&existing_bak).unwrap();
+        fs::write(existing_bak.join("sentinel.txt"), "keep-me").unwrap();
+
+        let idx = dir.path().join("tantivy_index");
+        fs::create_dir_all(&idx).unwrap();
+        let mut s = Schema::builder();
+        let f_id = s.add_text_field("doc_id", STRING | STORED);
+        let f_ev = s.add_text_field("evidence_id", STRING | STORED);
+        let f_pg = s.add_u64_field("page_number", STORED);
+        let f_b = s.add_text_field("body", TEXT | STORED);
+        let leg = Index::create_in_dir(&idx, s.build()).unwrap();
+        let mut w = leg.writer(16_000_000).unwrap();
+        w.add_document(doc!(f_id => "ev-pres:p1", f_ev => "ev-pres", f_pg => 1_u64, f_b => "pres"))
+            .unwrap();
+        w.commit().unwrap();
+        drop(w);
+        drop(leg);
+
+        let _ = SearchIndex::open_with_db_migration(&idx, &db).unwrap();
+        assert_eq!(
+            fs::read_to_string(existing_bak.join("sentinel.txt")).unwrap(),
+            "keep-me"
+        );
+        assert!(!dir.path().join("tantivy_index.legacy-bak.1").exists());
+    }
 }

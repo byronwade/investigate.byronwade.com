@@ -267,10 +267,8 @@ fn is_joint_citation_boundary(left: &str, right: &str) -> bool {
         && (is_citation_only_prefix(left) || !right_has_non_citation_content(right))
 }
 
-fn split_into_clauses(text: &str) -> Vec<&str> {
-    let comma_conjunctions = [", while ", ", whereas ", ", but ", ", and "];
-    let bare_conjunctions = [" while ", " whereas ", " but ", " yet ", " and "];
-    let mut clauses = Vec::new();
+fn split_into_sentences(text: &str) -> Vec<&str> {
+    let mut sentences = Vec::new();
     for line in text.lines() {
         let mut start = 0_usize;
         let bytes = line.as_bytes();
@@ -289,10 +287,35 @@ fn split_into_clauses(text: &str) -> Vec<&str> {
             {
                 let seg = line[start..=i].trim();
                 if !seg.is_empty() {
-                    clauses.push(seg);
+                    sentences.push(seg);
                 }
                 i += if bytes[i + 1] == b' ' { 2 } else { 1 };
                 start = i;
+                continue;
+            }
+            i += 1;
+        }
+        let tail = line[start..].trim();
+        if !tail.is_empty() {
+            sentences.push(tail);
+        }
+    }
+    sentences
+}
+
+fn split_into_clauses(text: &str) -> Vec<&str> {
+    let comma_conjunctions = [", while ", ", whereas ", ", but ", ", and "];
+    let bare_conjunctions = [" while ", " whereas ", " but ", " yet ", " and "];
+    let mut clauses = Vec::new();
+    for line in split_into_sentences(text) {
+        let mut start = 0_usize;
+        let bytes = line.as_bytes();
+        let mut in_quotes = false;
+        let mut i = 0_usize;
+        while i < bytes.len() {
+            if bytes[i] == b'"' {
+                in_quotes = !in_quotes;
+                i += 1;
                 continue;
             }
             if !in_quotes && bytes[i] == b',' {
@@ -314,9 +337,16 @@ fn split_into_clauses(text: &str) -> Vec<&str> {
                     start = i;
                     continue;
                 }
+                let is_numeric_comma = i > 0
+                    && bytes[i - 1].is_ascii_digit()
+                    && bytes[i + 1..]
+                        .iter()
+                        .take_while(|b| b.is_ascii_digit())
+                        .count()
+                        == 3;
                 let sep_len = if tail_lower.starts_with(", ") {
                     2
-                } else if i + 1 < bytes.len() && !bytes[i + 1].is_ascii_digit() {
+                } else if i + 1 < bytes.len() && !is_numeric_comma {
                     1
                 } else {
                     0

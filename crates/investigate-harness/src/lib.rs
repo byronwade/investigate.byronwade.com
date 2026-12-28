@@ -768,6 +768,30 @@ mod tests {
         let trailing_tight_joint =
             verify_citations_against_excerpts("$9,000.00 [ev-a],[ev-b].", &excerpts);
         assert!(trailing_tight_joint.all_verified);
+
+        let comma_digit_bad = verify_citations_against_excerpts(
+            "[ev-a] billed $9,000.00 twice,2 charges were disputed [ev-b].",
+            &excerpts,
+        );
+        assert!(!comma_digit_bad.all_verified);
+        assert!(comma_digit_bad
+            .unverified_numbers
+            .iter()
+            .any(|n| n == "9000"));
+
+        let comma_digit_int_bad = verify_citations_against_excerpts(
+            "[ev-a] billed 9000,2 charges were disputed [ev-b].",
+            &excerpts,
+        );
+        assert!(!comma_digit_int_bad.all_verified);
+        assert!(comma_digit_int_bad
+            .unverified_numbers
+            .iter()
+            .any(|n| n == "9000"));
+
+        let trailing_next_sentence =
+            verify_citations_against_excerpts("$9,000.00 [ev-a],[ev-b]. Next sentence.", &excerpts);
+        assert!(trailing_next_sentence.all_verified);
     }
 
     #[tokio::test]
@@ -840,6 +864,17 @@ mod tests {
         ));
         let msgs = storage.db.list_messages(&convo.id).unwrap();
         assert!(msgs.is_empty());
+        assert!(storage
+            .db
+            .list_workspace_artifacts("case-northridge-demo")
+            .unwrap()
+            .iter()
+            .all(|a| a.id != "search-case-northridge-demo"));
+        assert!(storage
+            .db
+            .list_findings("case-northridge-demo")
+            .unwrap()
+            .is_empty());
     }
 
     #[tokio::test]
@@ -882,5 +917,16 @@ mod tests {
         assert!(err.is_err());
         let msgs = storage.db.list_messages(&convo.id).unwrap();
         assert!(msgs.is_empty());
+        assert!(storage
+            .db
+            .list_workspace_artifacts("case-northridge-demo")
+            .unwrap()
+            .iter()
+            .all(|a| a.id != "search-case-northridge-demo"));
+        assert!(storage
+            .db
+            .list_findings("case-northridge-demo")
+            .unwrap()
+            .is_empty());
     }
 }

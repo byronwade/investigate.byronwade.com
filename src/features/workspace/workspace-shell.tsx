@@ -61,7 +61,8 @@ export function WorkspaceShell(): React.JSX.Element {
   const activeConvoIdRef = useRef<string | null>(null);
 
   const ne = (v: unknown) =>
-    typeof v === 'string' && v.replace(/[\s\uFEFF\u200B-\u200D\u2060\u00AD]/g, '').length > 0;
+    typeof v === 'string' &&
+    v.replace(/[\s\p{Cc}\uFEFF\u200B-\u200D\u2060\u00AD]/gu, '').length > 0;
 
   function hasNonEmptyTable(raw: unknown): boolean {
     if (!Array.isArray(raw)) return false;
@@ -256,6 +257,10 @@ export function WorkspaceShell(): React.JSX.Element {
     if (!activeCaseId) return;
     const gen = caseGenRef.current;
     const convoGen = ++convoGenRef.current;
+    setBusy(true);
+    activeConvoIdRef.current = null;
+    setActiveConvoId(null);
+    setMessages([]);
     try {
       const convo = await desktopBridge.createConversation(
         activeCaseId,
@@ -271,6 +276,10 @@ export function WorkspaceShell(): React.JSX.Element {
     } catch (err) {
       if (gen !== caseGenRef.current || convoGen !== convoGenRef.current) return;
       showStatus(err instanceof Error ? err.message : 'Failed to create conversation');
+    } finally {
+      if (gen === caseGenRef.current && convoGen === convoGenRef.current) {
+        setBusy(false);
+      }
     }
   };
 
@@ -331,29 +340,26 @@ export function WorkspaceShell(): React.JSX.Element {
   };
 
   const handleSend = async (prompt: string) => {
-    if (!activeCaseId) return;
+    if (!activeCaseId || busy) return;
     const gen = caseGenRef.current;
     let convoGen = convoGenRef.current;
     let convoId = activeConvoIdRef.current ?? activeConvoId;
-    if (!convoId) {
-      convoGen = ++convoGenRef.current;
-      const hasBioAttached = attachedIds.some(
-        (id) => evidenceMap.get(id)?.sensitivity === 'biometricRestricted',
-      );
-      const convo = await desktopBridge.createConversation(
-        activeCaseId,
-        hasBioAttached ? 'Restricted investigation chat' : prompt.slice(0, 42),
-      );
-      if (gen !== caseGenRef.current || convoGen !== convoGenRef.current) return;
-      setConversations((curr) => [convo, ...curr]);
-      activeConvoIdRef.current = convo.id;
-      setActiveConvoId(convo.id);
-      setMessages([]);
-      convoId = convo.id;
-    }
     setBusy(true);
     setSection('chat');
     try {
+      if (!convoId) {
+        convoGen = ++convoGenRef.current;
+        const convo = await desktopBridge.createConversation(
+          activeCaseId,
+          `Investigation ${conversations.length + 1}`,
+        );
+        if (gen !== caseGenRef.current || convoGen !== convoGenRef.current) return;
+        setConversations((curr) => [convo, ...curr]);
+        activeConvoIdRef.current = convo.id;
+        setActiveConvoId(convo.id);
+        setMessages([]);
+        convoId = convo.id;
+      }
       const resp = await desktopBridge.sendHarnessMessage(
         activeCaseId,
         convoId,

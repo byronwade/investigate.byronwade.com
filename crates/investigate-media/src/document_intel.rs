@@ -944,6 +944,7 @@ fn extract_docx(bytes: &[u8]) -> CoreResult<(Vec<OcrPageResult>, Vec<StructuredT
     reader.config_mut().trim_text(false);
     let mut out = String::new();
     let mut in_text = false;
+    let mut has_source_content = false;
     let mut table_depth = 0_usize;
     let mut in_cell = false;
     let mut current_table: Vec<Vec<String>> = Vec::new();
@@ -993,6 +994,9 @@ fn extract_docx(bytes: &[u8]) -> CoreResult<(Vec<OcrPageResult>, Vec<StructuredT
             },
             Ok(Event::Text(t)) if in_text => {
                 out.push_str(t.as_ref());
+                if has_visible_content(t.as_ref()) {
+                    has_source_content = true;
+                }
                 if in_cell {
                     current_cell.push_str(t.as_ref());
                 }
@@ -1015,7 +1019,7 @@ fn extract_docx(bytes: &[u8]) -> CoreResult<(Vec<OcrPageResult>, Vec<StructuredT
                 }
                 "w:tr" => {
                     out.push('\n');
-                    if table_depth == 1 && current_row.iter().any(|c| !c.is_empty()) {
+                    if table_depth == 1 && current_row.iter().any(|c| has_visible_content(c)) {
                         current_table.push(std::mem::take(&mut current_row));
                     } else {
                         current_row.clear();
@@ -1047,7 +1051,7 @@ fn extract_docx(bytes: &[u8]) -> CoreResult<(Vec<OcrPageResult>, Vec<StructuredT
         }
     }
 
-    let pages = if has_visible_content(&out) {
+    let pages = if has_source_content {
         vec![OcrPageResult {
             page_number: 1,
             width: 0,

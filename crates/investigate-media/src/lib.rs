@@ -583,6 +583,28 @@ mod tests {
         assert_eq!(bom_txt.page_count, 0);
         assert!(bom_txt.pages.is_empty());
 
+        let mut docx_buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut docx_buf));
+            let opts = zip::write::SimpleFileOptions::default();
+            zip.start_file("word/document.xml", opts).unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0"?><w:document><w:body><w:tbl><w:tr><w:tc><w:p/></w:tc></w:tr></w:tbl></w:body></w:document>"#,
+            )
+            .unwrap();
+            zip.finish().unwrap();
+        }
+        let empty_docx = extract_document(
+            &docx_buf,
+            "empty_table.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            &router,
+        )
+        .unwrap();
+        assert_eq!(empty_docx.page_count, 0);
+        assert!(empty_docx.pages.is_empty());
+        assert!(empty_docx.tables.is_empty());
+
         let ws_buf = build_minimal_xlsx_zip(
             br#"<?xml version="1.0" encoding="UTF-8"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">

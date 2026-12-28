@@ -117,6 +117,7 @@ impl HarnessOrchestrator {
 
         let mut steps = Vec::new();
         let mut opened_artifacts = Vec::new();
+        let mut pending_findings: Vec<FindingRecord> = Vec::new();
         let mut citations = Vec::new();
         let mut excerpts = Vec::new();
         let mut summary_lines = Vec::new();
@@ -265,7 +266,6 @@ impl HarnessOrchestrator {
                             created_at: now,
                             updated_at: now,
                         };
-                        let _ = self.storage.db.upsert_workspace_artifact(&art);
                         opened_artifacts.push(art);
                     }
 
@@ -350,7 +350,6 @@ impl HarnessOrchestrator {
                             created_at: now,
                             updated_at: now,
                         };
-                        let _ = self.storage.db.upsert_workspace_artifact(&art);
                         opened_artifacts.push(art);
                     }
                 }
@@ -480,7 +479,7 @@ impl HarnessOrchestrator {
                                     requires_human_review: true,
                                     created_at: now,
                                 };
-                                let _ = self.storage.db.insert_finding(&finding);
+                                pending_findings.push(finding);
                                 summary_lines.push(format!(
                                     "  - **Conflicting PDF Layer** (`{}` p.{}): flags `{}` -> preferred `{}`.",
                                     item.original_filename,
@@ -520,7 +519,6 @@ impl HarnessOrchestrator {
                             created_at: now,
                             updated_at: now,
                         };
-                        let _ = self.storage.db.upsert_workspace_artifact(&art);
                         opened_artifacts.push(art);
                     }
                 }
@@ -563,7 +561,6 @@ impl HarnessOrchestrator {
                                 created_at: now,
                                 updated_at: now,
                             };
-                            let _ = self.storage.db.upsert_workspace_artifact(&art);
                             opened_artifacts.push(art);
                         }
                     }
@@ -639,7 +636,6 @@ impl HarnessOrchestrator {
                 created_at: now,
                 updated_at: now,
             };
-            let _ = self.storage.db.upsert_workspace_artifact(&art);
             opened_artifacts.push(art);
         }
 
@@ -779,7 +775,6 @@ impl HarnessOrchestrator {
                 created_at: now,
                 updated_at: now,
             };
-            let _ = self.storage.db.upsert_workspace_artifact(&art);
             opened_artifacts.push(art);
         }
 
@@ -814,7 +809,7 @@ impl HarnessOrchestrator {
                 detail: Some(conflict.detail.clone()),
             });
             summary_lines.insert(0, format!("[Cross-Document Conflict] {}", conflict.detail));
-            let _ = self.storage.db.insert_finding(&FindingRecord {
+            pending_findings.push(FindingRecord {
                 id: Uuid::new_v4().to_string(),
                 case_id: case_id.to_string(),
                 summary: conflict.detail.clone(),
@@ -915,6 +910,12 @@ impl HarnessOrchestrator {
         };
         self.storage.db.append_message(&user_message)?;
         self.storage.db.append_message(&assistant_message)?;
+        for art in &opened_artifacts {
+            let _ = self.storage.db.upsert_workspace_artifact(art);
+        }
+        for finding in &pending_findings {
+            let _ = self.storage.db.insert_finding(finding);
+        }
 
         if !citations.is_empty() {
             let _ = self.storage.db.insert_finding(&FindingRecord {

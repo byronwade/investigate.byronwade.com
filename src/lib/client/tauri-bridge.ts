@@ -1019,7 +1019,8 @@ export const desktopBridge = {
           ? (targetPayload.ocr as Record<string, unknown>)
           : targetPayload;
       const ne = (v: unknown) =>
-        typeof v === 'string' && v.replace(/[\s\uFEFF\u200B-\u200D\u2060\u00AD]/g, '').length > 0;
+        typeof v === 'string' &&
+        v.replace(/[\s\p{Cc}\uFEFF\u200B-\u200D\u2060\u00AD]/gu, '').length > 0;
       const pagesOk =
         Array.isArray(ocrObj.pages) &&
         ocrObj.pages.some((p) => {

@@ -859,25 +859,34 @@ impl SearchIndex {
                         }
                     };
 
-                if backup_dir.exists() {
-                    fs::remove_dir_all(&backup_dir)?;
-                }
-                fs::rename(dir, &backup_dir)?;
+                let target_backup_dir = if backup_dir.exists() {
+                    let mut seq = 1_u32;
+                    loop {
+                        let candidate = dir.with_file_name(format!("{dir_name}.legacy-bak.{seq}"));
+                        if !candidate.exists() {
+                            break candidate;
+                        }
+                        seq = seq.saturating_add(1);
+                    }
+                } else {
+                    backup_dir.clone()
+                };
+                fs::rename(dir, &target_backup_dir)?;
                 if let Err(swap_err) = fs::rename(&staging_dir, dir) {
-                    let _ = fs::rename(&backup_dir, dir);
+                    let _ = fs::rename(&target_backup_dir, dir);
                     let _ = fs::remove_dir_all(&staging_dir);
                     return Err(CoreError::Io(swap_err));
                 }
                 let reopened = Index::open_in_dir(dir)
                     .map_err(|e| CoreError::Internal(format!("tantivy reopened: {e}")))?;
-                // Only discard backup when every live legacy doc mapped cleanly and survived.
+                // Only discard this migration's backup when every live legacy doc mapped and survived.
                 if let Ok(legacy) = legacy_coverage {
                     if legacy.unmapped_live_docs == 0
                         && staged_doc_count >= legacy.live_docs
                         && legacy.evidence_ids.is_subset(&migrated_evidence_ids)
                         && legacy.page_keys.is_subset(&migrated_page_keys)
                     {
-                        let _ = fs::remove_dir_all(&backup_dir);
+                        let _ = fs::remove_dir_all(&target_backup_dir);
                     }
                 }
                 reopened
