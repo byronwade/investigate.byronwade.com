@@ -156,11 +156,17 @@ export function WorkspaceShell(): React.JSX.Element {
     setActiveArtifactId((prev) => prev ?? arts[0]?.id ?? null);
     if (convoGen !== convoGenRef.current) return;
     if (convos[0]) {
-      activeConvoIdRef.current = convos[0].id;
-      setActiveConvoId(convos[0].id);
-      const msgs = await desktopBridge.getConversationMessages(convos[0].id);
+      const firstId = convos[0].id;
+      activeConvoIdRef.current = firstId;
+      setActiveConvoId(firstId);
+      const msgs = await desktopBridge.getConversationMessages(firstId);
       if (gen !== caseGenRef.current || convoGen !== convoGenRef.current) return;
-      setMessages(msgs);
+      setMessages((curr) =>
+        mergeMessages(
+          msgs,
+          curr.filter((m) => m.conversationId === firstId),
+        ),
+      );
     } else {
       activeConvoIdRef.current = null;
       setActiveConvoId(null);
@@ -303,10 +309,14 @@ export function WorkspaceShell(): React.JSX.Element {
     try {
       const msgs = await desktopBridge.getConversationMessages(convoId);
       if (gen !== caseGenRef.current || convoGen !== convoGenRef.current) return;
-      setMessages(msgs);
+      setMessages((curr) =>
+        mergeMessages(
+          msgs,
+          curr.filter((m) => m.conversationId === convoId),
+        ),
+      );
     } catch (err) {
       if (gen !== caseGenRef.current || convoGen !== convoGenRef.current) return;
-      setMessages([]);
       showStatus(err instanceof Error ? err.message : 'Failed to load conversation');
     }
   };

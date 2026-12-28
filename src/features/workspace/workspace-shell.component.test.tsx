@@ -440,4 +440,92 @@ describe('WorkspaceShell', () => {
     expect(screen.getAllByText('Nav reconciliation prompt')).toHaveLength(1);
     expect(screen.getAllByText('Nav reconciliation reply')).toHaveLength(1);
   });
+
+  it('preserves a turn sent while conversation selection history is still loading', async () => {
+    const user = userEvent.setup();
+    const existingConvos = await desktopBridge.listConversations('case-northridge-demo');
+    const existing = existingConvos[0];
+    expect(existing).toBeDefined();
+    if (!existing) return;
+    const priorMsgs = await desktopBridge.getConversationMessages(existing.id);
+
+    const now = new Date().toISOString();
+    const turnUserMsg: ChatMessageDto = {
+      id: 'msg-while-loading-user',
+      conversationId: existing.id,
+      role: 'user',
+      content: 'Sent while loading',
+      steps: [],
+      citations: [],
+      epistemicStatus: null,
+      createdAt: now,
+    };
+    const turnAssistantMsg: ChatMessageDto = {
+      id: 'msg-while-loading-assistant',
+      conversationId: existing.id,
+      role: 'assistant',
+      content: 'Reply while loading',
+      steps: [],
+      citations: [],
+      epistemicStatus: 'reported',
+      createdAt: now,
+    };
+
+    let convoACalls = 0;
+    let resolveSelection!: (msgs: ChatMessageDto[]) => void;
+
+    vi.spyOn(desktopBridge, 'getConversationMessages').mockImplementation(async (convoId) => {
+      if (convoId !== existing.id) return [];
+      convoACalls += 1;
+      if (convoACalls === 2) {
+        return new Promise<ChatMessageDto[]>((resolve) => {
+          resolveSelection = resolve;
+        });
+      }
+      return [...priorMsgs];
+    });
+    vi.spyOn(desktopBridge, 'sendHarnessMessage').mockResolvedValue({
+      userMessage: turnUserMsg,
+      assistantMessage: turnAssistantMsg,
+      openedArtifacts: [],
+      providerUsed: 'preview-local',
+      policyBlockedExternal: false,
+    });
+
+    render(<WorkspaceShell />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: existing.title })).toBeInTheDocument();
+      expect(convoACalls).toBe(1);
+    });
+
+    await user.click(screen.getByRole('button', { name: /^Connections$/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: /Engines & connections/i })).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: existing.title }));
+    await waitFor(() => {
+      expect(screen.getByRole('textbox', { name: /Investigative objective/i })).toBeInTheDocument();
+      expect(convoACalls).toBe(2);
+    });
+
+    const input = screen.getByRole('textbox', { name: /Investigative objective/i });
+    await user.type(input, 'Sent while loading');
+    await user.click(screen.getByRole('button', { name: /^Run$/i }));
+
+    await waitFor(() => {
+      expect(screen.getAllByText('Sent while loading')).toHaveLength(1);
+      expect(screen.getAllByText('Reply while loading')).toHaveLength(1);
+    });
+
+    resolveSelection([...priorMsgs]);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    if (priorMsgs[0]) {
+      expect(screen.getByText(priorMsgs[0].content)).toBeInTheDocument();
+    }
+    expect(screen.getAllByText('Sent while loading')).toHaveLength(1);
+    expect(screen.getAllByText('Reply while loading')).toHaveLength(1);
+  });
 });

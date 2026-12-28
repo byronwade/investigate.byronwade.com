@@ -931,6 +931,64 @@ mod tests {
             .unverified_numbers
             .iter()
             .any(|n| n == "1000"));
+
+        let date_excerpts = vec![EvidenceExcerpt {
+            evidence_id: "ev-date".to_string(),
+            label: "report.pdf".to_string(),
+            sensitivity: SensitivityLevel::Internal,
+            content: "Issued 12/31/2025. Report year 2025.".to_string(),
+        }];
+        let date_as_currency_slash =
+            verify_citations_against_excerpts("[ev-date] billed $2,025.00/month.", &date_excerpts);
+        assert!(!date_as_currency_slash.all_verified);
+        assert!(date_as_currency_slash
+            .unverified_numbers
+            .iter()
+            .any(|n| n == "2025"));
+
+        let date_as_currency =
+            verify_citations_against_excerpts("[ev-date] billed $2,025.00.", &date_excerpts);
+        assert!(!date_as_currency.all_verified);
+        assert!(date_as_currency
+            .unverified_numbers
+            .iter()
+            .any(|n| n == "2025"));
+
+        let date_exact_valid =
+            verify_citations_against_excerpts("[ev-date] issued 12/31/2025.", &date_excerpts);
+        assert!(date_exact_valid.all_verified);
+
+        let date_mismatch_bad =
+            verify_citations_against_excerpts("[ev-date] issued 12/31/2024.", &date_excerpts);
+        assert!(!date_mismatch_bad.all_verified);
+        assert!(date_mismatch_bad
+            .unverified_numbers
+            .iter()
+            .any(|n| n == "12/31/2024"));
+
+        let currency_slash_num_bad =
+            verify_citations_against_excerpts("[ev-a] billed $9,000/12.", &excerpts);
+        assert!(!currency_slash_num_bad.all_verified);
+        assert!(currency_slash_num_bad
+            .unverified_numbers
+            .iter()
+            .any(|n| n == "9000"));
+
+        let joint_followed_by_yet_valid = verify_citations_against_excerpts(
+            "$9,000.00 [ev-a], [ev-b], and [ev-c], yet [ev-b] billed $2,000.00.",
+            &three_excerpts,
+        );
+        assert!(joint_followed_by_yet_valid.all_verified);
+
+        let joint_followed_by_yet_bad = verify_citations_against_excerpts(
+            "$9,000.00 [ev-a], [ev-b], and [ev-c], yet [ev-b] billed $1,000.00.",
+            &three_excerpts,
+        );
+        assert!(!joint_followed_by_yet_bad.all_verified);
+        assert!(joint_followed_by_yet_bad
+            .unverified_numbers
+            .iter()
+            .any(|n| n == "1000"));
     }
 
     #[tokio::test]

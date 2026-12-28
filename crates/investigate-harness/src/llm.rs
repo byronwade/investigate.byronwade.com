@@ -151,17 +151,96 @@ fn is_iso_date(token: &str) -> bool {
         && bytes[8..10].iter().all(u8::is_ascii_digit)
 }
 
-fn parse_numeric_or_date_word(raw_word: &str) -> Option<String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ClaimTokenKind {
+    Currency,
+    Date,
+    PlainNumber,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct TypedClaimToken {
+    kind: ClaimTokenKind,
+    value: String,
+}
+
+fn is_slash_date(token: &str) -> bool {
+    let parts: Vec<&str> = token.split('/').collect();
+    if !parts
+        .iter()
+        .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return false;
+    }
+    match parts.as_slice() {
+        [a, b, c] => {
+            ((1..=2).contains(&a.len())
+                && (1..=2).contains(&b.len())
+                && (c.len() == 2 || c.len() == 4))
+                || (a.len() == 4 && (1..=2).contains(&b.len()) && (1..=2).contains(&c.len()))
+        }
+        [a, b] => (1..=2).contains(&a.len()) && (1..=2).contains(&b.len()),
+        _ => false,
+    }
+}
+
+fn is_slash_date_sep_at(text: &str, slash_idx: usize) -> bool {
+    let bytes = text.as_bytes();
+    if slash_idx == 0
+        || !bytes[slash_idx - 1].is_ascii_digit()
+        || !bytes.get(slash_idx + 1).is_some_and(u8::is_ascii_digit)
+    {
+        return false;
+    }
+    let mut left = slash_idx;
+    for (idx, ch) in text[..slash_idx].char_indices().rev() {
+        if !ch.is_ascii_digit() && ch != '/' {
+            break;
+        }
+        left = idx;
+    }
+    if let Some(prev) = text[..left].chars().next_back() {
+        if prev == '$'
+            || prev == '.'
+            || prev.is_alphanumeric()
+            || (prev == ',' && left >= 2 && bytes[left - 2].is_ascii_digit())
+        {
+            return false;
+        }
+    }
+    let mut right = slash_idx + 1;
+    for (rel_idx, ch) in text[slash_idx + 1..].char_indices() {
+        if !ch.is_ascii_digit() && ch != '/' {
+            break;
+        }
+        right = slash_idx + 1 + rel_idx + ch.len_utf8();
+    }
+    if let Some(next) = text[right..].chars().next() {
+        let next_after = right + next.len_utf8();
+        if next.is_alphanumeric()
+            || ((next == '.' || next == ',')
+                && bytes.get(next_after).is_some_and(u8::is_ascii_digit))
+        {
+            return false;
+        }
+    }
+    is_slash_date(&text[left..right])
+}
+
+fn parse_numeric_or_date_word(raw_word: &str) -> Option<TypedClaimToken> {
     let word = raw_word
         .trim_matches(|c: char| {
-            !c.is_ascii_alphanumeric() && c != '$' && c != '-' && c != '.' && c != ','
+            !c.is_ascii_alphanumeric() && c != '$' && c != '-' && c != '.' && c != ',' && c != '/'
         })
-        .trim_end_matches(['.', ',']);
+        .trim_end_matches(['.', ',', '/']);
     if word.is_empty() {
         return None;
     }
-    if is_iso_date(word) {
-        return Some(word.to_string());
+    if is_iso_date(word) || is_slash_date(word) {
+        return Some(TypedClaimToken {
+            kind: ClaimTokenKind::Date,
+            value: word.to_string(),
+        });
     }
     let is_currency = word.starts_with('$') && word.chars().any(|c| c.is_ascii_digit());
     let has_formatting = word.contains(',') || word.contains('.');
@@ -170,27 +249,31 @@ fn parse_numeric_or_date_word(raw_word: &str) -> Option<String> {
         .trim_start_matches('$')
         .chars()
         .all(|c| c.is_ascii_digit() || c == ',' || c == '.');
-    if all_numeric_chars
-        && ((is_currency && digit_count >= 1)
-            || (has_formatting && digit_count >= 2)
-            || digit_count >= 2)
-    {
-        let norm = normalize_numeric_token(word);
-        if !norm.is_empty() {
-            return Some(norm);
+    if all_numeric_chars {
+        let kind = if is_currency && digit_count >= 1 {
+            Some(ClaimTokenKind::Currency)
+        } else if !is_currency && ((has_formatting && digit_count >= 2) || digit_count >= 2) {
+            Some(ClaimTokenKind::PlainNumber)
+        } else {
+            None
+        };
+        if let Some(kind) = kind {
+            let norm = normalize_numeric_token(word);
+            if !norm.is_empty() {
+                return Some(TypedClaimToken { kind, value: norm });
+            }
         }
     }
     None
 }
 
 fn is_numeric_token_delim(text: &str, idx: usize, ch: char) -> bool {
-    if ch.is_whitespace()
-        || matches!(
-            ch,
-            '[' | ']' | '(' | ')' | ';' | '/' | '"' | '\'' | '–' | '—'
-        )
+    if ch.is_whitespace() || matches!(ch, '[' | ']' | '(' | ')' | ';' | '"' | '\'' | '–' | '—')
     {
         return true;
+    }
+    if ch == '/' {
+        return !is_slash_date_sep_at(text, idx);
     }
     let bytes = text.as_bytes();
     if ch == ',' {
@@ -207,7 +290,7 @@ fn is_numeric_token_delim(text: &str, idx: usize, ch: char) -> bool {
     false
 }
 
-fn extract_numeric_date_tokens(text: &str) -> Vec<String> {
+fn extract_numeric_date_tokens(text: &str) -> Vec<TypedClaimToken> {
     extract_numeric_date_tokens_with_pos(text)
         .into_iter()
         .map(|(_, _, tok)| tok)
@@ -467,6 +550,9 @@ fn split_into_sentences(text: &str) -> Vec<&str> {
     sentences
 }
 
+const SUBORDINATING_CONJUNCTIONS: &[&str] = &["while", "whereas", "but", "yet"];
+const ALL_CLAUSE_CONJUNCTIONS: &[&str] = &["while", "whereas", "but", "yet", "and"];
+
 fn starts_with_citation_list_tail(segment: &str) -> bool {
     let s = segment.trim_start();
     let Some(after_open) = s.strip_prefix('[') else {
@@ -481,17 +567,15 @@ fn starts_with_citation_list_tail(segment: &str) -> bool {
     }
     if let Some(after_comma) = rest.strip_prefix(',') {
         let after_ws = after_comma.trim_start();
-        return match_conjunction_after(after_ws, &["and", "while", "whereas", "but"]).is_some();
+        return match_conjunction_after(after_ws, ALL_CLAUSE_CONJUNCTIONS).is_some();
     }
     if rest.starts_with('(') {
         return true;
     }
-    match_conjunction_after(rest, &["and", "while", "whereas", "but", "yet"]).is_some()
+    match_conjunction_after(rest, ALL_CLAUSE_CONJUNCTIONS).is_some()
 }
 
 fn split_on_major_clause_boundaries(text: &str) -> Vec<&str> {
-    let major_comma_conjunctions = ["while", "whereas", "but"];
-    let major_bare_conjunctions = ["while", "whereas", "but", "yet"];
     let mut major = Vec::new();
     for line in split_into_sentences(text) {
         let mut start = 0_usize;
@@ -516,7 +600,7 @@ fn split_on_major_clause_boundaries(text: &str) -> Vec<&str> {
                     .sum::<usize>();
                 if ws_len > 0 {
                     if let Some(kw_len) =
-                        match_conjunction_after(&after_comma[ws_len..], &major_comma_conjunctions)
+                        match_conjunction_after(&after_comma[ws_len..], SUBORDINATING_CONJUNCTIONS)
                     {
                         let seg = line[start..i].trim();
                         if !seg.is_empty() {
@@ -561,7 +645,8 @@ fn split_on_major_clause_boundaries(text: &str) -> Vec<&str> {
                         continue;
                     }
                 }
-                if let Some(kw_len) = match_conjunction_after(after_ws, &major_bare_conjunctions) {
+                if let Some(kw_len) = match_conjunction_after(after_ws, SUBORDINATING_CONJUNCTIONS)
+                {
                     let left = line[start..i].trim();
                     let right = line[next_i + kw_len..].trim_start();
                     if has_bracket_citation(left) && has_bracket_citation(right) {
@@ -602,8 +687,8 @@ fn split_on_major_clause_boundaries(text: &str) -> Vec<&str> {
 }
 
 fn split_into_clauses(text: &str) -> Vec<&str> {
-    let comma_conjunctions = ["while", "whereas", "but", "and"];
-    let bare_conjunctions = ["while", "whereas", "but", "yet", "and"];
+    let comma_conjunctions = ALL_CLAUSE_CONJUNCTIONS;
+    let bare_conjunctions = ALL_CLAUSE_CONJUNCTIONS;
     let mut clauses = Vec::new();
     for line in split_on_major_clause_boundaries(text) {
         let mut start = 0_usize;
@@ -628,7 +713,7 @@ fn split_into_clauses(text: &str) -> Vec<&str> {
                     .sum::<usize>();
                 if ws_len > 0 {
                     if let Some(kw_len) =
-                        match_conjunction_after(&after_comma[ws_len..], &comma_conjunctions)
+                        match_conjunction_after(&after_comma[ws_len..], comma_conjunctions)
                     {
                         let is_and = after_comma[ws_len..]
                             .get(..3)
@@ -719,7 +804,7 @@ fn split_into_clauses(text: &str) -> Vec<&str> {
                     start = i;
                     continue;
                 }
-                if let Some(kw_len) = match_conjunction_after(after_ws, &bare_conjunctions) {
+                if let Some(kw_len) = match_conjunction_after(after_ws, bare_conjunctions) {
                     let left = line[start..i].trim();
                     let right = line[next_i + kw_len..].trim_start();
                     if has_bracket_citation(left)
@@ -830,7 +915,7 @@ fn extract_double_quoted_spans_with_pos(text: &str) -> Vec<(usize, usize, String
     quotes
 }
 
-fn extract_numeric_date_tokens_with_pos(text: &str) -> Vec<(usize, usize, String)> {
+fn extract_numeric_date_tokens_with_pos(text: &str) -> Vec<(usize, usize, TypedClaimToken)> {
     let mut tokens = Vec::new();
     let bytes = text.as_bytes();
     let mut i = 0_usize;
@@ -881,12 +966,12 @@ pub fn verify_citations_against_excerpts(
         allowed_ids.iter().map(|s| s.to_ascii_lowercase()).collect();
     let mut summary = verify_bracket_citations(text, &allowed_ids);
 
-    let per_excerpt: Vec<(String, String, BTreeSet<String>)> = excerpts
+    let per_excerpt: Vec<(String, String, BTreeSet<TypedClaimToken>)> = excerpts
         .iter()
         .map(|ex| {
             let (stripped, _) = strip_invisible_controls(&ex.content);
             let norm_content = normalize_text_for_quote(&ex.content);
-            let nums: BTreeSet<String> =
+            let nums: BTreeSet<TypedClaimToken> =
                 extract_numeric_date_tokens(&stripped).into_iter().collect();
             (ex.evidence_id.to_ascii_lowercase(), norm_content, nums)
         })
@@ -918,15 +1003,24 @@ pub fn verify_citations_against_excerpts(
 
         for (n_start, n_end, tok) in extract_numeric_date_tokens_with_pos(clause) {
             let Some(group) = bind_claim_to_group(n_start, n_end, &groups) else {
-                bad_numbers.insert(tok);
+                bad_numbers.insert(tok.value);
                 continue;
             };
             let matched = per_excerpt
                 .iter()
                 .filter(|(id, _, _)| group.ids.contains(id))
-                .any(|(_, _, nums)| nums.contains(&tok));
+                .any(|(_, _, src_tokens)| match tok.kind {
+                    ClaimTokenKind::Currency | ClaimTokenKind::Date => src_tokens.contains(&tok),
+                    ClaimTokenKind::PlainNumber => {
+                        src_tokens.contains(&tok)
+                            || src_tokens.contains(&TypedClaimToken {
+                                kind: ClaimTokenKind::Currency,
+                                value: tok.value.clone(),
+                            })
+                    }
+                });
             if !matched {
-                bad_numbers.insert(tok);
+                bad_numbers.insert(tok.value);
             }
         }
     }
