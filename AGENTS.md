@@ -87,6 +87,8 @@ Repository-local Markdown instructions override generic agent defaults.
 | Dependency report | `pnpm deps:check` |
 | Performance budgets | `pnpm perf` |
 | Full verification | `pnpm verify` |
+| Main branch suite | `pnpm verify main` |
+| All browsers and full Knip verification | `pnpm verify all` |
 | Local CI parity | `pnpm ci:local` |
 | Desktop SPA dev | `pnpm dev:desktop` |
 | Desktop SPA build | `pnpm build:desktop` |

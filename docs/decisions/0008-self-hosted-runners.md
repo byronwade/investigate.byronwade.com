@@ -1,6 +1,6 @@
 # ADR: Self-hosted GitHub runners
 
-- **Status:** Accepted
+- **Status:** Superseded by [ADR 0013](0013-hosted-ci.md) for this public repository
 - **Date:** 2026-07-29
 
 ## Context

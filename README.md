@@ -19,7 +19,7 @@ Investigate is a TanStack Start workspace for reviewing case records, evidence a
 | Dead code | Knip |
 | Hooks | Lefthook + commitlint |
 | Package manager | pnpm 10 |
-| CI | GitHub Actions on self-hosted runners |
+| CI | GitHub Actions on standard Ubuntu 24.04 runners |
 
 ## Architecture overview
 
@@ -99,13 +99,13 @@ See `.env.example`. Access only through `src/lib/shared/env.ts`.
 
 ## Local CI
 
-`pnpm verify` / `pnpm ci:local` runs format check, Biome, typecheck, coverage, knip, circular deps, build, bundle report, perf budgets, Playwright smoke, and a11y.
+| Command | Browser coverage |
+| --- | --- |
+| `pnpm verify` | Pull request checks with Chromium smoke and accessibility tests |
+| `pnpm verify main` | The same checks plus Chromium and mobile scenarios |
+| `pnpm verify all` | Full Knip analysis and all Playwright projects, including Firefox and WebKit |
 
-## Self-hosted GitHub runner setup
-
-All workflows require labels: `self-hosted`, `linux`, `x64`, `tanstack-ci`.
-
-See [docs/operations/self-hosted-runners.md](./docs/operations/self-hosted-runners.md).
+Each suite checks formatting, lint, types, coverage and dependencies, then builds the Worker once and tests that same output. PR validation also runs `pnpm worker:check` and `pnpm deps:audit`. The public repository uses standard GitHub-hosted Ubuntu 24.04 runners. See [CI operations](./docs/operations/ci.md) for setup and troubleshooting.
 
 ## Design system
 
@@ -136,7 +136,7 @@ docs/
   decisions/      # ADRs
   testing/
   operations/
-.github/workflows # self-hosted CI
+.github/workflows # validation on GitHub-hosted Ubuntu
 scripts/ci        # verify, budgets, release checks
 e2e/              # Playwright tests
 ```
@@ -166,7 +166,7 @@ The [existing Vercel setup](./docs/operations/vercel.md) still uses the TanStack
 | Route types missing | `pnpm generate-routes` |
 | Env validation errors | Copy `.env.example` and set valid `VITE_APP_URL` |
 | Playwright fails to start server | Ensure `pnpm build` works; check port `4173` |
-| CI queued forever | Bring a self-hosted runner online with required labels |
+| CI stays queued | Check the run’s requested image, Actions availability and concurrent job limits |
 | Knip false positives | Narrow entry/ignore in `knip.config.ts` — do not ignore whole trees |
 | Vercel build fails after framework migration | Confirm `vercel.json` sets `"framework": "tanstack-start"` and the Vercel project Framework Preset matches |
 

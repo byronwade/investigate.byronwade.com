@@ -63,7 +63,7 @@ See docs/testing/strategy.md.
 
 ## CI architecture
 
-GitHub Actions → self-hosted runners only (`self-hosted,linux,x64,tanstack-ci`). Workflows call repository scripts (`pnpm verify`) for local parity.
+GitHub Actions uses standard GitHub-hosted Ubuntu 24.04 runners for this public repository. The [CI guide](../operations/ci.md) describes the shared installation step and the local verification command for each event.
 
 ## Security posture
 

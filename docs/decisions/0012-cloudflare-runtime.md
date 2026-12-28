@@ -17,7 +17,7 @@ The default Nitro build emits a Cloudflare module. Running that module directly 
 
 ## Consequences
 
-Full verification builds once, checks the assets and starts a matching server for smoke and accessibility tests. CI sets `E2E_PREBUILT=1` for additional projects in the same job. Leave that variable unset for independent runs. Use a free `E2E_PORT` when another server is already running.
+Full verification builds once, checks the assets and starts a matching server for smoke and accessibility tests. Verification sets `E2E_PREBUILT=1` so every selected Playwright project shares a single Worker. Leave that variable unset for independent runs. Use a free `E2E_PORT` when another server is already running.
 
 The Node build is an independent fallback. To return to Worker testing, stop the local process, run `pnpm build` and start the result. Never publish a Node output directory as a Worker.
 

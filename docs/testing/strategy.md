@@ -29,7 +29,7 @@ Use the Node version pinned in `.nvmrc` for local CI parity. The test environmen
 
 ## Worker and browser checks
 
-Use `pnpm verify` to build the current Worker once and run smoke and axe against that artifact. Set `E2E_PORT` to a free port if needed. For further projects on that same build, set `E2E_PREBUILT=1`. Standalone runs build automatically when there is no local server.
+Use `pnpm verify` to build the current Worker once and run smoke and axe against that artifact. Use `pnpm verify main` to include Chromium and mobile scenarios or `pnpm verify all` for every project and full Knip. Each suite starts Playwright once. Set `E2E_PORT` to a free port if needed. For further projects on that same build, set `E2E_PREBUILT=1`. Standalone runs build automatically when there is no local server.
 
 - Test new selections without colored left borders. Check both the computed border and any inset shadows.
 - Exercise keyboard navigation on WebKit as well as Chromium. The New menu must leave focus in the destination after its closing animation. Escape returns focus to the trigger. Selecting the current page in the command palette or More should also return focus to the trigger. Essential links participate in the tab order even when the browser would otherwise skip anchors.

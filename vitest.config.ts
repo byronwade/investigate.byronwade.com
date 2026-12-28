@@ -58,6 +58,7 @@ export default defineConfig({
           name: 'unit',
           environment: 'node',
           include: [
+            'scripts/ci/**/*.test.mjs',
             'src/**/*.unit.test.{ts,tsx}',
             'src/lib/**/*.test.ts',
             'src/features/**/*.test.ts',
