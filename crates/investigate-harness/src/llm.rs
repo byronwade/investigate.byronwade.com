@@ -285,13 +285,13 @@ fn split_into_clauses(text: &str) -> Vec<&str> {
             if !in_quotes
                 && i + 1 < bytes.len()
                 && (bytes[i] == b'.' || bytes[i] == b';')
-                && bytes[i + 1] == b' '
+                && (bytes[i + 1] == b' ' || bytes[i + 1] == b'[')
             {
                 let seg = line[start..=i].trim();
                 if !seg.is_empty() {
                     clauses.push(seg);
                 }
-                i += 2;
+                i += if bytes[i + 1] == b' ' { 2 } else { 1 };
                 start = i;
                 continue;
             }
@@ -314,9 +314,16 @@ fn split_into_clauses(text: &str) -> Vec<&str> {
                     start = i;
                     continue;
                 }
-                if tail_lower.starts_with(", ") {
+                let sep_len = if tail_lower.starts_with(", ") {
+                    2
+                } else if i + 1 < bytes.len() && !bytes[i + 1].is_ascii_digit() {
+                    1
+                } else {
+                    0
+                };
+                if sep_len > 0 {
                     let left = line[start..i].trim();
-                    let right = line[i + 2..].trim_start();
+                    let right = line[i + sep_len..].trim_start();
                     if has_bracket_citation(left)
                         && !is_citation_only_prefix(left)
                         && has_bracket_citation(right)
@@ -325,10 +332,26 @@ fn split_into_clauses(text: &str) -> Vec<&str> {
                         if !left.is_empty() {
                             clauses.push(left);
                         }
-                        i += 2;
+                        i += sep_len;
                         start = i;
                         continue;
                     }
+                }
+            }
+            if !in_quotes && bytes[i] == b'/' {
+                let left = line[start..i].trim();
+                let right = line[i + 1..].trim_start();
+                if has_bracket_citation(left)
+                    && !is_citation_only_prefix(left)
+                    && has_bracket_citation(right)
+                    && !is_joint_citation_boundary(left, right)
+                {
+                    if !left.is_empty() {
+                        clauses.push(left);
+                    }
+                    i += 1;
+                    start = i;
+                    continue;
                 }
             }
             if !in_quotes && bytes[i] == b' ' {
@@ -347,6 +370,17 @@ fn split_into_clauses(text: &str) -> Vec<&str> {
                         start = i;
                         continue;
                     }
+                }
+                let left_adj = line[start..i].trim();
+                let right_adj = line[i + 1..].trim_start();
+                if left_adj.ends_with(']')
+                    && right_adj.starts_with('[')
+                    && !is_joint_citation_boundary(left_adj, right_adj)
+                {
+                    clauses.push(left_adj);
+                    i += 1;
+                    start = i;
+                    continue;
                 }
                 let tail_lower: String = tail
                     .chars()
@@ -411,10 +445,11 @@ fn find_citation_groups(clause: &str, allowed_lower: &BTreeSet<String>) -> Vec<C
     for (start, end, id_lower) in singles {
         if let Some(prev) = groups.last_mut() {
             let between = &clause[prev.end..start];
-            if between
+            if (between
                 .chars()
                 .all(|c| c.is_whitespace() || c == ',' || c == '/')
-                || between.trim().eq_ignore_ascii_case("and")
+                || between.trim().eq_ignore_ascii_case("and"))
+                && is_joint_citation_boundary(clause[..prev.end].trim(), clause[start..].trim())
             {
                 prev.end = end;
                 prev.ids.insert(id_lower);

@@ -747,6 +747,18 @@ pub fn parse_csv_rows_bounded(
     (rows, truncated)
 }
 
+fn is_invisible_non_content(c: char) -> bool {
+    matches!(
+        c,
+        '\u{FEFF}' | '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{00AD}'
+    ) || c.is_control()
+}
+
+fn has_visible_content(s: &str) -> bool {
+    s.chars()
+        .any(|c| !c.is_whitespace() && !is_invisible_non_content(c))
+}
+
 /// Stream RFC 4180 CSV into search-indexable flat text capped at `max_bytes`
 /// without allocating a row/cell AST matrix.
 fn format_csv_index_text(input: &str, max_bytes: usize) -> String {
@@ -783,7 +795,7 @@ fn format_csv_index_text(input: &str, max_bytes: usize) -> String {
                     in_quotes = false;
                 }
             } else {
-                if !ch.is_whitespace() {
+                if !ch.is_whitespace() && !is_invisible_non_content(ch) {
                     has_content = true;
                 }
                 if !push_char_bounded(&mut out, ch) {
@@ -813,7 +825,7 @@ fn format_csv_index_text(input: &str, max_bytes: usize) -> String {
                 }
             }
             _ => {
-                if !ch.is_whitespace() {
+                if !ch.is_whitespace() && !is_invisible_non_content(ch) {
                     has_content = true;
                 }
                 if !push_char_bounded(&mut out, ch) {
@@ -885,7 +897,7 @@ fn build_structured_table(
     if bounded_rows.is_empty()
         || !bounded_rows
             .iter()
-            .any(|row| row.iter().any(|cell| !cell.trim().is_empty()))
+            .any(|row| row.iter().any(|cell| has_visible_content(cell)))
     {
         return None;
     }
@@ -1035,7 +1047,7 @@ fn extract_docx(bytes: &[u8]) -> CoreResult<(Vec<OcrPageResult>, Vec<StructuredT
         }
     }
 
-    Ok((
+    let pages = if has_visible_content(&out) {
         vec![OcrPageResult {
             page_number: 1,
             width: 0,
@@ -1046,9 +1058,11 @@ fn extract_docx(bytes: &[u8]) -> CoreResult<(Vec<OcrPageResult>, Vec<StructuredT
             text_angle_deg: None,
             full_text: out.trim().to_string(),
             lines: Vec::new(),
-        }],
-        tables,
-    ))
+        }]
+    } else {
+        Vec::new()
+    };
+    Ok((pages, tables))
 }
 
 fn format_xlsx_data_ref(val: &DataRef<'_>) -> String {
@@ -1141,7 +1155,7 @@ fn extract_xlsx_streaming(bytes: &[u8]) -> CoreResult<(Vec<OcrPageResult>, Vec<S
 
         let has_non_empty_cell = index_rows
             .values()
-            .any(|cols| cols.values().any(|v| !v.trim().is_empty()));
+            .any(|cols| cols.values().any(|v| has_visible_content(v)));
         let mut text = format!("# Sheet: {name}\n");
         for cols in index_rows.into_values() {
             if text.len() >= MAX_TEXT_PREVIEW_BYTES {
@@ -1206,13 +1220,14 @@ fn extract_spreadsheet(
         } else {
             bytes
         };
-        let raw = String::from_utf8_lossy(slice);
-        let text = format_csv_index_text(&raw, MAX_TEXT_PREVIEW_BYTES);
-        if text.trim().is_empty() {
+        let raw_lossy = String::from_utf8_lossy(slice);
+        let raw = raw_lossy.strip_prefix('\u{FEFF}').unwrap_or(&raw_lossy);
+        let text = format_csv_index_text(raw, MAX_TEXT_PREVIEW_BYTES);
+        if !has_visible_content(&text) {
             return Ok((Vec::new(), Vec::new()));
         }
         let (display_rows, display_truncated) = parse_csv_rows_bounded(
-            &raw,
+            raw,
             Some(MAX_TABLE_ROWS),
             Some(MAX_TABLE_COLS),
             Some(MAX_TABLE_CELLS),
@@ -1265,7 +1280,7 @@ fn extract_spreadsheet(
                 if text.len() < MAX_TEXT_PREVIEW_BYTES {
                     for (col_idx, cell) in row.iter().take(MAX_SPREADSHEET_INDEX_COLS).enumerate() {
                         let s = cell.to_string();
-                        if !s.trim().is_empty() {
+                        if has_visible_content(&s) {
                             has_non_empty_cell = true;
                         }
                         if col_idx > 0 && text.len() < MAX_TEXT_PREVIEW_BYTES {
@@ -1300,7 +1315,7 @@ fn extract_spreadsheet(
                         break;
                     }
                     let s = cell.to_string();
-                    if !s.trim().is_empty() {
+                    if has_visible_content(&s) {
                         has_non_empty_cell = true;
                     }
                     if sheet_bytes.saturating_add(s.len()) > MAX_TABLE_BYTES {
@@ -1346,8 +1361,8 @@ fn extract_plain_text(bytes: &[u8]) -> Vec<OcrPageResult> {
         bytes
     };
     let text = String::from_utf8_lossy(slice);
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
+    let trimmed = text.strip_prefix('\u{FEFF}').unwrap_or(&text).trim();
+    if !has_visible_content(trimmed) {
         return Vec::new();
     }
     vec![OcrPageResult {

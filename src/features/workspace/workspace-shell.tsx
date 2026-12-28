@@ -60,9 +60,11 @@ export function WorkspaceShell(): React.JSX.Element {
   const convoGenRef = useRef(0);
   const activeConvoIdRef = useRef<string | null>(null);
 
+  const ne = (v: unknown) =>
+    typeof v === 'string' && v.replace(/[\s\uFEFF\u200B-\u200D\u2060\u00AD]/g, '').length > 0;
+
   function hasNonEmptyTable(raw: unknown): boolean {
     if (!Array.isArray(raw)) return false;
-    const ne = (v: unknown) => typeof v === 'string' && v.trim().length > 0;
     return raw.some((t) => {
       if (typeof t !== 'object' || t === null) return false;
       const r = t as Record<string, unknown>;
@@ -85,14 +87,11 @@ export function WorkspaceShell(): React.JSX.Element {
           if (typeof p !== 'object' || p === null) return false;
           const rec = p as Record<string, unknown>;
           return (
-            (typeof rec.fullText === 'string' && rec.fullText.trim().length > 0) ||
+            ne(rec.fullText) ||
             (Array.isArray(rec.lines) &&
               rec.lines.some(
                 (l) =>
-                  typeof l === 'object' &&
-                  l !== null &&
-                  typeof (l as Record<string, unknown>).text === 'string' &&
-                  ((l as Record<string, unknown>).text as string).trim().length > 0,
+                  typeof l === 'object' && l !== null && ne((l as Record<string, unknown>).text),
               ))
           );
         });
@@ -256,13 +255,13 @@ export function WorkspaceShell(): React.JSX.Element {
   const handleNewChat = async () => {
     if (!activeCaseId) return;
     const gen = caseGenRef.current;
+    const convoGen = ++convoGenRef.current;
     try {
       const convo = await desktopBridge.createConversation(
         activeCaseId,
         `Investigation ${conversations.length + 1}`,
       );
-      if (gen !== caseGenRef.current) return;
-      convoGenRef.current += 1;
+      if (gen !== caseGenRef.current || convoGen !== convoGenRef.current) return;
       setConversations((curr) => [convo, ...curr]);
       activeConvoIdRef.current = convo.id;
       setActiveConvoId(convo.id);
@@ -270,7 +269,7 @@ export function WorkspaceShell(): React.JSX.Element {
       setSection('chat');
       setMobileDrawerOpen(false);
     } catch (err) {
-      if (gen !== caseGenRef.current) return;
+      if (gen !== caseGenRef.current || convoGen !== convoGenRef.current) return;
       showStatus(err instanceof Error ? err.message : 'Failed to create conversation');
     }
   };
@@ -335,7 +334,7 @@ export function WorkspaceShell(): React.JSX.Element {
     if (!activeCaseId) return;
     const gen = caseGenRef.current;
     let convoGen = convoGenRef.current;
-    let convoId = activeConvoId;
+    let convoId = activeConvoIdRef.current ?? activeConvoId;
     if (!convoId) {
       convoGen = ++convoGenRef.current;
       const hasBioAttached = attachedIds.some(

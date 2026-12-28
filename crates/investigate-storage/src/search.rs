@@ -472,6 +472,7 @@ fn build_schema() -> (
 
 struct IndexCoverage {
     live_docs: u64,
+    unmapped_live_docs: u64,
     doc_ids: BTreeSet<String>,
     page_keys: BTreeSet<String>,
     evidence_ids: BTreeSet<String>,
@@ -588,6 +589,7 @@ impl SearchIndex {
             .map_err(|e| CoreError::Internal(format!("tantivy coverage reader: {e}")))?;
         let searcher = reader.searcher();
         let mut live_docs = 0_u64;
+        let mut unmapped_live_docs = 0_u64;
         let mut doc_ids = BTreeSet::new();
         let mut page_keys = BTreeSet::new();
         let mut evidence_ids = BTreeSet::new();
@@ -598,6 +600,7 @@ impl SearchIndex {
                 }
                 live_docs = live_docs.saturating_add(1);
                 if f_doc_id.is_none() && f_evidence_id.is_none() && f_page_number.is_none() {
+                    unmapped_live_docs = unmapped_live_docs.saturating_add(1);
                     continue;
                 }
                 let addr = DocAddress::new(segment_ord as u32, doc_id);
@@ -620,15 +623,16 @@ impl SearchIndex {
                     f_page_number.and_then(|fp| doc.get_first(fp).and_then(|v| v.as_u64()));
                 if let (Some(ev), Some(pg)) = (ev_val, page_val) {
                     page_keys.insert(format!("{ev}:p{pg}"));
-                } else if let Some(d_id) = doc_id_val {
-                    if let Some(pk) = normalize_doc_page_key(d_id) {
-                        page_keys.insert(pk);
-                    }
+                } else if let Some(pk) = doc_id_val.and_then(normalize_doc_page_key) {
+                    page_keys.insert(pk);
+                } else {
+                    unmapped_live_docs = unmapped_live_docs.saturating_add(1);
                 }
             }
         }
         Ok(IndexCoverage {
             live_docs,
+            unmapped_live_docs,
             doc_ids,
             page_keys,
             evidence_ids,
@@ -866,9 +870,10 @@ impl SearchIndex {
                 }
                 let reopened = Index::open_in_dir(dir)
                     .map_err(|e| CoreError::Internal(format!("tantivy reopened: {e}")))?;
-                // Only discard backup when legacy coverage read cleanly and all docs/IDs/pages survived.
+                // Only discard backup when every live legacy doc mapped cleanly and survived.
                 if let Ok(legacy) = legacy_coverage {
-                    if staged_doc_count >= legacy.live_docs
+                    if legacy.unmapped_live_docs == 0
+                        && staged_doc_count >= legacy.live_docs
                         && legacy.evidence_ids.is_subset(&migrated_evidence_ids)
                         && legacy.page_keys.is_subset(&migrated_page_keys)
                     {

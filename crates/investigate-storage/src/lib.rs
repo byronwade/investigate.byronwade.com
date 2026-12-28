@@ -1369,4 +1369,142 @@ mod tests {
         let _migrated = SearchIndex::open_with_db_migration(&idx_dir, &db).unwrap();
         assert!(dir.path().join("tantivy_index.legacy-bak").exists());
     }
+
+    #[test]
+    fn migration_should_retain_unmapped_legacy_backup_and_remove_fully_mapped_backup() {
+        use chrono::Utc;
+        use investigate_core::{
+            CustodyState, EvidenceItem, MediaKind, OcrDocumentResult, OcrPageResult, OcrStatus,
+            SensitivityLevel,
+        };
+        use tantivy::schema::{Schema, STORED, STRING, TEXT};
+        use tantivy::{doc, Index};
+
+        // Case 1: unmapped legacy doc_id="old-1" must retain .legacy-bak
+        let dir1 = tempfile::tempdir().unwrap();
+        let db1 = Database::open(&dir1.path().join("investigate.sqlite3")).unwrap();
+        let now = Utc::now();
+        db1.insert_evidence(&EvidenceItem {
+            id: "ev-clean".to_string(),
+            case_id: "case-northridge-demo".to_string(),
+            original_filename: "clean.pdf".to_string(),
+            mime_type: "application/pdf".to_string(),
+            byte_size: 100,
+            blake3_hex: "a".repeat(64),
+            sha256_hex: "b".repeat(64),
+            vault_rel_path: "originals/aa/clean".to_string(),
+            media_kind: MediaKind::Pdf,
+            sensitivity: SensitivityLevel::Confidential,
+            custody_state: CustodyState::Sealed,
+            collected_at: now,
+            collected_by: "det-1".to_string(),
+            source_attribution: "test".to_string(),
+            metadata_json: serde_json::json!({}),
+            perceptual_hash: None,
+            ocr_status: OcrStatus::Completed,
+            is_synthetic_demo: true,
+            created_at: now,
+        })
+        .unwrap();
+        db1.save_ocr_result(&OcrDocumentResult {
+            evidence_id: "ev-clean".to_string(),
+            case_id: "case-northridge-demo".to_string(),
+            engine: "test".to_string(),
+            total_duration_ms: 1,
+            page_count: 1,
+            word_count: 2,
+            pages: vec![OcrPageResult {
+                page_number: 1,
+                width: 100,
+                height: 100,
+                engine: "test".to_string(),
+                extraction_method: "embedded".to_string(),
+                duration_ms: 1,
+                text_angle_deg: None,
+                full_text: "Clean text".to_string(),
+                lines: Vec::new(),
+            }],
+            completed_at: now,
+        })
+        .unwrap();
+        let idx1 = dir1.path().join("tantivy_index");
+        fs::create_dir_all(&idx1).unwrap();
+        let mut s1 = Schema::builder();
+        let f_id1 = s1.add_text_field("doc_id", STRING | STORED);
+        let f_b1 = s1.add_text_field("body", TEXT | STORED);
+        let leg1 = Index::create_in_dir(&idx1, s1.build()).unwrap();
+        let mut w1 = leg1.writer(16_000_000).unwrap();
+        w1.add_document(doc!(f_id1 => "old-1", f_b1 => "legacy"))
+            .unwrap();
+        w1.commit().unwrap();
+        drop(w1);
+        drop(leg1);
+        let _ = SearchIndex::open_with_db_migration(&idx1, &db1).unwrap();
+        assert!(dir1.path().join("tantivy_index.legacy-bak").exists());
+
+        // Case 2: fully mapped legacy index removes .legacy-bak after complete migration
+        let dir2 = tempfile::tempdir().unwrap();
+        let db2 = Database::open(&dir2.path().join("investigate.sqlite3")).unwrap();
+        db2.insert_evidence(&EvidenceItem {
+            id: "ev-clean".to_string(),
+            case_id: "case-northridge-demo".to_string(),
+            original_filename: "clean.pdf".to_string(),
+            mime_type: "application/pdf".to_string(),
+            byte_size: 100,
+            blake3_hex: "c".repeat(64),
+            sha256_hex: "d".repeat(64),
+            vault_rel_path: "originals/cc/clean".to_string(),
+            media_kind: MediaKind::Pdf,
+            sensitivity: SensitivityLevel::Confidential,
+            custody_state: CustodyState::Sealed,
+            collected_at: now,
+            collected_by: "det-1".to_string(),
+            source_attribution: "test".to_string(),
+            metadata_json: serde_json::json!({}),
+            perceptual_hash: None,
+            ocr_status: OcrStatus::Completed,
+            is_synthetic_demo: true,
+            created_at: now,
+        })
+        .unwrap();
+        db2.save_ocr_result(&OcrDocumentResult {
+            evidence_id: "ev-clean".to_string(),
+            case_id: "case-northridge-demo".to_string(),
+            engine: "test".to_string(),
+            total_duration_ms: 1,
+            page_count: 1,
+            word_count: 2,
+            pages: vec![OcrPageResult {
+                page_number: 1,
+                width: 100,
+                height: 100,
+                engine: "test".to_string(),
+                extraction_method: "embedded".to_string(),
+                duration_ms: 1,
+                text_angle_deg: None,
+                full_text: "Clean text".to_string(),
+                lines: Vec::new(),
+            }],
+            completed_at: now,
+        })
+        .unwrap();
+        let idx2 = dir2.path().join("tantivy_index");
+        fs::create_dir_all(&idx2).unwrap();
+        let mut s2 = Schema::builder();
+        let f_id2 = s2.add_text_field("doc_id", STRING | STORED);
+        let f_ev2 = s2.add_text_field("evidence_id", STRING | STORED);
+        let f_pg2 = s2.add_u64_field("page_number", STORED);
+        let f_b2 = s2.add_text_field("body", TEXT | STORED);
+        let leg2 = Index::create_in_dir(&idx2, s2.build()).unwrap();
+        let mut w2 = leg2.writer(16_000_000).unwrap();
+        w2.add_document(
+            doc!(f_id2 => "ev-clean:p1", f_ev2 => "ev-clean", f_pg2 => 1_u64, f_b2 => "clean"),
+        )
+        .unwrap();
+        w2.commit().unwrap();
+        drop(w2);
+        drop(leg2);
+        let _ = SearchIndex::open_with_db_migration(&idx2, &db2).unwrap();
+        assert!(!dir2.path().join("tantivy_index.legacy-bak").exists());
+    }
 }

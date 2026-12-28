@@ -1018,24 +1018,22 @@ export const desktopBridge = {
         typeof targetPayload.ocr === 'object' && targetPayload.ocr !== null
           ? (targetPayload.ocr as Record<string, unknown>)
           : targetPayload;
+      const ne = (v: unknown) =>
+        typeof v === 'string' && v.replace(/[\s\uFEFF\u200B-\u200D\u2060\u00AD]/g, '').length > 0;
       const pagesOk =
         Array.isArray(ocrObj.pages) &&
         ocrObj.pages.some((p) => {
           if (typeof p !== 'object' || p === null) return false;
           const rec = p as Record<string, unknown>;
           return (
-            (typeof rec.fullText === 'string' && rec.fullText.trim().length > 0) ||
+            ne(rec.fullText) ||
             (Array.isArray(rec.lines) &&
               rec.lines.some(
                 (l) =>
-                  typeof l === 'object' &&
-                  l !== null &&
-                  typeof (l as Record<string, unknown>).text === 'string' &&
-                  ((l as Record<string, unknown>).text as string).trim().length > 0,
+                  typeof l === 'object' && l !== null && ne((l as Record<string, unknown>).text),
               ))
           );
         });
-      const ne = (v: unknown) => typeof v === 'string' && v.trim().length > 0;
       const tablesOk =
         Array.isArray(targetPayload.tables) &&
         targetPayload.tables.some((t) => {

@@ -172,7 +172,7 @@ impl HarnessOrchestrator {
                 user_citations.push(item.id.clone());
             }
         }
-        let user_message = ChatMessage {
+        let mut user_message = ChatMessage {
             id: Uuid::new_v4().to_string(),
             conversation_id: conversation_id.to_string(),
             role: "user".to_string(),
@@ -182,7 +182,6 @@ impl HarnessOrchestrator {
             epistemic_status: None,
             created_at: now,
         };
-        self.storage.db.append_message(&user_message)?;
 
         // 1. Automatic processing of target evidence items
         on_progress(ProgressEvent {
@@ -740,19 +739,26 @@ impl HarnessOrchestrator {
                 serde_json::to_value(&search_resp).unwrap_or(serde_json::json!({}));
             if has_biometric_context {
                 for item in &target_items {
-                    if item.sensitivity == SensitivityLevel::BiometricRestricted
-                        && !citations.contains(&item.id)
-                    {
-                        citations.push(item.id.clone());
+                    if item.sensitivity == SensitivityLevel::BiometricRestricted {
+                        if !citations.contains(&item.id) {
+                            citations.push(item.id.clone());
+                        }
+                        if !user_message.citations.contains(&item.id) {
+                            user_message.citations.push(item.id.clone());
+                        }
                     }
                 }
                 for hit in &search_resp.hits {
                     if case_evidence.iter().any(|e| {
                         e.id == hit.evidence_id
                             && e.sensitivity == SensitivityLevel::BiometricRestricted
-                    }) && !citations.contains(&hit.evidence_id)
-                    {
-                        citations.push(hit.evidence_id.clone());
+                    }) {
+                        if !citations.contains(&hit.evidence_id) {
+                            citations.push(hit.evidence_id.clone());
+                        }
+                        if !user_message.citations.contains(&hit.evidence_id) {
+                            user_message.citations.push(hit.evidence_id.clone());
+                        }
                     }
                 }
                 if let Some(obj) = payload_json.as_object_mut() {
@@ -907,6 +913,7 @@ impl HarnessOrchestrator {
             epistemic_status: Some(epistemic),
             created_at: Utc::now(),
         };
+        self.storage.db.append_message(&user_message)?;
         self.storage.db.append_message(&assistant_message)?;
 
         if !citations.is_empty() {

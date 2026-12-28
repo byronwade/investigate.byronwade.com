@@ -299,13 +299,24 @@ pub fn create_subject(
     Ok(subject)
 }
 
+fn has_visible_text(s: &str) -> bool {
+    s.chars().any(|c| {
+        !c.is_whitespace()
+            && !matches!(
+                c,
+                '\u{FEFF}' | '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{00AD}'
+            )
+            && !c.is_control()
+    })
+}
+
 fn ocr_has_meaningful_content(
     ocr: Option<&OcrDocumentResult>,
     metadata: &serde_json::Value,
 ) -> bool {
     let has_ocr_text = ocr.is_some_and(|o| {
         o.pages.iter().any(|p| {
-            !p.full_text.trim().is_empty() || p.lines.iter().any(|l| !l.text.trim().is_empty())
+            has_visible_text(&p.full_text) || p.lines.iter().any(|l| has_visible_text(&l.text))
         })
     });
     let has_tables = metadata
@@ -316,10 +327,7 @@ fn ocr_has_meaningful_content(
                 let headers_ok = tbl
                     .get("headers")
                     .and_then(serde_json::Value::as_array)
-                    .is_some_and(|hs| {
-                        hs.iter()
-                            .any(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
-                    });
+                    .is_some_and(|hs| hs.iter().any(|v| v.as_str().is_some_and(has_visible_text)));
                 let rows_ok = tbl
                     .get("rows")
                     .and_then(serde_json::Value::as_array)
@@ -328,7 +336,7 @@ fn ocr_has_meaningful_content(
                             row.as_array().is_some_and(|cells| {
                                 cells
                                     .iter()
-                                    .any(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
+                                    .any(|v| v.as_str().is_some_and(has_visible_text))
                             })
                         })
                     });
@@ -2050,6 +2058,16 @@ mod tests {
         assert!(!ocr_has_meaningful_content(
             Some(&blank_ocr),
             &serde_json::json!({ "tables": [{ "title": "empty", "headers": ["", " "], "rows": [[""]] }] })
+        ));
+        assert!(!ocr_has_meaningful_content(
+            Some(&blank_ocr),
+            &serde_json::json!({ "tables": [{ "title": "bom", "headers": ["\u{FEFF}", "\u{200B}"], "rows": [["\u{FEFF} "]] }] })
+        ));
+        let mut bom_ocr = blank_ocr.clone();
+        bom_ocr.pages[0].full_text = "\u{FEFF}  \u{200B}".to_string();
+        assert!(!ocr_has_meaningful_content(
+            Some(&bom_ocr),
+            &serde_json::json!({})
         ));
         assert!(ocr_has_meaningful_content(
             Some(&blank_ocr),

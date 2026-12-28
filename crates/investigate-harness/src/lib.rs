@@ -736,6 +736,38 @@ mod tests {
             &excerpts,
         );
         assert!(dual_clause_valid.all_verified);
+
+        let tight_comma_bad = verify_citations_against_excerpts(
+            "While A disputed the fee [ev-a],[ev-b] billed $1,000.00.",
+            &excerpts,
+        );
+        assert!(!tight_comma_bad.all_verified);
+        assert!(tight_comma_bad
+            .unverified_numbers
+            .iter()
+            .any(|n| n == "1000"));
+
+        let slash_bad = verify_citations_against_excerpts(
+            "While A disputed the fee [ev-a]/[ev-b] billed $1,000.00.",
+            &excerpts,
+        );
+        assert!(!slash_bad.all_verified);
+        assert!(slash_bad.unverified_numbers.iter().any(|n| n == "1000"));
+
+        let space_bad = verify_citations_against_excerpts(
+            "While A disputed the fee [ev-a] [ev-b] billed $1,000.00.",
+            &excerpts,
+        );
+        assert!(!space_bad.all_verified);
+        assert!(space_bad.unverified_numbers.iter().any(|n| n == "1000"));
+
+        let per_tight_joint =
+            verify_citations_against_excerpts("Per [ev-a],[ev-b], total is $9,000.00.", &excerpts);
+        assert!(per_tight_joint.all_verified);
+
+        let trailing_tight_joint =
+            verify_citations_against_excerpts("$9,000.00 [ev-a],[ev-b].", &excerpts);
+        assert!(trailing_tight_joint.all_verified);
     }
 
     #[tokio::test]
@@ -807,7 +839,7 @@ mod tests {
             Err(investigate_core::CoreError::Unauthorized(ref msg)) if msg == "stale_policy_epoch"
         ));
         let msgs = storage.db.list_messages(&convo.id).unwrap();
-        assert!(!msgs.iter().any(|m| m.role == "assistant"));
+        assert!(msgs.is_empty());
     }
 
     #[tokio::test]
@@ -849,6 +881,6 @@ mod tests {
             .await;
         assert!(err.is_err());
         let msgs = storage.db.list_messages(&convo.id).unwrap();
-        assert!(!msgs.iter().any(|m| m.role == "assistant"));
+        assert!(msgs.is_empty());
     }
 }

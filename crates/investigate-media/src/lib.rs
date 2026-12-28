@@ -572,6 +572,17 @@ mod tests {
         assert!(csv.pages.is_empty());
         assert!(csv.tables.is_empty());
 
+        let bom_csv =
+            extract_document(b"\xEF\xBB\xBF,,\n", "bom.csv", "text/csv", &router).unwrap();
+        assert_eq!(bom_csv.page_count, 0);
+        assert!(bom_csv.pages.is_empty());
+        assert!(bom_csv.tables.is_empty());
+
+        let bom_txt =
+            extract_document(b"\xEF\xBB\xBF  \n", "bom.txt", "text/plain", &router).unwrap();
+        assert_eq!(bom_txt.page_count, 0);
+        assert!(bom_txt.pages.is_empty());
+
         let ws_buf = build_minimal_xlsx_zip(
             br#"<?xml version="1.0" encoding="UTF-8"?>
 <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
