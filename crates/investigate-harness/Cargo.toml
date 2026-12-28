@@ -1,0 +1,27 @@
+[package]
+name = "investigate-harness"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+investigate-core.workspace = true
+investigate-storage.workspace = true
+investigate-ocr.workspace = true
+investigate-media.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+image.workspace = true
+
+[lints]
+workspace = true

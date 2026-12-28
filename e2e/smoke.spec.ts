@@ -38,3 +38,16 @@ test('console intake actions confirm with status feedback', async ({ page }) => 
   await page.getByRole('button', { name: /^Decline$/i }).click();
   await expect(page.getByRole('status')).toContainText(/Declined/i);
 });
+
+test('workspace conversational harness renders and opens dynamic artifact tabs', async ({
+  page,
+}) => {
+  await page.goto('/workspace');
+  await expect(page.getByRole('heading', { name: /Northridge Harbor/i })).toBeVisible();
+  await expect(page.getByRole('tab', { name: /OCR · pier4_gate_manifest/i })).toBeVisible();
+  await page
+    .getByRole('textbox', { name: /Investigative objective/i })
+    .fill('verify integrity hashes');
+  await page.getByRole('button', { name: /^Run$/i }).click();
+  await expect(page.getByRole('tab', { name: /Custody & Integrity/i })).toBeVisible();
+});
