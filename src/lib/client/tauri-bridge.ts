@@ -44,9 +44,12 @@ import type {
   SensitivityLevel,
   SubjectRecordDto,
   SystemStatusDto,
+  TregConnectorConfigDto,
+  TregResearchRunResultDto,
   UncertainTimestampDto,
   WorkspaceArtifactDto,
 } from '#/lib/shared/harness-types';
+import { type TregResearchRequest, tregResearchRequestSchema } from '#/lib/shared/treg-research';
 
 function toAccuracyMention(dto: EntityMentionDto): EntityMention {
   const mention: EntityMention = {
@@ -91,6 +94,7 @@ const previewState: {
   audit: AuditRecordDto[];
   findings: FindingRecordDto[];
   providerConfig: AiProviderConfigDto;
+  tregConfig: TregConnectorConfigDto;
 } = {
   cases: [
     {
@@ -301,6 +305,13 @@ const previewState: {
     allowExternalForNonRestricted: false,
     hasApiKey: false,
   },
+  tregConfig: {
+    enabled: false,
+    baseUrl: 'https://treg.to',
+    maxCostUsd: 0.05,
+    allowExternalForNonRestricted: false,
+    hasToken: false,
+  },
 };
 
 function makeId(prefix: string): string {
@@ -345,6 +356,7 @@ export const desktopBridge = {
         ffmpegVersion: null,
       },
       providerConfig: previewState.providerConfig,
+      tregConfig: previewState.tregConfig,
     };
   },
 
@@ -375,6 +387,146 @@ export const desktopBridge = {
       hasApiKey: Boolean(input.apiKey?.trim()) || previewState.providerConfig.hasApiKey,
     };
     return previewState.providerConfig;
+  },
+
+  async updateTregConfig(input: {
+    enabled: boolean;
+    baseUrl: string;
+    maxCostUsd: number;
+    allowExternalForNonRestricted: boolean;
+    token?: string;
+  }): Promise<TregConnectorConfigDto> {
+    if (isTauriRuntime()) {
+      return invoke<TregConnectorConfigDto>('update_treg_config', { input });
+    }
+    previewState.tregConfig = {
+      enabled: input.enabled,
+      baseUrl: input.baseUrl.trim() || 'https://treg.to',
+      maxCostUsd: Math.min(1, Math.max(0, input.maxCostUsd)),
+      allowExternalForNonRestricted: input.allowExternalForNonRestricted,
+      hasToken: Boolean(input.token?.trim()) || previewState.tregConfig.hasToken,
+    };
+    return previewState.tregConfig;
+  },
+
+  async runTregResearch(
+    caseId: string,
+    input: TregResearchRequest,
+  ): Promise<TregResearchRunResultDto> {
+    const validated = tregResearchRequestSchema.parse(input);
+    if (isTauriRuntime()) {
+      return invoke<TregResearchRunResultDto>('run_treg_research', {
+        caseId,
+        input: {
+          operation: validated.operation,
+          routeVariant: validated.routeVariant,
+          subjectId: validated.subjectId ?? null,
+          query: validated.query ?? null,
+          fullName: validated.fullName ?? null,
+          email: validated.email ?? null,
+          linkedinUrl: validated.linkedinUrl ?? null,
+          domain: validated.domain ?? null,
+          companyDomain: validated.companyDomain ?? null,
+          title: validated.title ?? null,
+          location: validated.location ?? null,
+          limit: validated.limit ?? null,
+          maxCostUsd: validated.maxCostUsd ?? null,
+        },
+      });
+    }
+
+    const activeCase = previewState.cases.find((c) => c.id === caseId);
+    const now = new Date().toISOString();
+    const caseHasBiometric = previewState.evidence.some(
+      (e) => e.caseId === caseId && e.sensitivity === 'biometricRestricted',
+    );
+    if (activeCase?.sensitivity === 'biometricRestricted' || caseHasBiometric) {
+      throw new Error('biometricRestricted cases or evidence block external OSINT connectors');
+    }
+    if (!previewState.tregConfig.enabled || !previewState.tregConfig.hasToken) {
+      throw new Error(
+        'Enable the treg OSINT connector and provide an in-memory token in Settings first.',
+      );
+    }
+    if (!previewState.tregConfig.allowExternalForNonRestricted) {
+      throw new Error('External OSINT queries require explicit opt-in in Settings.');
+    }
+    if (activeCase?.sensitivity === 'restricted') {
+      throw new Error(
+        `Restricted case '${caseId}' lacks explicit external transfer authorization.`,
+      );
+    }
+
+    const label =
+      validated.fullName ??
+      validated.query ??
+      validated.email ??
+      validated.domain ??
+      validated.operation;
+    const outcome = {
+      ok: true,
+      status: 'ok' as const,
+      operation: validated.operation,
+      endpointId: `preview.${validated.operation}`,
+      servedBy: 'browser-preview-synthetic',
+      callId: `preview-${makeId('call')}`,
+      costMicro: 0,
+      resultState: null,
+      optedOutRows: 0,
+      verificationVerdict: validated.operation === 'emailVerify' ? 'unknown' : null,
+      domainMatch: null,
+      epistemicStatus: 'reported' as const,
+      requiresHumanReview: true as const,
+      message: `Browser Preview synthetic OSINT result for "${label}". Launch the native Tauri desktop app for live Rust treg queries.`,
+      records: [
+        {
+          id: makeId('treg-rec'),
+          title: `${label} (Synthetic Preview)`,
+          subtitle: 'Browser Preview · not a live upstream record',
+          summary:
+            'Run this lookup in the native Tauri desktop app or via the web /console server routes to query live treg providers.',
+          url: null,
+          email: validated.email ?? null,
+          emailVerdict: validated.operation === 'emailVerify' ? 'unknown' : null,
+          domain: validated.domain ?? validated.companyDomain ?? null,
+          sourceLabel: 'browser-preview-synthetic',
+        },
+      ],
+      rawPreview: JSON.stringify(
+        { syntheticPreview: true, operation: validated.operation },
+        null,
+        2,
+      ),
+      fetchedAt: now,
+    };
+    const artifact: WorkspaceArtifactDto = {
+      id: `treg-${caseId}-${makeId('art')}`,
+      caseId,
+      kind: 'externalResearch',
+      title: `OSINT · ${validated.operation}`,
+      evidenceId: null,
+      payloadJson: outcome as unknown as Record<string, unknown>,
+      createdAt: now,
+      updatedAt: now,
+    };
+    previewState.artifacts = [artifact, ...previewState.artifacts];
+    previewState.audit = [
+      {
+        seq: previewState.audit.length + 1,
+        id: makeId('audit'),
+        caseId,
+        actor: 'Local Investigator',
+        action: 'treg_external_research',
+        resource: outcome.callId,
+        outcome: 'ok',
+        detailsJson: { syntheticPreview: true, operation: validated.operation },
+        prevHash: '0'.repeat(64),
+        recordHash: 'd'.repeat(64),
+        timestamp: now,
+      },
+      ...previewState.audit,
+    ];
+    return { outcome, artifact };
   },
 
   async listCases(): Promise<CaseRecordDto[]> {

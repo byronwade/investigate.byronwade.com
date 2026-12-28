@@ -92,6 +92,11 @@ See `.env.example`. Access only through `src/lib/shared/env.ts`.
 | `VITE_ENABLE_ANALYTICS` | Public | Feature flag placeholder (no vendor) |
 | `NODE_ENV` | Server | Runtime mode |
 | `SERVER_SESSION_SECRET` | Server | Optional future session signing |
+| `TREG_TOKEN` | Server | Optional org-scoped token for the policy-gated `treg` OSINT connector (people, company, WHOIS, web lookups) |
+| `TREG_BASE_URL` | Server | Optional `treg` gateway base URL (defaults to `https://treg.to`; HTTPS enforced except loopback) |
+| `TREG_MAX_COST_USD` | Server | Optional hard per-call USD spend cap enforced server-side (defaults to `0.05`, max `1.0`) |
+
+Both the web `/console` routes (People, Person Profile, Intelligence) and the desktop `/workspace` harness expose policy-gated `treg` OSINT research. All returned records are tagged `reported` (`requiresHumanReview: true`), attributed via `X-Treg-Meta`, capped via `X-Treg-Route-Max-Cost`, and logged with `X-Treg-Call-Id`. On desktop, tokens stay in memory only (or read from `TREG_TOKEN`), `BiometricRestricted` cases (and cases containing `BiometricRestricted` evidence) are always blocked, and `Restricted` cases require explicit per-case external transfer authorization.
 
 ## Testing
 

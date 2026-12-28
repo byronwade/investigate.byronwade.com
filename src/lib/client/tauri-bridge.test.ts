@@ -237,6 +237,48 @@ describe('tauri-bridge', () => {
     });
     expect(updatedCfg.hasApiKey).toBe(true);
 
+    await expect(
+      desktopBridge.runTregResearch(caseId, {
+        operation: 'companyAutocompleteFree',
+        surface: 'desktop-harness',
+        routeVariant: 'pro',
+        query: 'stripe',
+      }),
+    ).rejects.toThrow(/Enable the treg OSINT connector/i);
+
+    const enabledTreg = await desktopBridge.updateTregConfig({
+      enabled: true,
+      baseUrl: 'https://treg.to',
+      maxCostUsd: 0.05,
+      allowExternalForNonRestricted: false,
+      token: 'preview-tok',
+    });
+    expect(enabledTreg.hasToken).toBe(true);
+
+    await expect(
+      desktopBridge.runTregResearch(caseId, {
+        operation: 'companyAutocompleteFree',
+        surface: 'desktop-harness',
+        routeVariant: 'pro',
+        query: 'stripe',
+      }),
+    ).rejects.toThrow(/explicit opt-in/i);
+
+    await desktopBridge.updateTregConfig({
+      enabled: true,
+      baseUrl: 'https://treg.to',
+      maxCostUsd: 0.05,
+      allowExternalForNonRestricted: true,
+    });
+    const tregRun = await desktopBridge.runTregResearch(caseId, {
+      operation: 'companyAutocompleteFree',
+      surface: 'desktop-harness',
+      routeVariant: 'pro',
+      query: 'stripe',
+    });
+    expect(tregRun.outcome.epistemicStatus).toBe('reported');
+    expect(tregRun.artifact.kind).toBe('externalResearch');
+
     await expect(desktopBridge.runOcrBenchmark(4)).rejects.toThrow(/Tauri desktop/);
     await expect(desktopBridge.ingestEvidenceFiles(caseId, ['/a.png'], () => {})).rejects.toThrow(
       /Tauri desktop/,
@@ -392,5 +434,31 @@ describe('tauri-bridge', () => {
       model: 'deterministic-rust-v1',
       allowExternalForNonRestricted: false,
     });
+    await desktopBridge.updateTregConfig({
+      enabled: true,
+      baseUrl: 'https://treg.to',
+      maxCostUsd: 0.02,
+      allowExternalForNonRestricted: true,
+      token: 'tok-1',
+    });
+    expect(invokeMock).toHaveBeenCalledWith(
+      'update_treg_config',
+      expect.objectContaining({
+        input: expect.objectContaining({ enabled: true, maxCostUsd: 0.02 }),
+      }),
+    );
+    await desktopBridge.runTregResearch('case-1', {
+      operation: 'emailVerify',
+      surface: 'desktop-harness',
+      routeVariant: 'pro',
+      email: 'person@example.com',
+    });
+    expect(invokeMock).toHaveBeenCalledWith(
+      'run_treg_research',
+      expect.objectContaining({
+        caseId: 'case-1',
+        input: expect.objectContaining({ operation: 'emailVerify', email: 'person@example.com' }),
+      }),
+    );
   });
 });

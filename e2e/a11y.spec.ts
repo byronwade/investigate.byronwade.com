@@ -77,3 +77,11 @@ test('case chat, search results and the source inspector are accessible', async 
   await expect(page.getByRole('dialog')).toBeVisible();
   await checkPage(page);
 });
+
+test('console people route with treg OSINT panel has no serious or critical axe violations', async ({
+  page,
+}) => {
+  await page.goto('/console/cases/northridge/people');
+  await page.getByRole('region', { name: /external people research/i }).waitFor();
+  await checkPage(page);
+});

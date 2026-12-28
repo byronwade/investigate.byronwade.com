@@ -7,7 +7,7 @@ use investigate_core::{
     ArtifactKind, AuditRecord, CaseRecord, CaseStatus, ChainOfCustodyEvent, ChatMessage,
     ConversationRecord, CoreError, CoreResult, CustodyState, DerivedArtifact, EpistemicStatus,
     EvidenceItem, ExecutionStep, FindingRecord, MediaKind, OcrDocumentResult, OcrStatus,
-    SensitivityLevel, SubjectRecord, WorkspaceArtifact,
+    SensitivityLevel, SubjectRecord, TregConnectorConfig, WorkspaceArtifact,
 };
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
@@ -1180,6 +1180,36 @@ impl Database {
         Ok(())
     }
 
+    pub fn get_treg_config(&self) -> CoreResult<TregConnectorConfig> {
+        let conn = self.lock()?;
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value_json FROM app_settings WHERE key = 'treg_connector_config'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| CoreError::Internal(format!("get treg config: {e}")))?;
+        let mut cfg = raw
+            .and_then(|s| serde_json::from_str::<TregConnectorConfig>(&s).ok())
+            .unwrap_or_default();
+        cfg.has_token = false;
+        Ok(cfg)
+    }
+
+    pub fn save_treg_config(&self, cfg: &TregConnectorConfig) -> CoreResult<()> {
+        let mut persisted = cfg.clone();
+        persisted.has_token = false;
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO app_settings (key, value_json, updated_at) VALUES ('treg_connector_config', ?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
+            params![serde_json::to_string(&persisted)?, Utc::now().to_rfc3339()],
+        )
+        .map_err(|e| CoreError::Internal(format!("save treg config: {e}")))?;
+        Ok(())
+    }
+
     pub fn verify_audit_chain(&self) -> CoreResult<ChainVerificationResult> {
         let conn = self.lock()?;
         let mut stmt = conn
@@ -1739,3 +1769,29 @@ CREATE TABLE IF NOT EXISTS app_settings (
     updated_at TEXT NOT NULL
 );
 ";
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod treg_config_tests {
+    use super::*;
+
+    #[test]
+    fn treg_config_round_trips_without_persisting_token_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("test.sqlite")).unwrap();
+        let cfg = TregConnectorConfig {
+            enabled: true,
+            base_url: "https://treg.to".to_string(),
+            max_cost_usd: 0.02,
+            allow_external_for_non_restricted: true,
+            has_token: true,
+        };
+        db.save_treg_config(&cfg).unwrap();
+        let loaded = db.get_treg_config().unwrap();
+        assert!(loaded.enabled);
+        assert_eq!(loaded.base_url, "https://treg.to");
+        assert!((loaded.max_cost_usd - 0.02).abs() < f64::EPSILON);
+        assert!(loaded.allow_external_for_non_restricted);
+        assert!(!loaded.has_token);
+    }
+}

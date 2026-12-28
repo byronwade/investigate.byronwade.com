@@ -47,6 +47,7 @@ const artifactKindSchema = z.enum([
   'custodyVault',
   'mediaProbe',
   'searchResults',
+  'externalResearch',
 ]);
 export type ArtifactKind = z.infer<typeof artifactKindSchema>;
 
@@ -573,6 +574,75 @@ export const aiProviderConfigSchema = z.object({
 });
 export type AiProviderConfigDto = z.infer<typeof aiProviderConfigSchema>;
 
+export const tregConnectorConfigSchema = z.object({
+  enabled: z.boolean(),
+  baseUrl: z.string(),
+  maxCostUsd: z.number().min(0).max(1),
+  allowExternalForNonRestricted: z.boolean(),
+  hasToken: z.boolean(),
+});
+export type TregConnectorConfigDto = z.infer<typeof tregConnectorConfigSchema>;
+
+const tregOperationSchema = z.enum([
+  'peopleSearch',
+  'peopleEnrich',
+  'identityResolve',
+  'emailVerify',
+  'companyEnrich',
+  'companyAutocompleteFree',
+  'domainWhois',
+  'webSearch',
+]);
+
+const tregResearchRecordSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  subtitle: z.string().nullable(),
+  summary: z.string().nullable(),
+  url: z.string().nullable(),
+  email: z.string().nullable(),
+  emailVerdict: z.string().nullable(),
+  domain: z.string().nullable(),
+  sourceLabel: z.string(),
+});
+
+const tregResearchStatusSchema = z.enum([
+  'ok',
+  'empty',
+  'unconfigured',
+  'invalidRequest',
+  'policyBlocked',
+  'optedOut',
+  'budgetExceeded',
+  'upstreamError',
+]);
+
+const tregResearchResponseSchema = z.object({
+  ok: z.boolean(),
+  status: tregResearchStatusSchema,
+  operation: tregOperationSchema,
+  endpointId: z.string(),
+  servedBy: z.string().nullable(),
+  callId: z.string().nullable(),
+  costMicro: z.number().int().nullable(),
+  resultState: z.string().nullable(),
+  optedOutRows: z.number().int().min(0),
+  verificationVerdict: z.string().nullable(),
+  domainMatch: z.boolean().nullable(),
+  epistemicStatus: z.literal('reported'),
+  requiresHumanReview: z.literal(true),
+  message: z.string(),
+  records: z.array(tregResearchRecordSchema),
+  rawPreview: z.string().nullable(),
+  fetchedAt: z.string(),
+});
+
+export const tregResearchRunResultSchema = z.object({
+  outcome: tregResearchResponseSchema,
+  artifact: workspaceArtifactSchema,
+});
+export type TregResearchRunResultDto = z.infer<typeof tregResearchRunResultSchema>;
+
 const ocrEngineStatusSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -598,6 +668,7 @@ const systemStatusSchema = z.object({
   ocrEngines: z.array(ocrEngineStatusSchema),
   mediaTools: mediaToolAvailabilitySchema,
   providerConfig: aiProviderConfigSchema,
+  tregConfig: tregConnectorConfigSchema,
 });
 export type SystemStatusDto = z.infer<typeof systemStatusSchema>;
 

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
-use investigate_core::{AiProviderConfig, CaseAuthContext, CoreResult};
+use investigate_core::{AiProviderConfig, CaseAuthContext, CoreResult, TregConnectorConfig};
 use investigate_harness::HarnessOrchestrator;
 use investigate_ocr::OcrRouter;
 use investigate_storage::Storage;
@@ -17,6 +17,8 @@ pub struct AppState {
     pub auth_ctx: Mutex<CaseAuthContext>,
     pub provider_config: Mutex<AiProviderConfig>,
     pub api_key: Mutex<Option<String>>,
+    pub treg_config: Mutex<TregConnectorConfig>,
+    pub treg_token: Mutex<Option<String>>,
     pub cancel_flags: Mutex<HashMap<String, Arc<AtomicBool>>>,
 }
 
@@ -30,6 +32,12 @@ impl AppState {
             storage.db.list_cases()?.into_iter().map(|c| c.id).collect();
         let auth_ctx = CaseAuthContext::local_investigator("local-investigator", existing_cases);
         let provider_config = storage.db.get_provider_config()?;
+        let env_treg_token = std::env::var("TREG_TOKEN")
+            .ok()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty());
+        let mut treg_config = storage.db.get_treg_config()?;
+        treg_config.has_token = env_treg_token.is_some();
 
         Ok(Self {
             data_dir,
@@ -39,6 +47,8 @@ impl AppState {
             auth_ctx: Mutex::new(auth_ctx),
             provider_config: Mutex::new(provider_config),
             api_key: Mutex::new(None),
+            treg_config: Mutex::new(treg_config),
+            treg_token: Mutex::new(env_treg_token),
             cancel_flags: Mutex::new(HashMap::new()),
         })
     }

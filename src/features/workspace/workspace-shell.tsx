@@ -22,6 +22,7 @@ import type {
   SystemStatusDto,
   WorkspaceArtifactDto,
 } from '#/lib/shared/harness-types';
+import type { TregResearchRequest } from '#/lib/shared/treg-research';
 
 import { ArtifactRuntime } from './artifact-runtime';
 import { CommandSearchDialog } from './command-search-dialog';
@@ -595,6 +596,25 @@ export function WorkspaceShell(): React.JSX.Element {
     return finding;
   };
 
+  const handleRunTregResearch = async (input: TregResearchRequest) => {
+    const targetCaseId = activeCaseId;
+    if (!targetCaseId) return;
+    const gen = caseGenRef.current;
+    try {
+      const { outcome, artifact } = await desktopBridge.runTregResearch(targetCaseId, input);
+      if (gen !== caseGenRef.current) return;
+      upsertArtifacts([artifact]);
+      const aud = await desktopBridge.listAuditRecords(targetCaseId, 100);
+      if (gen !== caseGenRef.current) return;
+      setAudit(aud);
+      setSection('chat');
+      showStatus(outcome.message);
+    } catch (err) {
+      if (gen !== caseGenRef.current) return;
+      showStatus(err instanceof Error ? err.message : 'External research request failed');
+    }
+  };
+
   const sidebarNode = (
     <WorkspaceSidebar
       activeSection={section}
@@ -757,6 +777,7 @@ export function WorkspaceShell(): React.JSX.Element {
               onVerifyIntegrity={() => {
                 void handleVerifyIntegrity();
               }}
+              onRunTregResearch={handleRunTregResearch}
               onProviderUpdated={refreshSystem}
               onStatus={showStatus}
             />

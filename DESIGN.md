@@ -215,7 +215,7 @@ If a new value is needed, add a token and document it here.
 - The console and workspace share the semantic tokens in [the theme palette](src/styles/tokens.css). The [console stylesheet](src/features/console/styles/console.css) maps the `--console-*` aliases to that palette. The Paper archive retains its original light theme.
 - Conversational AI Harness & Dynamic Artifact Runtime (`src/features/workspace/`, served at `/workspace` on web in honest Browser Preview mode and directly via `desktop.html` in Tauri v2):
   - Default sidebar strictly includes New chat, Search (`⌘K`), Activity, Cases, Subjects (case-scoped), Evidence, Sources, Library, Workspaces, Recent conversations, Connections, and Settings — no permanent nav items for specialized forensic tools.
-  - Persistent tabbed right-hand `ArtifactRuntime` opens contextual `OCR Inspector`, `Photo Lab` (non-destructive sliders, redaction boxes, undo/redo), `Custody & Integrity`, `Media Probe`, and `Search Results` panes with persistent annotations and fullscreen toggle.
+  - Persistent tabbed right-hand `ArtifactRuntime` opens contextual `OCR Inspector`, `Photo Lab` (non-destructive sliders, redaction boxes, undo/redo), `Custody & Integrity`, `Media Probe`, `Search Results`, and `ExternalResearch` (`treg` OSINT lookups tagged `reported` with cost/provider/call ID provenance) panes with persistent annotations and fullscreen toggle.
   - `role="tablist"` contains only `<button role="tab">` elements; the close button lives beside annotations/fullscreen in the artifact toolbar for strict ARIA compliance.
 
 ## Extending the design system

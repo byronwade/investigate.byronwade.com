@@ -1,5 +1,6 @@
 pub mod llm;
 pub mod orchestrator;
+pub mod treg;
 
 pub use llm::{
     detect_contra_factual_premise, detect_cross_document_conflicts, synthesize_with_policy,
@@ -7,6 +8,10 @@ pub use llm::{
     CrossDocumentConflict, EvidenceExcerpt, PremiseConflict, SynthesisResult,
 };
 pub use orchestrator::{HarnessOrchestrator, HarnessRunResponse, HarnessTurnRequest};
+pub use treg::{
+    execute_treg_research, sanitize_meta_value, validate_treg_transport, TregOperation,
+    TregResearchInput, TregResearchOutcome, TregResearchRecord, TregRouteVariant,
+};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -117,6 +122,8 @@ mod tests {
                     provider_config: &provider_cfg,
                     api_key: None,
                     policy_epoch: None,
+                    treg_config: None,
+                    treg_token: None,
                 },
                 |_| {
                     progress_count += 1;
@@ -194,6 +201,8 @@ mod tests {
                     provider_config: &cfg,
                     api_key: None,
                     policy_epoch: None,
+                    treg_config: None,
+                    treg_token: None,
                 },
                 |_| {},
             )
@@ -242,6 +251,8 @@ mod tests {
                     provider_config: &cfg,
                     api_key: None,
                     policy_epoch: None,
+                    treg_config: None,
+                    treg_token: None,
                 },
                 |_| {},
             )
@@ -1103,6 +1114,8 @@ mod tests {
                     provider_config: &cfg,
                     api_key: None,
                     policy_epoch: Some(turn_epoch),
+                    treg_config: None,
+                    treg_token: None,
                 },
                 |_| {},
             )
@@ -1160,6 +1173,8 @@ mod tests {
                     provider_config: &cfg,
                     api_key: None,
                     policy_epoch: Some(stale_epoch),
+                    treg_config: None,
+                    treg_token: None,
                 },
                 |_| {},
             )
@@ -1178,5 +1193,190 @@ mod tests {
             .list_findings("case-northridge-demo")
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn treg_transport_and_meta_sanitization_should_be_strict() {
+        assert!(validate_treg_transport("http://api.example.com", Some("tok")).is_err());
+        assert!(validate_treg_transport("https://treg.to/", Some("tok")).is_ok());
+        assert!(validate_treg_transport("http://127.0.0.1:9999", Some("tok")).is_ok());
+        assert_eq!(
+            sanitize_meta_value("alice@example.com"),
+            "alice_example.com"
+        );
+        assert_eq!(sanitize_meta_value("   "), "unknown");
+    }
+
+    #[tokio::test]
+    async fn harness_external_research_should_enforce_policy_and_persist_audit_with_mock_server() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        let router = OcrRouter::new(dir.path());
+        let orch = HarnessOrchestrator::new(storage.clone(), router);
+        let now = Utc::now();
+
+        storage
+            .db
+            .create_case(&investigate_core::CaseRecord {
+                id: "case-restricted".to_string(),
+                number: "NR-R1".to_string(),
+                title: "Restricted Case".to_string(),
+                description: String::new(),
+                case_type: "Test".to_string(),
+                status: investigate_core::CaseStatus::Open,
+                sensitivity: SensitivityLevel::Restricted,
+                authorization_scope: "test".to_string(),
+                is_synthetic_demo: true,
+                lead_investigator: "det-1".to_string(),
+                created_at: now,
+                updated_at: now,
+            })
+            .unwrap();
+
+        let ctx = CaseAuthContext::local_investigator(
+            "det-1",
+            BTreeSet::from([
+                "case-northridge-demo".to_string(),
+                "case-restricted".to_string(),
+            ]),
+        );
+        let cfg = investigate_core::TregConnectorConfig {
+            enabled: true,
+            base_url: "https://treg.to".to_string(),
+            max_cost_usd: 0.05,
+            allow_external_for_non_restricted: true,
+            has_token: true,
+        };
+        let input = TregResearchInput {
+            operation: TregOperation::PeopleSearch,
+            route_variant: TregRouteVariant::Pro,
+            subject_id: Some("subj-1".to_string()),
+            query: Some("harbor director".to_string()),
+            full_name: None,
+            email: None,
+            linkedin_url: None,
+            domain: None,
+            company_domain: None,
+            title: None,
+            location: None,
+            limit: Some(5),
+            max_cost_usd: Some(0.99),
+        };
+
+        // Restricted case without explicit grant must be blocked before any network call.
+        let blocked = orch
+            .run_external_research(&ctx, "case-restricted", &input, &cfg, Some("tok"))
+            .await;
+        assert!(matches!(
+            blocked,
+            Err(investigate_core::CoreError::SensitivityViolation(_))
+        ));
+
+        // Local mock TCP HTTP server verifying headers, 200 normalization, 451 opt-out, and 402 redaction.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server_handle = std::thread::spawn(move || {
+            let mut captured = Vec::new();
+            let responses = [
+                (
+                    "200 OK",
+                    "X-Treg-Call-Id: call-ok-1\r\nX-Treg-Cost-Micro: 950\r\nX-Treg-Served-By: crawl4ai.people.search\r\nX-Treg-Opted-Out-Rows: 1\r\n",
+                    r#"{"output":{"people":[{"full_name":"Pat Example","job_title":"Director","email":"pat@example.com"}]},"_treg":{"served_by":"crawl4ai.people.search","verification":{"verdict":"valid"}}}"#,
+                ),
+                (
+                    "451 Unavailable For Legal Reasons",
+                    "X-Treg-Error: 1\r\nX-Treg-Error-Code: opted_out\r\nX-Treg-Call-Id: call-451\r\n",
+                    r#"{"error":"opted_out"}"#,
+                ),
+                (
+                    "402 Payment Required",
+                    "X-Treg-Error: 1\r\nX-Treg-Error-Code: insufficient_balance\r\n",
+                    r#"{"error":"insufficient_balance","topup_url":"https://treg.to/secret-topup"}"#,
+                ),
+            ];
+            for (status, extra_headers, body) in responses {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0_u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                captured.push(String::from_utf8_lossy(&buf[..n]).to_string());
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{extra_headers}\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+            captured
+        });
+
+        let local_cfg = investigate_core::TregConnectorConfig {
+            enabled: true,
+            base_url: format!("http://{addr}"),
+            max_cost_usd: 0.05,
+            allow_external_for_non_restricted: true,
+            has_token: true,
+        };
+
+        let (ok_outcome, art) = orch
+            .run_external_research(
+                &ctx,
+                "case-northridge-demo",
+                &input,
+                &local_cfg,
+                Some("tok-secret"),
+            )
+            .await
+            .unwrap();
+        assert!(ok_outcome.ok);
+        assert_eq!(ok_outcome.call_id.as_deref(), Some("call-ok-1"));
+        assert_eq!(ok_outcome.cost_micro, Some(950));
+        assert_eq!(ok_outcome.opted_out_rows, 1);
+        assert_eq!(
+            ok_outcome.epistemic_status,
+            investigate_core::EpistemicStatus::Reported
+        );
+        assert_eq!(art.kind, investigate_core::ArtifactKind::ExternalResearch);
+        assert_eq!(
+            ok_outcome.records[0].email_verdict.as_deref(),
+            Some("valid")
+        );
+
+        let opt_out = execute_treg_research(
+            &local_cfg,
+            Some("tok-secret"),
+            "case-northridge-demo",
+            &input,
+        )
+        .await
+        .unwrap();
+        assert_eq!(opt_out.status, "optedOut");
+
+        let budget = execute_treg_research(
+            &local_cfg,
+            Some("tok-secret"),
+            "case-northridge-demo",
+            &input,
+        )
+        .await
+        .unwrap();
+        assert_eq!(budget.status, "budgetExceeded");
+        assert!(!budget.message.contains("secret-topup"));
+
+        let captured = server_handle.join().unwrap();
+        let req_lower = captured[0].to_ascii_lowercase();
+        assert!(req_lower.contains("x-treg-token: tok-secret"));
+        assert!(req_lower.contains(
+            "x-treg-meta: surface=desktop-harness, case=case-northridge-demo, subject=subj-1"
+        ));
+        assert!(req_lower.contains("x-treg-route-max-cost: 0.0500"));
+        assert!(req_lower.contains("idempotency-key:"));
+
+        let audit = storage
+            .db
+            .list_audit_records(Some("case-northridge-demo"), 20)
+            .unwrap();
+        assert!(audit.iter().any(|r| r.action == "treg_external_research"));
     }
 }

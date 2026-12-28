@@ -707,4 +707,56 @@ mod tests {
             Err(CoreError::Validation(_))
         ));
     }
+
+    #[test]
+    fn authorize_external_research_should_enforce_sensitivity_and_opt_in() {
+        let allowed = BTreeSet::from(["case-a".to_string()]);
+        let mut ctx = CaseAuthContext::local_investigator("det-1", allowed);
+
+        assert!(matches!(
+            authorize_external_research(&ctx, "case-b", SensitivityLevel::Public, true, true),
+            Err(CoreError::Unauthorized(_))
+        ));
+        assert!(matches!(
+            authorize_external_research(
+                &ctx,
+                "case-a",
+                SensitivityLevel::BiometricRestricted,
+                true,
+                true,
+            ),
+            Err(CoreError::SensitivityViolation(_))
+        ));
+        assert!(matches!(
+            authorize_external_research(&ctx, "case-a", SensitivityLevel::Public, false, true),
+            Err(CoreError::SensitivityViolation(_))
+        ));
+        assert!(matches!(
+            authorize_external_research(&ctx, "case-a", SensitivityLevel::Public, true, false),
+            Err(CoreError::SensitivityViolation(_))
+        ));
+        assert!(matches!(
+            authorize_external_research(&ctx, "case-a", SensitivityLevel::Restricted, true, true),
+            Err(CoreError::SensitivityViolation(_))
+        ));
+        assert!(authorize_external_research(
+            &ctx,
+            "case-a",
+            SensitivityLevel::Confidential,
+            true,
+            true,
+        )
+        .is_ok());
+
+        ctx.external_ai_authorized_cases
+            .insert("case-a".to_string());
+        assert!(authorize_external_research(
+            &ctx,
+            "case-a",
+            SensitivityLevel::Restricted,
+            true,
+            true,
+        )
+        .is_ok());
+    }
 }

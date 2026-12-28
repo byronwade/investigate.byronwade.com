@@ -17,5 +17,6 @@ describe('IntelligencePage', () => {
 
     await user.click(screen.getByRole('button', { name: /Halstead subcontractors/i }));
     expect(screen.getByText(/Denied — no foreign-intel clearance/i)).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: /external osint workbench/i })).toBeInTheDocument();
   });
 });

@@ -29,6 +29,12 @@ import type {
   SystemStatusDto,
   WorkspaceArtifactDto,
 } from '#/lib/shared/harness-types';
+import {
+  TREG_OPERATION_META,
+  type TregOperation,
+  type TregResearchRequest,
+  tregResearchRequestSchema,
+} from '#/lib/shared/treg-research';
 
 function subjectsToMentions(subjects: ReadonlyArray<SubjectRecordDto>): EntityMentionDto[] {
   return subjects.map((subject) => {
@@ -74,6 +80,7 @@ export function SectionsPanel({
   onOpenArtifact,
   onOpenEvidenceArtifact,
   onVerifyIntegrity,
+  onRunTregResearch,
   onProviderUpdated,
   onStatus,
 }: {
@@ -104,6 +111,7 @@ export function SectionsPanel({
   onOpenArtifact: (id: string) => void;
   onOpenEvidenceArtifact: (evidenceId: string) => void;
   onVerifyIntegrity: () => void;
+  onRunTregResearch: (input: TregResearchRequest) => Promise<void>;
   onProviderUpdated: () => Promise<void>;
   onStatus: (msg: string) => void;
 }): React.JSX.Element {
@@ -167,6 +175,82 @@ export function SectionsPanel({
     systemStatus?.providerConfig.allowExternalForNonRestricted ?? false,
   );
   const [apiKey, setApiKey] = useState('');
+
+  const [tregEnabled, setTregEnabled] = useState(systemStatus?.tregConfig.enabled ?? false);
+  const [tregBaseUrl, setTregBaseUrl] = useState(
+    systemStatus?.tregConfig.baseUrl ?? 'https://treg.to',
+  );
+  const [tregMaxCost, setTregMaxCost] = useState(
+    String(systemStatus?.tregConfig.maxCostUsd ?? 0.05),
+  );
+  const [tregAllowExternal, setTregAllowExternal] = useState(
+    systemStatus?.tregConfig.allowExternalForNonRestricted ?? false,
+  );
+  const [tregToken, setTregToken] = useState('');
+
+  const [tregOp, setTregOp] = useState<TregOperation>('companyAutocompleteFree');
+  const [tregInputVal, setTregInputVal] = useState('');
+  const [tregRunning, setTregRunning] = useState(false);
+
+  useEffect(() => {
+    if (!systemStatus) return;
+    setTregEnabled(systemStatus.tregConfig.enabled);
+    setTregBaseUrl(systemStatus.tregConfig.baseUrl);
+    setTregMaxCost(String(systemStatus.tregConfig.maxCostUsd));
+    setTregAllowExternal(systemStatus.tregConfig.allowExternalForNonRestricted);
+  }, [systemStatus]);
+
+  async function handleSaveTreg(e: React.FormEvent) {
+    e.preventDefault();
+    const parsedCost = Number.parseFloat(tregMaxCost);
+    try {
+      await desktopBridge.updateTregConfig({
+        enabled: tregEnabled,
+        baseUrl: tregBaseUrl,
+        maxCostUsd: Number.isFinite(parsedCost) ? parsedCost : 0.05,
+        allowExternalForNonRestricted: tregAllowExternal,
+        ...(tregToken.trim() ? { token: tregToken.trim() } : {}),
+      });
+      setTregToken('');
+      await onProviderUpdated();
+      onStatus('treg OSINT connector policy updated');
+    } catch (err) {
+      onStatus(err instanceof Error ? err.message : 'Failed to update treg policy');
+    }
+  }
+
+  async function handleQuickTreg(e: React.FormEvent) {
+    e.preventDefault();
+    const raw = tregInputVal.trim();
+    const candidate = {
+      operation: tregOp,
+      surface: 'desktop-harness' as const,
+      routeVariant: 'pro' as const,
+      caseId: activeCase?.id,
+      query:
+        tregOp === 'companyAutocompleteFree' ||
+        tregOp === 'peopleSearch' ||
+        tregOp === 'webSearch' ||
+        tregOp === 'companyEnrich'
+          ? raw
+          : undefined,
+      email: tregOp === 'emailVerify' || tregOp === 'identityResolve' ? raw : undefined,
+      domain: tregOp === 'domainWhois' ? raw : undefined,
+      limit: 10,
+    };
+    const parsed = tregResearchRequestSchema.safeParse(candidate);
+    if (!parsed.success) {
+      onStatus(parsed.error.issues[0]?.message ?? 'Enter a valid lookup value.');
+      return;
+    }
+    setTregRunning(true);
+    try {
+      await onRunTregResearch(parsed.data);
+      setTregInputVal('');
+    } finally {
+      setTregRunning(false);
+    }
+  }
 
   async function handleRunBenchmark() {
     setBenching(true);
@@ -663,8 +747,8 @@ export function SectionsPanel({
             <header className="space-y-1 border-b border-[var(--console-hairline)] pb-3">
               <h1 className="text-[20px] font-semibold tracking-[-0.02em]">Authorized sources</h1>
               <p className="text-[13px] text-[var(--console-muted)]">
-                External public-record connectors (NamUs, PACER, SEC EDGAR, GIS) are queued for
-                Phase 4. No fabricated endpoints are enabled.
+                Local vault and hash-chained storage are always available. The policy-gated treg
+                OSINT connector handles opt-in external people, company, WHOIS, and web lookups.
               </p>
             </header>
             <div className="console-panel console-panel-pad space-y-2 text-[13px] text-[var(--console-body)]">
@@ -674,6 +758,77 @@ export function SectionsPanel({
                 <li>SQLite WAL case database with SHA-256 hash-chained custody & audit tables</li>
                 <li>Tantivy full-text index scoped by case authorization</li>
               </ul>
+            </div>
+
+            <div className="console-panel console-panel-pad space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-[14px] font-semibold text-[var(--console-ink)]">
+                    treg OSINT connector
+                  </h2>
+                  <p className="console-meta">
+                    Case: {activeCase?.number ?? '—'} · Cap: $
+                    {(systemStatus?.tregConfig.maxCostUsd ?? 0.05).toFixed(2)}/call · Results tagged
+                    reported
+                  </p>
+                </div>
+                <Badge
+                  variant={systemStatus?.tregConfig.enabled ? 'secondary' : 'outline'}
+                  className="rounded-md text-[10px]"
+                >
+                  {systemStatus?.tregConfig.enabled && systemStatus.tregConfig.hasToken
+                    ? 'ready'
+                    : 'disabled'}
+                </Badge>
+              </div>
+              <form
+                onSubmit={handleQuickTreg}
+                className="grid gap-2.5 sm:grid-cols-[200px_1fr_auto]"
+              >
+                <select
+                  aria-label="OSINT lookup operation"
+                  value={tregOp}
+                  onChange={(e) => setTregOp(e.target.value as TregOperation)}
+                  className="console-field h-9 px-2 text-[12px]"
+                >
+                  {(
+                    [
+                      'companyAutocompleteFree',
+                      'peopleSearch',
+                      'emailVerify',
+                      'identityResolve',
+                      'companyEnrich',
+                      'domainWhois',
+                      'webSearch',
+                    ] as TregOperation[]
+                  ).map((op) => (
+                    <option key={op} value={op}>
+                      {TREG_OPERATION_META[op].label}
+                    </option>
+                  ))}
+                </select>
+                <Input
+                  value={tregInputVal}
+                  onChange={(e) => setTregInputVal(e.target.value)}
+                  aria-label="OSINT lookup input"
+                  placeholder={
+                    tregOp === 'emailVerify' || tregOp === 'identityResolve'
+                      ? 'person@example.com'
+                      : tregOp === 'domainWhois'
+                        ? 'example.com'
+                        : 'stripe'
+                  }
+                  className="console-field h-9"
+                />
+                <Button type="submit" size="sm" disabled={tregRunning} className="console-action">
+                  {tregRunning ? 'Running…' : 'Run OSINT'}
+                </Button>
+              </form>
+              <p className="text-[12px] text-[var(--console-muted)]">
+                Enable, opt in, and supply an in-memory token under Settings → External Research
+                (treg OSINT). Restricted cases require explicit case authorization;
+                biometricRestricted cases are always blocked.
+              </p>
             </div>
           </>
         ) : null}
@@ -865,6 +1020,96 @@ export function SectionsPanel({
 
               <Button type="submit" size="sm" className="console-action">
                 Save provider settings
+              </Button>
+            </form>
+
+            <form onSubmit={handleSaveTreg} className="console-panel console-panel-pad space-y-4">
+              <div className="space-y-1">
+                <h2 className="text-[14px] font-semibold text-[var(--console-ink)]">
+                  External research (treg OSINT)
+                </h2>
+                <p className="text-[12px] text-[var(--console-muted)]">
+                  Tokens stay in memory only (or read from the TREG_TOKEN environment variable) and
+                  are never written to SQLite.
+                </p>
+              </div>
+
+              <label className="flex items-start gap-2.5 text-[12px] text-[var(--console-body)]">
+                <input
+                  type="checkbox"
+                  checked={tregEnabled}
+                  onChange={(e) => setTregEnabled(e.target.checked)}
+                  className="mt-0.5 accent-[var(--console-offence)]"
+                />
+                <span>Enable treg OSINT connector</span>
+              </label>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1 text-[12px]">
+                  <label
+                    htmlFor="treg-base-url"
+                    className="block font-medium text-[var(--console-ink)]"
+                  >
+                    treg base URL
+                  </label>
+                  <Input
+                    id="treg-base-url"
+                    value={tregBaseUrl}
+                    onChange={(e) => setTregBaseUrl(e.target.value)}
+                    className="console-field h-9"
+                  />
+                </div>
+                <div className="space-y-1 text-[12px]">
+                  <label
+                    htmlFor="treg-max-cost"
+                    className="block font-medium text-[var(--console-ink)]"
+                  >
+                    Max cost per call (USD)
+                  </label>
+                  <Input
+                    id="treg-max-cost"
+                    type="number"
+                    min="0"
+                    max="1"
+                    step="0.01"
+                    value={tregMaxCost}
+                    onChange={(e) => setTregMaxCost(e.target.value)}
+                    className="console-field h-9"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1 text-[12px]">
+                <label htmlFor="treg-token" className="block font-medium text-[var(--console-ink)]">
+                  treg token (kept in memory only — never persisted)
+                </label>
+                <Input
+                  id="treg-token"
+                  type="password"
+                  value={tregToken}
+                  onChange={(e) => setTregToken(e.target.value)}
+                  placeholder={
+                    systemStatus?.tregConfig.hasToken ? 'Configured in session' : 'Optional'
+                  }
+                  className="console-field h-9"
+                />
+              </div>
+
+              <label className="flex items-start gap-2.5 text-[12px] text-[var(--console-body)]">
+                <input
+                  type="checkbox"
+                  checked={tregAllowExternal}
+                  onChange={(e) => setTregAllowExternal(e.target.checked)}
+                  className="mt-0.5 accent-[var(--console-offence)]"
+                />
+                <span>
+                  Allow external OSINT queries for non-restricted cases (Restricted requires
+                  explicit case authorization; BiometricRestricted is always blocked).
+                </span>
+              </label>
+
+              <Button type="submit" size="sm" className="console-action">
+                Save treg policy
               </Button>
             </form>
           </>

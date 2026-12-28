@@ -3,10 +3,11 @@ use std::time::Instant;
 
 use chrono::Utc;
 use investigate_core::{
-    authorize_biometric_review, authorize_case_access, scan_untrusted_evidence, AiProviderConfig,
-    ArtifactKind, CaseAuthContext, ChatMessage, CoreError, CoreResult, EpistemicStatus,
-    ExecutionStep, FindingRecord, MediaKind, OcrDocumentResult, OcrStatus, ProgressEvent,
-    SensitivityLevel, WorkspaceArtifact,
+    authorize_biometric_review, authorize_case_access, authorize_external_research,
+    scan_untrusted_evidence, AiProviderConfig, ArtifactKind, CaseAuthContext, ChatMessage,
+    CoreError, CoreResult, EpistemicStatus, ExecutionStep, FindingRecord, MediaKind,
+    OcrDocumentResult, OcrStatus, ProgressEvent, SensitivityLevel, TregConnectorConfig,
+    WorkspaceArtifact,
 };
 use investigate_media::{extract_document, inspect_image, probe_media};
 use investigate_ocr::OcrRouter;
@@ -18,6 +19,9 @@ use uuid::Uuid;
 use crate::llm::{
     detect_contra_factual_premise, detect_cross_document_conflicts, synthesize_with_policy,
     EvidenceExcerpt,
+};
+use crate::treg::{
+    execute_treg_research, TregOperation, TregResearchInput, TregResearchOutcome, TregRouteVariant,
 };
 
 /// Parameters for executing one conversational harness turn.
@@ -31,6 +35,8 @@ pub struct HarnessTurnRequest<'a> {
     pub provider_config: &'a AiProviderConfig,
     pub api_key: Option<&'a str>,
     pub policy_epoch: Option<u64>,
+    pub treg_config: Option<&'a TregConnectorConfig>,
+    pub treg_token: Option<&'a str>,
 }
 
 /// Result returned after executing one autonomous conversational harness turn.
@@ -65,6 +71,114 @@ impl HarnessOrchestrator {
         }
     }
 
+    async fn execute_external_research_guarded(
+        &self,
+        ctx: &CaseAuthContext,
+        case_id: &str,
+        input: &TregResearchInput,
+        config: &TregConnectorConfig,
+        token: Option<&str>,
+        persist_immediately: bool,
+    ) -> CoreResult<(TregResearchOutcome, WorkspaceArtifact, FindingRecord)> {
+        let case = self.storage.db.get_case(case_id)?;
+        let case_has_biometric = self
+            .storage
+            .db
+            .list_evidence(case_id)?
+            .iter()
+            .any(|e| e.sensitivity == SensitivityLevel::BiometricRestricted);
+        let auth_result = if case_has_biometric {
+            Err(CoreError::SensitivityViolation(
+                "biometricRestricted evidence in case blocks external OSINT connectors".to_string(),
+            ))
+        } else {
+            authorize_external_research(
+                ctx,
+                case_id,
+                case.sensitivity,
+                config.enabled,
+                config.allow_external_for_non_restricted,
+            )
+        };
+        if let Err(err) = auth_result {
+            let _ = self.storage.db.append_audit_record(
+                Some(case_id),
+                &ctx.actor_id,
+                "treg_external_research",
+                input.operation.endpoint_id(),
+                "policy_blocked_external",
+                serde_json::json!({ "reason": err.to_string() }),
+            );
+            return Err(err);
+        }
+
+        let outcome = execute_treg_research(config, token, case_id, input).await?;
+        let now = Utc::now();
+        let artifact = WorkspaceArtifact {
+            id: format!("treg-{}-{}", case_id, Uuid::new_v4().simple()),
+            case_id: case_id.to_string(),
+            kind: ArtifactKind::ExternalResearch,
+            title: format!("OSINT · {}", outcome.endpoint_id),
+            evidence_id: None,
+            payload_json: serde_json::to_value(&outcome).unwrap_or_else(|_| serde_json::json!({})),
+            created_at: now,
+            updated_at: now,
+        };
+        let finding = FindingRecord {
+            id: Uuid::new_v4().to_string(),
+            case_id: case_id.to_string(),
+            summary: outcome.message.chars().take(280).collect(),
+            epistemic_status: EpistemicStatus::Reported,
+            evidence_ids: Vec::new(),
+            methodology: outcome
+                .served_by
+                .clone()
+                .unwrap_or_else(|| outcome.endpoint_id.clone()),
+            created_by: ctx.actor_id.clone(),
+            requires_human_review: true,
+            created_at: now,
+        };
+        if persist_immediately {
+            self.storage.db.upsert_workspace_artifact(&artifact)?;
+            let _ = self.storage.db.insert_finding(&finding);
+        }
+
+        let _ = self.storage.db.append_audit_record(
+            Some(case_id),
+            &ctx.actor_id,
+            "treg_external_research",
+            outcome
+                .call_id
+                .as_deref()
+                .unwrap_or(outcome.endpoint_id.as_str()),
+            &outcome.status,
+            serde_json::json!({
+                "operation": input.operation,
+                "endpointId": outcome.endpoint_id,
+                "servedBy": outcome.served_by,
+                "costMicro": outcome.cost_micro,
+                "optedOutRows": outcome.opted_out_rows,
+                "recordCount": outcome.records.len(),
+            }),
+        );
+
+        Ok((outcome, artifact, finding))
+    }
+
+    pub async fn run_external_research(
+        &self,
+        ctx: &CaseAuthContext,
+        case_id: &str,
+        input: &TregResearchInput,
+        config: &TregConnectorConfig,
+        token: Option<&str>,
+    ) -> CoreResult<(TregResearchOutcome, WorkspaceArtifact)> {
+        let (outcome, artifact, _finding) = self
+            .execute_external_research_guarded(ctx, case_id, input, config, token, true)
+            .await?;
+        Ok((outcome, artifact))
+    }
+
     pub async fn run_turn(
         &self,
         req: &HarnessTurnRequest<'_>,
@@ -79,6 +193,8 @@ impl HarnessOrchestrator {
             provider_config,
             api_key,
             policy_epoch,
+            treg_config,
+            treg_token,
         } = *req;
         let turn_epoch = policy_epoch.unwrap_or_else(|| self.storage.search.policy_epoch());
         authorize_case_access(ctx, case_id, "harness_run")?;
@@ -867,6 +983,122 @@ impl HarnessOrchestrator {
             return Err(CoreError::Unauthorized("stale_policy_epoch".to_string()));
         }
 
+        // 4. Optional policy-gated external OSINT research (only on explicit prompts)
+        let mut policy_blocked_treg = false;
+        if let Some(treg_input) = detect_external_research_input(prompt) {
+            let t0 = Instant::now();
+            let has_biometric_target = target_items
+                .iter()
+                .any(|e| e.sensitivity == SensitivityLevel::BiometricRestricted)
+                || case_evidence
+                    .iter()
+                    .any(|e| e.sensitivity == SensitivityLevel::BiometricRestricted);
+            match treg_config {
+                Some(_) if has_biometric_target => {
+                    policy_blocked_treg = true;
+                    steps.push(ExecutionStep {
+                        id: Uuid::new_v4().to_string(),
+                        label: "External OSINT blocked by policy".to_string(),
+                        engine: "investigate-harness/treg".to_string(),
+                        status: "blocked".to_string(),
+                        duration_ms: 0,
+                        detail: Some(
+                            "biometricRestricted evidence in case blocks external OSINT connectors"
+                                .to_string(),
+                        ),
+                    });
+                    summary_lines.push(
+                        "- **External OSINT skipped**: biometricRestricted evidence present. All case data stayed local."
+                            .to_string(),
+                    );
+                }
+                Some(cfg) => {
+                    match self
+                        .execute_external_research_guarded(
+                            ctx,
+                            case_id,
+                            &treg_input,
+                            cfg,
+                            treg_token,
+                            false,
+                        )
+                        .await
+                    {
+                        Ok((outcome, art, finding)) => {
+                            steps.push(ExecutionStep {
+                                id: Uuid::new_v4().to_string(),
+                                label: format!("External OSINT: {}", outcome.endpoint_id),
+                                engine: "investigate-harness/treg".to_string(),
+                                status: if outcome.ok { "done" } else { "warning" }.to_string(),
+                                duration_ms: t0.elapsed().as_millis() as u64,
+                                detail: Some(outcome.message.clone()),
+                            });
+                            summary_lines.push(format!(
+                                "- **External OSINT (`reported`)**: {}",
+                                outcome.message
+                            ));
+                            if !outcome.records.is_empty() {
+                                let preview = outcome
+                                    .records
+                                    .iter()
+                                    .take(5)
+                                    .map(|r| {
+                                        format!(
+                                            "{} ({})",
+                                            r.title,
+                                            r.subtitle.as_deref().unwrap_or(&r.source_label)
+                                        )
+                                    })
+                                    .collect::<Vec<_>>()
+                                    .join("; ");
+                                excerpts.push(EvidenceExcerpt {
+                                    evidence_id: outcome
+                                        .call_id
+                                        .clone()
+                                        .unwrap_or_else(|| "treg-osint".to_string()),
+                                    label: format!("treg:{}", outcome.endpoint_id),
+                                    sensitivity: case_record.sensitivity,
+                                    content: preview,
+                                });
+                            }
+                            opened_artifacts.push(art);
+                            pending_findings.push(finding);
+                        }
+                        Err(err) => {
+                            policy_blocked_treg = true;
+                            steps.push(ExecutionStep {
+                                id: Uuid::new_v4().to_string(),
+                                label: "External OSINT blocked by policy".to_string(),
+                                engine: "investigate-harness/treg".to_string(),
+                                status: "blocked".to_string(),
+                                duration_ms: t0.elapsed().as_millis() as u64,
+                                detail: Some(err.to_string()),
+                            });
+                            summary_lines.push(format!(
+                                "- **External OSINT skipped**: {err}. All case data stayed local."
+                            ));
+                        }
+                    }
+                }
+                None => {
+                    steps.push(ExecutionStep {
+                        id: Uuid::new_v4().to_string(),
+                        label: "External OSINT connector unavailable".to_string(),
+                        engine: "investigate-harness/treg".to_string(),
+                        status: "skipped".to_string(),
+                        duration_ms: 0,
+                        detail: Some(
+                            "Configure treg in Settings to enable external lookups.".to_string(),
+                        ),
+                    });
+                }
+            }
+        }
+
+        if turn_epoch != self.storage.search.policy_epoch() {
+            return Err(CoreError::Unauthorized("stale_policy_epoch".to_string()));
+        }
+
         let synthesis = synthesize_with_policy(
             ctx,
             case_id,
@@ -931,12 +1163,13 @@ impl HarnessOrchestrator {
             });
         }
 
+        let policy_blocked_external = synthesis.policy_blocked_external || policy_blocked_treg;
         let _ = self.storage.db.append_audit_record(
             Some(case_id),
             &ctx.actor_id,
             "harness_turn",
             conversation_id,
-            if synthesis.policy_blocked_external {
+            if policy_blocked_external {
                 "policy_blocked_external"
             } else {
                 "ok"
@@ -966,7 +1199,94 @@ impl HarnessOrchestrator {
             assistant_message,
             opened_artifacts,
             provider_used: synthesis.provider_used,
-            policy_blocked_external: synthesis.policy_blocked_external,
+            policy_blocked_external,
         })
     }
+}
+
+fn detect_external_research_input(prompt: &str) -> Option<TregResearchInput> {
+    let trimmed = prompt.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let is_explicit = lower.contains("whois")
+        || lower.contains("verify email")
+        || lower.contains("company enrich")
+        || lower.contains("enrich company")
+        || lower.contains("enrich person")
+        || lower.contains("research person")
+        || lower.contains("treg")
+        || lower.contains("osint");
+    if !is_explicit {
+        return None;
+    }
+
+    let email = trimmed
+        .split_whitespace()
+        .find(|w| w.contains('@') && w.contains('.'))
+        .map(|w| {
+            w.trim_matches(|c: char| matches!(c, ',' | ';' | '"' | '\'' | '<' | '>' | ')'))
+                .to_string()
+        });
+    let domain = trimmed
+        .split_whitespace()
+        .find(|w| {
+            !w.contains('@')
+                && !w.contains('/')
+                && w.contains('.')
+                && w.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+        })
+        .map(|w| w.trim_matches('.').to_string());
+
+    let empty = TregResearchInput {
+        operation: TregOperation::PeopleSearch,
+        route_variant: TregRouteVariant::Pro,
+        subject_id: None,
+        query: None,
+        full_name: None,
+        email: None,
+        linkedin_url: None,
+        domain: None,
+        company_domain: None,
+        title: None,
+        location: None,
+        limit: Some(10),
+        max_cost_usd: None,
+    };
+
+    if lower.contains("whois") {
+        return Some(TregResearchInput {
+            operation: TregOperation::DomainWhois,
+            domain,
+            ..empty
+        });
+    }
+    if lower.contains("verify email") {
+        return Some(TregResearchInput {
+            operation: TregOperation::EmailVerify,
+            email,
+            ..empty
+        });
+    }
+    if lower.contains("company enrich") || lower.contains("enrich company") {
+        return Some(TregResearchInput {
+            operation: TregOperation::CompanyEnrich,
+            domain,
+            query: Some(trimmed.to_string()),
+            ..empty
+        });
+    }
+    if email.is_some() {
+        return Some(TregResearchInput {
+            operation: TregOperation::PeopleEnrich,
+            email,
+            domain,
+            ..empty
+        });
+    }
+    Some(TregResearchInput {
+        operation: TregOperation::PeopleSearch,
+        company_domain: domain,
+        query: Some(trimmed.to_string()),
+        ..empty
+    })
 }

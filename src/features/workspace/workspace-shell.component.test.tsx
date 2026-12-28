@@ -528,4 +528,27 @@ describe('WorkspaceShell', () => {
     expect(screen.getAllByText('Sent while loading')).toHaveLength(1);
     expect(screen.getAllByText('Reply while loading')).toHaveLength(1);
   });
+
+  it('surfaces the policy-gated treg OSINT connector in Sources and Settings', async () => {
+    const user = userEvent.setup();
+    render(<WorkspaceShell />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /^Sources$/i })).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByRole('button', { name: /^Sources$/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: /treg OSINT connector/i })).toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: /Run OSINT/i })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /^Settings$/i }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: /External research \(treg OSINT\)/i }),
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByRole('button', { name: /Save treg policy/i })).toBeInTheDocument();
+  });
 });

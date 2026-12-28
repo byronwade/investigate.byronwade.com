@@ -13,9 +13,12 @@ use investigate_core::{
     CandidateLink, CaseRecord, CaseStatus, ChainOfCustodyEvent, ChatMessage, ConversationRecord,
     CustodyState, DerivedArtifact, EntityMention, EpistemicStatus, EvidenceItem, FindingRecord,
     HumanReviewRequest, LinkageCluster, MediaKind, NormRect, OcrDocumentResult, OcrStatus,
-    ProgressEvent, SensitivityLevel, SubjectRecord, UncertainTimestamp, WorkspaceArtifact,
+    ProgressEvent, SensitivityLevel, SubjectRecord, TregConnectorConfig, UncertainTimestamp,
+    WorkspaceArtifact,
 };
-use investigate_harness::{HarnessRunResponse, HarnessTurnRequest};
+use investigate_harness::{
+    HarnessRunResponse, HarnessTurnRequest, TregResearchInput, TregResearchOutcome,
+};
 use investigate_media::{
     apply_enhancement_recipe, detect_media_tools, dhash_hamming_distance, extract_document,
     inspect_image, probe_media, EnhancementRecipe, ImageInspection, MediaProbeResult,
@@ -47,6 +50,7 @@ pub struct SystemStatusResponse {
     pub ocr_engines: Vec<OcrEngineStatus>,
     pub media_tools: MediaToolAvailability,
     pub provider_config: AiProviderConfig,
+    pub treg_config: TregConnectorConfig,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -111,6 +115,23 @@ pub struct ProviderConfigUpdate {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TregConfigUpdate {
+    pub enabled: bool,
+    pub base_url: String,
+    pub max_cost_usd: f64,
+    pub allow_external_for_non_restricted: bool,
+    pub token: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TregResearchRunResponse {
+    pub outcome: TregResearchOutcome,
+    pub artifact: WorkspaceArtifact,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AnnotationInput {
     pub artifact_id: String,
     pub case_id: String,
@@ -146,6 +167,11 @@ pub fn get_system_status(state: State<'_, AppState>) -> Result<SystemStatusRespo
         .lock()
         .map(|g| g.clone())
         .map_err(|_| "provider config lock poisoned".to_string())?;
+    let treg_config = state
+        .treg_config
+        .lock()
+        .map(|g| g.clone())
+        .map_err(|_| "treg config lock poisoned".to_string())?;
     Ok(SystemStatusResponse {
         runtime: "tauri-rust-native".to_string(),
         os: std::env::consts::OS.to_string(),
@@ -155,6 +181,7 @@ pub fn get_system_status(state: State<'_, AppState>) -> Result<SystemStatusRespo
         ocr_engines: state.ocr_router.engine_statuses(),
         media_tools: detect_media_tools(),
         provider_config,
+        treg_config,
     })
 }
 
@@ -208,6 +235,69 @@ pub fn update_provider_config(
     drop(cfg_guard);
     state.bump_policy_epoch_synchronized()?;
     Ok(cfg)
+}
+
+#[tauri::command]
+pub fn update_treg_config(
+    state: State<'_, AppState>,
+    input: TregConfigUpdate,
+) -> Result<TregConnectorConfig, String> {
+    let mut tok_guard = state
+        .treg_token
+        .lock()
+        .map_err(|_| "treg token lock poisoned".to_string())?;
+    if let Some(ref raw) = input.token {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            *tok_guard = None;
+        } else {
+            *tok_guard = Some(trimmed.to_string());
+        }
+    }
+    let validated_base =
+        investigate_harness::validate_treg_transport(&input.base_url, tok_guard.as_deref())?;
+    let cfg = TregConnectorConfig {
+        enabled: input.enabled,
+        base_url: validated_base,
+        max_cost_usd: input.max_cost_usd.clamp(0.0, 1.0),
+        allow_external_for_non_restricted: input.allow_external_for_non_restricted,
+        has_token: tok_guard.is_some(),
+    };
+    state.storage.db.save_treg_config(&cfg).map_err(map_err)?;
+    let mut cfg_guard = state
+        .treg_config
+        .lock()
+        .map_err(|_| "treg config lock poisoned".to_string())?;
+    *cfg_guard = cfg.clone();
+    drop(cfg_guard);
+    drop(tok_guard);
+    state.bump_policy_epoch_synchronized()?;
+    Ok(cfg)
+}
+
+#[tauri::command]
+pub async fn run_treg_research(
+    state: State<'_, AppState>,
+    case_id: String,
+    input: TregResearchInput,
+) -> Result<TregResearchRunResponse, String> {
+    let ctx = state.current_auth()?;
+    let treg_cfg = state
+        .treg_config
+        .lock()
+        .map(|g| g.clone())
+        .map_err(|_| "treg config lock poisoned".to_string())?;
+    let treg_tok = state
+        .treg_token
+        .lock()
+        .map(|g| g.clone())
+        .map_err(|_| "treg token lock poisoned".to_string())?;
+    let (outcome, artifact) = state
+        .orchestrator
+        .run_external_research(&ctx, &case_id, &input, &treg_cfg, treg_tok.as_deref())
+        .await
+        .map_err(map_err)?;
+    Ok(TregResearchRunResponse { outcome, artifact })
 }
 
 #[tauri::command]
@@ -1678,6 +1768,16 @@ pub async fn send_harness_message(
         .lock()
         .map(|g| g.clone())
         .map_err(|_| "api key lock poisoned".to_string())?;
+    let treg_cfg = state
+        .treg_config
+        .lock()
+        .map(|g| g.clone())
+        .map_err(|_| "treg config lock poisoned".to_string())?;
+    let treg_tok = state
+        .treg_token
+        .lock()
+        .map(|g| g.clone())
+        .map_err(|_| "treg token lock poisoned".to_string())?;
 
     state
         .orchestrator
@@ -1691,6 +1791,8 @@ pub async fn send_harness_message(
                 provider_config: &cfg,
                 api_key: key.as_deref(),
                 policy_epoch: Some(policy_epoch),
+                treg_config: Some(&treg_cfg),
+                treg_token: treg_tok.as_deref(),
             },
             |ev| {
                 let _ = on_progress.send(ev);
@@ -1888,7 +1990,9 @@ pub fn open_artifact_for_evidence(
                 .map_err(map_err)?;
             (serde_json::json!({ "chainVerification": chain }), false)
         }
-        ArtifactKind::SearchResults => (serde_json::json!({}), false),
+        ArtifactKind::SearchResults | ArtifactKind::ExternalResearch => {
+            (serde_json::json!({}), false)
+        }
     };
     let art = WorkspaceArtifact {
         id: format!("{:?}-{evidence_id}", kind).to_ascii_lowercase(),
@@ -1930,6 +2034,7 @@ fn artifact_prefix(kind: ArtifactKind) -> &'static str {
         ArtifactKind::CustodyVault => "Custody",
         ArtifactKind::MediaProbe => "Media",
         ArtifactKind::SearchResults => "Search",
+        ArtifactKind::ExternalResearch => "OSINT",
     }
 }
 

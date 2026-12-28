@@ -408,6 +408,7 @@ pub enum ArtifactKind {
     CustodyVault,
     MediaProbe,
     SearchResults,
+    ExternalResearch,
 }
 
 /// Persistent artifact tab record.
@@ -530,6 +531,31 @@ impl Default for AiProviderConfig {
             model: "deterministic-rust-v1".to_string(),
             allow_external_for_non_restricted: false,
             has_api_key: false,
+        }
+    }
+}
+
+/// Runtime settings for the policy-gated treg OSINT connector.
+/// The org-scoped token is held in memory only (or read from `TREG_TOKEN` env) and never persisted.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TregConnectorConfig {
+    pub enabled: bool,
+    pub base_url: String,
+    pub max_cost_usd: f64,
+    pub allow_external_for_non_restricted: bool,
+    #[serde(default)]
+    pub has_token: bool,
+}
+
+impl Default for TregConnectorConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            base_url: "https://treg.to".to_string(),
+            max_cost_usd: 0.05,
+            allow_external_for_non_restricted: false,
+            has_token: false,
         }
     }
 }

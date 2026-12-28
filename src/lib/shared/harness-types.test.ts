@@ -18,6 +18,8 @@ import {
   humanReviewInputSchema,
   normRectSchema,
   structuredTableSchema,
+  tregConnectorConfigSchema,
+  tregResearchRunResultSchema,
   uncertainTimestampSchema,
 } from './harness-types';
 
@@ -214,5 +216,27 @@ describe('harness-types', () => {
         ],
       }).success,
     ).toBe(true);
+  });
+
+  it('validates treg connector config and research run result schemas', () => {
+    expect(
+      tregConnectorConfigSchema.safeParse({
+        enabled: true,
+        baseUrl: 'https://treg.to',
+        maxCostUsd: 0.05,
+        allowExternalForNonRestricted: true,
+        hasToken: false,
+      }).success,
+    ).toBe(true);
+    expect(
+      tregConnectorConfigSchema.safeParse({
+        enabled: true,
+        baseUrl: 'https://treg.to',
+        maxCostUsd: 2.0,
+        allowExternalForNonRestricted: true,
+        hasToken: false,
+      }).success,
+    ).toBe(false);
+    expect(tregResearchRunResultSchema.safeParse({}).success).toBe(false);
   });
 });

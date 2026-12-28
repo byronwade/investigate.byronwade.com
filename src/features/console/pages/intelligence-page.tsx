@@ -14,9 +14,21 @@ import { DetailPanel } from '#/features/console/ui/detail-panel';
 import { EmptyState } from '#/features/console/ui/empty-state';
 import { PageHeader } from '#/features/console/ui/page-header';
 import { StatusDot } from '#/features/console/ui/status-dot';
+import { TregResearchPanel } from '#/features/console/ui/treg-research-panel';
+import type {
+  TregConnectorStatus,
+  TregResearchRequest,
+  TregResearchResponse,
+} from '#/lib/shared/treg-research';
 import { cn } from '#/lib/utils';
 
-export function IntelligencePage(): React.JSX.Element {
+export function IntelligencePage({
+  tregStatus,
+  onRunResearch,
+}: {
+  tregStatus?: TregConnectorStatus | undefined;
+  onRunResearch?: ((req: TregResearchRequest) => Promise<TregResearchResponse>) | undefined;
+} = {}): React.JSX.Element {
   const model = getIntelligence();
   const [selectedId, setSelectedId] = useState(model.selectedId);
   const selected =
@@ -151,6 +163,24 @@ export function IntelligencePage(): React.JSX.Element {
           </DetailPanel>
         </div>
       )}
+
+      <TregResearchPanel
+        surface="console-intelligence"
+        defaultOperation="companyAutocompleteFree"
+        allowedOperations={[
+          'companyAutocompleteFree',
+          'peopleSearch',
+          'peopleEnrich',
+          'identityResolve',
+          'emailVerify',
+          'companyEnrich',
+          'domainWhois',
+          'webSearch',
+        ]}
+        status={tregStatus}
+        onRunResearch={onRunResearch}
+        title="External OSINT workbench (treg)"
+      />
     </ConsolePage>
   );
 }

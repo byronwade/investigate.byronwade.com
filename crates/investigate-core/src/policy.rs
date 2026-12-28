@@ -112,6 +112,50 @@ pub fn authorize_external_ai_transfer(
 /// Minimum trimmed character length required for cognitive-forcing human review rationale.
 pub const MIN_HUMAN_REVIEW_RATIONALE_CHARS: usize = 24;
 
+/// Enforce data-sensitivity and opt-in rules before querying external OSINT connectors (treg).
+///
+/// - `BiometricRestricted` cases may never invoke external OSINT lookups.
+/// - Connector must be explicitly enabled and the user must opt in to external transfers.
+/// - `Restricted` cases require an explicit per-case grant in `external_ai_authorized_cases`.
+pub fn authorize_external_research(
+    ctx: &CaseAuthContext,
+    case_id: &str,
+    sensitivity: SensitivityLevel,
+    connector_enabled: bool,
+    user_opted_in_external: bool,
+) -> CoreResult<()> {
+    authorize_case_access(ctx, case_id, "external_research")?;
+
+    if sensitivity == SensitivityLevel::BiometricRestricted {
+        return Err(CoreError::SensitivityViolation(
+            "biometricRestricted cases may never send queries to external OSINT connectors"
+                .to_string(),
+        ));
+    }
+
+    if !connector_enabled {
+        return Err(CoreError::SensitivityViolation(
+            "external OSINT connector is disabled in workspace settings".to_string(),
+        ));
+    }
+
+    if !user_opted_in_external {
+        return Err(CoreError::SensitivityViolation(
+            "external OSINT queries require explicit opt-in in workspace settings".to_string(),
+        ));
+    }
+
+    if sensitivity == SensitivityLevel::Restricted
+        && !ctx.external_ai_authorized_cases.contains(case_id)
+    {
+        return Err(CoreError::SensitivityViolation(format!(
+            "restricted case '{case_id}' lacks explicit external transfer authorization"
+        )));
+    }
+
+    Ok(())
+}
+
 /// Human-in-the-loop review request validated prior to persisting a reviewed finding.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

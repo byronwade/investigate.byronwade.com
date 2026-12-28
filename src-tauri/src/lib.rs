@@ -32,6 +32,8 @@ pub fn run() {
             commands::get_system_status,
             commands::run_ocr_benchmark,
             commands::update_provider_config,
+            commands::update_treg_config,
+            commands::run_treg_research,
             commands::list_cases,
             commands::create_case,
             commands::list_subjects,

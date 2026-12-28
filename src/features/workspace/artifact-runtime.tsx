@@ -18,6 +18,7 @@ import type {
 } from '#/lib/shared/harness-types';
 
 import { CustodyVaultArtifact } from './artifacts/custody-vault-artifact';
+import { ExternalResearchArtifact } from './artifacts/external-research-artifact';
 import { MediaProbeArtifact, SearchResultsArtifact } from './artifacts/media-probe-artifact';
 import { OcrInspectorArtifact } from './artifacts/ocr-inspector-artifact';
 import { PhotoLabArtifact } from './artifacts/photo-lab-artifact';
@@ -199,6 +200,8 @@ export function ArtifactRuntime({
           <CustodyVaultArtifact caseId={caseId} artifact={active} onStatus={onStatus} />
         ) : active.kind === 'mediaProbe' ? (
           <MediaProbeArtifact key={active.id} caseId={caseId} artifact={active} />
+        ) : active.kind === 'externalResearch' ? (
+          <ExternalResearchArtifact artifact={active} />
         ) : (
           <SearchResultsArtifact artifact={active} onSelectEvidence={onOpenEvidence} />
         )}

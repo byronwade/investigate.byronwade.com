@@ -53,6 +53,7 @@ describe('SectionsPanel', () => {
         onOpenArtifact={vi.fn()}
         onOpenEvidenceArtifact={onOpenEvidenceArtifact}
         onVerifyIntegrity={vi.fn()}
+        onRunTregResearch={vi.fn().mockResolvedValue(undefined)}
         onProviderUpdated={vi.fn().mockResolvedValue(undefined)}
         onStatus={vi.fn()}
       />,
@@ -122,6 +123,7 @@ describe('SectionsPanel', () => {
         onOpenArtifact={vi.fn()}
         onOpenEvidenceArtifact={vi.fn()}
         onVerifyIntegrity={vi.fn()}
+        onRunTregResearch={vi.fn().mockResolvedValue(undefined)}
         onProviderUpdated={vi.fn().mockResolvedValue(undefined)}
         onStatus={vi.fn()}
       />,
@@ -151,6 +153,7 @@ describe('SectionsPanel', () => {
       onOpenArtifact: vi.fn(),
       onOpenEvidenceArtifact: vi.fn(),
       onVerifyIntegrity: vi.fn(),
+      onRunTregResearch: vi.fn().mockResolvedValue(undefined),
       onProviderUpdated: vi.fn().mockResolvedValue(undefined),
       onStatus: vi.fn(),
     };
