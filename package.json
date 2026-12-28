@@ -96,7 +96,7 @@
     "@vitest/coverage-v8": "4.1.10",
     "jsdom": "30.0.1",
     "knip": "6.32.3",
-    "lefthook": "2.1.10",
+    "lefthook": "2.3.3",
     "madge": "8.0.0",
     "msw": "2.15.0",
     "rollup-plugin-visualizer": "7.0.1",
