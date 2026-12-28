@@ -797,4 +797,180 @@ mod tests {
         assert_eq!(findings[0].summary, "Updated verified primary exhibit.");
         assert!(db.verify_audit_chain().unwrap().valid);
     }
+
+    #[test]
+    fn interrupted_migration_should_recover_from_backup_dir_and_migrate() {
+        use chrono::Utc;
+        use investigate_core::{
+            CustodyState, EvidenceItem, MediaKind, OcrDocumentResult, OcrPageResult, OcrStatus,
+            SensitivityLevel,
+        };
+        use std::collections::BTreeSet;
+        use tantivy::schema::{Schema, STORED, STRING, TEXT};
+        use tantivy::{doc, Index};
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("investigate.sqlite3")).unwrap();
+        let now = Utc::now();
+        db.insert_evidence(&EvidenceItem {
+            id: "ev-rec-1".to_string(),
+            case_id: "case-northridge-demo".to_string(),
+            original_filename: "recovered.pdf".to_string(),
+            mime_type: "application/pdf".to_string(),
+            byte_size: 100,
+            blake3_hex: "1".repeat(64),
+            sha256_hex: "2".repeat(64),
+            vault_rel_path: "originals/11/rec".to_string(),
+            media_kind: MediaKind::Pdf,
+            sensitivity: SensitivityLevel::Confidential,
+            custody_state: CustodyState::Sealed,
+            collected_at: now,
+            collected_by: "det-1".to_string(),
+            source_attribution: "test".to_string(),
+            metadata_json: serde_json::json!({}),
+            perceptual_hash: None,
+            ocr_status: OcrStatus::Completed,
+            is_synthetic_demo: true,
+            created_at: now,
+        })
+        .unwrap();
+        db.save_ocr_result(&OcrDocumentResult {
+            evidence_id: "ev-rec-1".to_string(),
+            case_id: "case-northridge-demo".to_string(),
+            engine: "test".to_string(),
+            total_duration_ms: 1,
+            page_count: 1,
+            word_count: 3,
+            pages: vec![OcrPageResult {
+                page_number: 1,
+                width: 100,
+                height: 100,
+                engine: "test".to_string(),
+                extraction_method: "embedded".to_string(),
+                duration_ms: 1,
+                text_angle_deg: None,
+                full_text: "Recovered PHOENIX-77 record".to_string(),
+                lines: Vec::new(),
+            }],
+            completed_at: now,
+        })
+        .unwrap();
+
+        // Simulate crash between renaming primary index to .legacy-bak and renaming .migrating
+        let backup_dir = dir.path().join("tantivy_index.legacy-bak");
+        fs::create_dir_all(&backup_dir).unwrap();
+        let mut legacy_schema = Schema::builder();
+        let f_id = legacy_schema.add_text_field("doc_id", STRING | STORED);
+        let f_body = legacy_schema.add_text_field("body", TEXT | STORED);
+        let legacy_idx = Index::create_in_dir(&backup_dir, legacy_schema.build()).unwrap();
+        let mut legacy_writer = legacy_idx.writer(16_000_000).unwrap();
+        legacy_writer
+            .add_document(doc!(f_id => "old-1", f_body => "legacy"))
+            .unwrap();
+        legacy_writer.commit().unwrap();
+        drop(legacy_writer);
+        drop(legacy_idx);
+
+        let idx_dir = dir.path().join("tantivy_index");
+        let recovered = SearchIndex::open_with_db_migration(&idx_dir, &db).unwrap();
+        let filter = SearchAuthFilter {
+            authorized_case_ids: BTreeSet::from(["case-northridge-demo".to_string()]),
+            max_sensitivity_rank: SensitivityLevel::Restricted.rank(),
+            allow_court_sealed: false,
+            required_policy_epoch: Some(recovered.policy_epoch()),
+        };
+        assert_eq!(
+            recovered
+                .search_authorized(&filter, "PHOENIX-77", 5)
+                .unwrap()
+                .hits[0]
+                .evidence_id,
+            "ev-rec-1"
+        );
+    }
+
+    #[test]
+    fn has_evidence_view_receipt_should_require_ok_and_qualifying_flag() {
+        let db = Database::open_in_memory().unwrap();
+        db.append_audit_record(
+            Some("case-northridge-demo"),
+            "det-1",
+            "open_artifact",
+            "ev-empty",
+            "empty_payload",
+            serde_json::json!({ "qualifyingReceipt": false }),
+        )
+        .unwrap();
+        assert!(!db
+            .has_evidence_view_receipt("case-northridge-demo", "det-1", "ev-empty")
+            .unwrap());
+
+        db.append_audit_record(
+            Some("case-northridge-demo"),
+            "det-1",
+            "open_artifact",
+            "ev-legacy-ok",
+            "ok",
+            serde_json::json!({}),
+        )
+        .unwrap();
+        assert!(!db
+            .has_evidence_view_receipt("case-northridge-demo", "det-1", "ev-legacy-ok")
+            .unwrap());
+
+        db.append_audit_record(
+            Some("case-northridge-demo"),
+            "det-1",
+            "open_artifact",
+            "ev-real",
+            "ok",
+            serde_json::json!({ "qualifyingReceipt": true }),
+        )
+        .unwrap();
+        assert!(db
+            .has_evidence_view_receipt("case-northridge-demo", "det-1", "ev-real")
+            .unwrap());
+    }
+
+    #[test]
+    fn search_with_dense_limit_should_report_dense_truncated_when_cap_hit() {
+        use std::collections::BTreeSet;
+
+        let dir = tempfile::tempdir().unwrap();
+        let idx = SearchIndex::open(&dir.path().join("idx")).unwrap();
+        let entries: Vec<(String, String)> = (0..8_u32)
+            .map(|i| (format!("d-{i}"), format!("ev-{i}")))
+            .collect();
+        let batch: Vec<(IndexDocument<'_>, investigate_core::SensitivityLevel, bool)> = entries
+            .iter()
+            .map(|(doc_id, ev_id)| {
+                (
+                    IndexDocument {
+                        doc_id,
+                        case_id: "case-a",
+                        evidence_id: ev_id,
+                        kind: "text",
+                        title: "Note",
+                        body: "harbor manifest entry",
+                        page_number: 1,
+                        source_label: "test",
+                    },
+                    investigate_core::SensitivityLevel::Internal,
+                    false,
+                )
+            })
+            .collect();
+        idx.index_text_documents_batch_for_test(&batch).unwrap();
+
+        let filter = SearchAuthFilter {
+            authorized_case_ids: BTreeSet::from(["case-a".to_string()]),
+            max_sensitivity_rank: investigate_core::SensitivityLevel::Restricted.rank(),
+            allow_court_sealed: false,
+            required_policy_epoch: Some(idx.policy_epoch()),
+        };
+        let capped = idx
+            .search_authorized_with_dense_limit(&filter, "maritime", 5, 4)
+            .unwrap();
+        assert!(capped.dense_truncated);
+    }
 }

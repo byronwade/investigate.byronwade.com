@@ -1009,7 +1009,24 @@ export const desktopBridge = {
     const existing = previewState.artifacts.find(
       (a) => a.caseId === caseId && a.evidenceId === evidenceId && a.kind === kind,
     );
+    const ev = previewState.evidence.find((e) => e.id === evidenceId);
     const now = new Date().toISOString();
+    const targetPayload = existing?.payloadJson ?? ev?.metadataJson ?? {};
+    let qualifyingReceipt = false;
+    if (kind === 'ocrInspector') {
+      const ocrObj =
+        typeof targetPayload.ocr === 'object' && targetPayload.ocr !== null
+          ? (targetPayload.ocr as Record<string, unknown>)
+          : targetPayload;
+      qualifyingReceipt = Array.isArray(ocrObj.pages) && ocrObj.pages.length > 0;
+    } else if (kind === 'photoLab') {
+      qualifyingReceipt =
+        targetPayload.inspection !== null && targetPayload.inspection !== undefined;
+    } else if (kind === 'mediaProbe') {
+      qualifyingReceipt =
+        (Array.isArray(targetPayload.streams) && targetPayload.streams.length > 0) ||
+        (Array.isArray(targetPayload.timestamps) && targetPayload.timestamps.length > 0);
+    }
     previewState.audit = [
       {
         seq: previewState.audit.length + 1,
@@ -1018,8 +1035,8 @@ export const desktopBridge = {
         actor: 'Local Investigator',
         action: 'open_artifact',
         resource: evidenceId,
-        outcome: 'ok',
-        detailsJson: { kind },
+        outcome: qualifyingReceipt ? 'ok' : 'empty_payload',
+        detailsJson: { kind, qualifyingReceipt },
         prevHash: previewState.audit[0]?.recordHash ?? '0'.repeat(64),
         recordHash: 'b'.repeat(64),
         timestamp: now,
@@ -1027,7 +1044,6 @@ export const desktopBridge = {
       ...previewState.audit,
     ];
     if (existing) return existing;
-    const ev = previewState.evidence.find((e) => e.id === evidenceId);
     const art: WorkspaceArtifactDto = {
       id: `${kind}-${evidenceId}`,
       caseId,

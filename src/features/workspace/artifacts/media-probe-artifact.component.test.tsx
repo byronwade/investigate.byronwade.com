@@ -49,7 +49,16 @@ describe('MediaProbeArtifact', () => {
     expect(travelInput).toHaveValue(0);
     expect(screen.getByText(/Clock-skew interval calibration/i)).toBeInTheDocument();
 
+    // Evaluating with requiredTravelMs=0 must not assert an alibi contradiction.
+    await user.click(evalBtn);
+    await waitFor(() => {
+      expect(screen.getByRole('status')).toHaveTextContent(
+        /Disjoint intervals \(no travel constraint\)/i,
+      );
+    });
+
     await user.clear(offsetInput);
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
     await user.type(offsetInput, '300000');
     await user.clear(uncertaintyInput);
     await user.type(uncertaintyInput, '15000');

@@ -797,6 +797,7 @@ impl Database {
                 "SELECT 1 FROM audit_log
                  WHERE case_id = ?1 AND actor = ?2 AND resource = ?3 AND outcome = 'ok'
                    AND action IN ('open_artifact', 'read_evidence', 'preview_evidence')
+                   AND COALESCE(json_extract(details_json, '$.qualifyingReceipt'), 0) = 1
                  LIMIT 1",
                 params![case_id, actor, evidence_id],
                 |row| row.get(0),

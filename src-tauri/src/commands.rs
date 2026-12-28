@@ -205,7 +205,8 @@ pub fn update_provider_config(
         .lock()
         .map_err(|_| "provider config lock poisoned".to_string())?;
     *cfg_guard = cfg.clone();
-    state.storage.search.bump_policy_epoch();
+    drop(cfg_guard);
+    state.bump_policy_epoch_synchronized()?;
     Ok(cfg)
 }
 
@@ -257,7 +258,6 @@ pub fn create_case(
     };
     state.storage.db.create_case(&case).map_err(map_err)?;
     state.grant_case_access(&case.id)?;
-    state.storage.search.bump_policy_epoch();
     let _ = state.storage.db.append_audit_record(
         Some(&case.id),
         &ctx.actor_id,
@@ -299,6 +299,20 @@ pub fn create_subject(
     Ok(subject)
 }
 
+fn redact_biometric_evidence_item(
+    mut item: EvidenceItem,
+    biometric_authorized: bool,
+) -> EvidenceItem {
+    if !biometric_authorized && item.sensitivity == SensitivityLevel::BiometricRestricted {
+        item.metadata_json = serde_json::json!({
+            "redacted": true,
+            "reason": "biometric_authorization_required",
+        });
+        item.perceptual_hash = None;
+    }
+    item
+}
+
 #[tauri::command]
 pub fn list_evidence(
     state: State<'_, AppState>,
@@ -306,7 +320,14 @@ pub fn list_evidence(
 ) -> Result<Vec<EvidenceItem>, String> {
     let ctx = state.current_auth()?;
     authorize_case_access(&ctx, &case_id, "list_evidence").map_err(map_err)?;
-    state.storage.db.list_evidence(&case_id).map_err(map_err)
+    Ok(state
+        .storage
+        .db
+        .list_evidence(&case_id)
+        .map_err(map_err)?
+        .into_iter()
+        .map(|item| redact_biometric_evidence_item(item, ctx.biometric_authorized))
+        .collect())
 }
 
 #[tauri::command]
@@ -329,7 +350,8 @@ pub async fn ingest_evidence_files(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "local-file-import".to_string());
 
-    tokio::task::spawn_blocking(move || {
+    let biometric_authorized = ctx.biometric_authorized;
+    let ingested = tokio::task::spawn_blocking(move || {
         let total = paths.len() as u32;
         let mut ingested = Vec::with_capacity(paths.len());
 
@@ -545,10 +567,15 @@ pub async fn ingest_evidence_files(
             message: format!("Sealed and processed {total} file(s)"),
             done: true,
         });
-        Ok(ingested)
+        Ok::<Vec<EvidenceItem>, String>(ingested)
     })
     .await
-    .map_err(map_err)?
+    .map_err(map_err)??;
+    state.bump_policy_epoch_synchronized()?;
+    Ok(ingested
+        .into_iter()
+        .map(|item| redact_biometric_evidence_item(item, biometric_authorized))
+        .collect())
 }
 
 #[tauri::command]
@@ -736,13 +763,14 @@ pub fn get_evidence_detail(
         .db
         .list_custody_events(&item.case_id, Some(&evidence_id))
         .map_err(map_err)?;
+    let has_ocr_pages = ocr_result.as_ref().is_some_and(|o| !o.pages.is_empty());
     let _ = state.storage.db.append_audit_record(
         Some(&item.case_id),
         &ctx.actor_id,
         "read_evidence",
         &evidence_id,
         "ok",
-        serde_json::json!({}),
+        serde_json::json!({ "qualifyingReceipt": has_ocr_pages }),
     );
     Ok(EvidenceDetailResponse {
         item,
@@ -821,7 +849,7 @@ pub fn get_evidence_preview_data_url(
         "preview_evidence",
         &evidence_id,
         "ok",
-        serde_json::json!({}),
+        serde_json::json!({ "qualifyingReceipt": true }),
     );
     Ok(data_url)
 }
@@ -988,6 +1016,9 @@ pub fn probe_video_evidence(
         .map_err(map_err)?;
     let ctx = state.current_auth()?;
     authorize_case_access(&ctx, &item.case_id, "probe_media").map_err(map_err)?;
+    if item.sensitivity == SensitivityLevel::BiometricRestricted {
+        authorize_biometric_review(&ctx, &item.case_id).map_err(map_err)?;
+    }
     let full = state
         .storage
         .vault
@@ -1350,7 +1381,7 @@ pub fn search_case_index(
     query: String,
     limit: Option<usize>,
 ) -> Result<SearchResponse, String> {
-    let ctx = state.current_auth()?;
+    let (ctx, policy_epoch) = state.current_auth_with_epoch()?;
     let authorized_case_ids = if let Some(ref cid) = case_id {
         authorize_case_access(&ctx, cid, "search").map_err(map_err)?;
         std::collections::BTreeSet::from([cid.clone()])
@@ -1366,7 +1397,7 @@ pub fn search_case_index(
         authorized_case_ids,
         max_sensitivity_rank,
         allow_court_sealed: false,
-        required_policy_epoch: Some(state.storage.search.policy_epoch()),
+        required_policy_epoch: Some(policy_epoch),
     };
     state
         .storage
@@ -1445,7 +1476,7 @@ pub async fn send_harness_message(
     attached_evidence_ids: Vec<String>,
     on_progress: Channel<ProgressEvent>,
 ) -> Result<HarnessRunResponse, String> {
-    let ctx = state.current_auth()?;
+    let (ctx, policy_epoch) = state.current_auth_with_epoch()?;
     let cfg = state
         .provider_config
         .lock()
@@ -1468,6 +1499,7 @@ pub async fn send_harness_message(
                 attached_evidence_ids: &attached_evidence_ids,
                 provider_config: &cfg,
                 api_key: key.as_deref(),
+                policy_epoch: Some(policy_epoch),
             },
             |ev| {
                 let _ = on_progress.send(ev);
@@ -1484,11 +1516,31 @@ pub fn list_workspace_artifacts(
 ) -> Result<Vec<WorkspaceArtifact>, String> {
     let ctx = state.current_auth()?;
     authorize_case_access(&ctx, &case_id, "list_artifacts").map_err(map_err)?;
-    state
+    let artifacts = state
         .storage
         .db
         .list_workspace_artifacts(&case_id)
-        .map_err(map_err)
+        .map_err(map_err)?;
+    if ctx.biometric_authorized {
+        return Ok(artifacts);
+    }
+    let bio_ids: std::collections::BTreeSet<String> = state
+        .storage
+        .db
+        .list_evidence(&case_id)
+        .map_err(map_err)?
+        .into_iter()
+        .filter(|ev| ev.sensitivity == SensitivityLevel::BiometricRestricted)
+        .map(|ev| ev.id)
+        .collect();
+    Ok(artifacts
+        .into_iter()
+        .filter(|a| {
+            a.evidence_id
+                .as_deref()
+                .is_none_or(|id| !bio_ids.contains(id))
+        })
+        .collect())
 }
 
 #[tauri::command]
@@ -1509,6 +1561,12 @@ pub fn save_artifact_annotation(
         ));
     }
     authorize_case_access(&ctx, &artifact.case_id, "annotate_artifact").map_err(map_err)?;
+    if let Some(ref ev_id) = artifact.evidence_id {
+        let ev = state.storage.db.get_evidence(ev_id).map_err(map_err)?;
+        if ev.sensitivity == SensitivityLevel::BiometricRestricted {
+            authorize_biometric_review(&ctx, &artifact.case_id).map_err(map_err)?;
+        }
+    }
     let ann = ArtifactAnnotation {
         id: Uuid::new_v4().to_string(),
         artifact_id: input.artifact_id,
@@ -1538,6 +1596,12 @@ pub fn list_artifact_annotations(
         .get_workspace_artifact(&artifact_id)
         .map_err(map_err)?;
     authorize_case_access(&ctx, &artifact.case_id, "read_annotations").map_err(map_err)?;
+    if let Some(ref ev_id) = artifact.evidence_id {
+        let ev = state.storage.db.get_evidence(ev_id).map_err(map_err)?;
+        if ev.sensitivity == SensitivityLevel::BiometricRestricted {
+            authorize_biometric_review(&ctx, &artifact.case_id).map_err(map_err)?;
+        }
+    }
     state
         .storage
         .db
@@ -1580,14 +1644,18 @@ pub fn open_artifact_for_evidence(
         authorize_biometric_review(&ctx, &item.case_id).map_err(map_err)?;
     }
     let now = Utc::now();
-    let payload = match kind {
+    let (payload, has_inspectable_content) = match kind {
         ArtifactKind::OcrInspector => {
             let ocr = state
                 .storage
                 .db
                 .get_ocr_result(&evidence_id)
                 .map_err(map_err)?;
-            build_ocr_inspector_payload(ocr.as_ref(), &item.metadata_json)
+            let inspectable = ocr.as_ref().is_some_and(|o| !o.pages.is_empty());
+            (
+                build_ocr_inspector_payload(ocr.as_ref(), &item.metadata_json),
+                inspectable,
+            )
         }
         ArtifactKind::PhotoLab => {
             let insp = item
@@ -1595,7 +1663,11 @@ pub fn open_artifact_for_evidence(
                 .get("inspection")
                 .cloned()
                 .unwrap_or(serde_json::json!(null));
-            serde_json::json!({ "evidenceId": evidence_id, "inspection": insp })
+            let inspectable = !insp.is_null();
+            (
+                serde_json::json!({ "evidenceId": evidence_id, "inspection": insp }),
+                inspectable,
+            )
         }
         ArtifactKind::MediaProbe => {
             let probe = item
@@ -1603,7 +1675,8 @@ pub fn open_artifact_for_evidence(
                 .get("mediaProbe")
                 .cloned()
                 .unwrap_or(serde_json::json!(null));
-            serde_json::json!(probe)
+            let inspectable = !probe.is_null();
+            (serde_json::json!(probe), inspectable)
         }
         ArtifactKind::CustodyVault => {
             let chain = state
@@ -1611,9 +1684,9 @@ pub fn open_artifact_for_evidence(
                 .db
                 .verify_custody_chain(&case_id)
                 .map_err(map_err)?;
-            serde_json::json!({ "chainVerification": chain })
+            (serde_json::json!({ "chainVerification": chain }), false)
         }
-        ArtifactKind::SearchResults => serde_json::json!({}),
+        ArtifactKind::SearchResults => (serde_json::json!({}), false),
     };
     let art = WorkspaceArtifact {
         id: format!("{:?}-{evidence_id}", kind).to_ascii_lowercase(),
@@ -1635,8 +1708,15 @@ pub fn open_artifact_for_evidence(
         &ctx.actor_id,
         "open_artifact",
         &evidence_id,
-        "ok",
-        serde_json::json!({ "kind": kind }),
+        if has_inspectable_content {
+            "ok"
+        } else {
+            "empty_payload"
+        },
+        serde_json::json!({
+            "kind": kind,
+            "qualifyingReceipt": has_inspectable_content,
+        }),
     );
     Ok(art)
 }
@@ -1691,4 +1771,56 @@ fn guess_mime(filename: &str) -> String {
         "application/octet-stream"
     }
     .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redact_biometric_evidence_item_should_strip_extracted_metadata_when_unauthorized() {
+        let now = Utc::now();
+        let bio = EvidenceItem {
+            id: "ev-bio".to_string(),
+            case_id: "case-1".to_string(),
+            original_filename: "face.pdf".to_string(),
+            mime_type: "application/pdf".to_string(),
+            byte_size: 42,
+            blake3_hex: "a".repeat(64),
+            sha256_hex: "b".repeat(64),
+            vault_rel_path: "originals/aa/bio".to_string(),
+            media_kind: MediaKind::Pdf,
+            sensitivity: SensitivityLevel::BiometricRestricted,
+            custody_state: CustodyState::Sealed,
+            collected_at: now,
+            collected_by: "det-1".to_string(),
+            source_attribution: "test".to_string(),
+            metadata_json: serde_json::json!({
+                "tables": [{ "title": "secret" }],
+                "entityHints": [{ "value": "secret" }],
+                "pdfWarnings": [{ "flags": ["numeric_mismatch"] }],
+            }),
+            perceptual_hash: Some("0123456789abcdef".to_string()),
+            ocr_status: OcrStatus::Completed,
+            is_synthetic_demo: true,
+            created_at: now,
+        };
+
+        let redacted = redact_biometric_evidence_item(bio.clone(), false);
+        assert!(redacted.perceptual_hash.is_none());
+        assert!(redacted.metadata_json.get("tables").is_none());
+        assert!(redacted.metadata_json.get("entityHints").is_none());
+        assert!(redacted.metadata_json.get("pdfWarnings").is_none());
+        assert_eq!(
+            redacted
+                .metadata_json
+                .get("redacted")
+                .and_then(serde_json::Value::as_bool),
+            Some(true)
+        );
+
+        let allowed = redact_biometric_evidence_item(bio, true);
+        assert!(allowed.perceptual_hash.is_some());
+        assert!(allowed.metadata_json.get("tables").is_some());
+    }
 }

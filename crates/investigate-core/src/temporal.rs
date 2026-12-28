@@ -74,6 +74,7 @@ pub enum AlibiStatus {
     ProvablyDisjointContradiction,
     AmbiguousVerifyClock,
     ConsistentOverlap,
+    IntervalSeparationOnly,
 }
 
 /// Result of comparing two calibrated intervals against a travel-time constraint.
@@ -232,7 +233,7 @@ pub fn evaluate_interval_alibi(
 
     if gap_ms > 0 {
         return AlibiEvaluation {
-            status: AlibiStatus::ProvablyDisjointContradiction,
+            status: AlibiStatus::IntervalSeparationOnly,
             relation,
             gap_ms,
             required_travel_ms,

@@ -38,7 +38,11 @@ export type AllenRelation =
   | 'after';
 
 export type AlibiEvaluation = {
-  status: 'provably_disjoint_contradiction' | 'ambiguous_verify_clock' | 'consistent_overlap';
+  status:
+    | 'provably_disjoint_contradiction'
+    | 'ambiguous_verify_clock'
+    | 'consistent_overlap'
+    | 'interval_separation_only';
   relation: AllenRelation;
   gapMs: number;
   requiredTravelMs: number;
@@ -157,7 +161,7 @@ export function evaluateIntervalAlibi(
 
   if (gapMs > 0) {
     return {
-      status: 'provably_disjoint_contradiction',
+      status: 'interval_separation_only',
       relation,
       gapMs,
       requiredTravelMs,

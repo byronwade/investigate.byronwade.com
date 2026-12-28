@@ -111,27 +111,6 @@ fn normalize_text_for_quote(input: &str) -> String {
         .to_lowercase()
 }
 
-fn extract_double_quoted_spans(text: &str) -> Vec<String> {
-    let mut quotes = Vec::new();
-    let mut rest = text;
-    while let Some(open) = rest.find('"') {
-        let after_open = &rest[open + 1..];
-        let Some(close) = after_open.find('"') else {
-            break;
-        };
-        let candidate = after_open[..close].trim();
-        rest = &after_open[close + 1..];
-        if candidate.chars().count() >= 8
-            && !candidate.contains('\n')
-            && !candidate.contains('\r')
-            && !candidate.contains('[')
-        {
-            quotes.push(candidate.to_string());
-        }
-    }
-    quotes
-}
-
 fn strip_bracket_sections(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut depth = 0_usize;
@@ -206,13 +185,24 @@ fn extract_numeric_date_tokens(text: &str) -> Vec<String> {
 }
 
 fn split_into_clauses(text: &str) -> Vec<&str> {
+    let conjunctions = [", while ", ", whereas ", ", but ", ", and "];
     let mut clauses = Vec::new();
     for line in text.lines() {
         let mut start = 0_usize;
         let bytes = line.as_bytes();
+        let mut in_quotes = false;
         let mut i = 0_usize;
-        while i + 1 < bytes.len() {
-            if (bytes[i] == b'.' || bytes[i] == b';') && bytes[i + 1] == b' ' {
+        while i < bytes.len() {
+            if bytes[i] == b'"' {
+                in_quotes = !in_quotes;
+                i += 1;
+                continue;
+            }
+            if !in_quotes
+                && i + 1 < bytes.len()
+                && (bytes[i] == b'.' || bytes[i] == b';')
+                && bytes[i + 1] == b' '
+            {
                 let seg = line[start..=i].trim();
                 if !seg.is_empty() {
                     clauses.push(seg);
@@ -220,6 +210,23 @@ fn split_into_clauses(text: &str) -> Vec<&str> {
                 i += 2;
                 start = i;
                 continue;
+            }
+            if !in_quotes && bytes[i] == b',' {
+                let tail = &line[i..];
+                let tail_lower: String = tail
+                    .chars()
+                    .take(12)
+                    .collect::<String>()
+                    .to_ascii_lowercase();
+                if let Some(conj) = conjunctions.iter().find(|c| tail_lower.starts_with(**c)) {
+                    let seg = line[start..i].trim();
+                    if !seg.is_empty() {
+                        clauses.push(seg);
+                    }
+                    i += conj.len();
+                    start = i;
+                    continue;
+                }
             }
             i += 1;
         }
@@ -231,14 +238,156 @@ fn split_into_clauses(text: &str) -> Vec<&str> {
     clauses
 }
 
+#[derive(Debug, Clone)]
+struct CitationGroup {
+    start: usize,
+    end: usize,
+    ids: BTreeSet<String>,
+}
+
+fn find_citation_groups(clause: &str, allowed_lower: &BTreeSet<String>) -> Vec<CitationGroup> {
+    let mut singles: Vec<(usize, usize, String)> = Vec::new();
+    let mut offset = 0_usize;
+    while let Some(rel_open) = clause[offset..].find('[') {
+        let open = offset + rel_open;
+        let after_open = open + 1;
+        let Some(rel_close) = clause[after_open..].find(']') else {
+            break;
+        };
+        let close = after_open + rel_close;
+        let raw_token = clause[after_open..close].trim();
+        let lower = raw_token.to_ascii_lowercase();
+        if !raw_token.is_empty() && !raw_token.contains(' ') && allowed_lower.contains(&lower) {
+            singles.push((open, close + 1, lower));
+        }
+        offset = close + 1;
+    }
+
+    let mut groups: Vec<CitationGroup> = Vec::new();
+    for (start, end, id_lower) in singles {
+        if let Some(prev) = groups.last_mut() {
+            let between = &clause[prev.end..start];
+            if between
+                .chars()
+                .all(|c| c.is_whitespace() || c == ',' || c == '/')
+            {
+                prev.end = end;
+                prev.ids.insert(id_lower);
+                continue;
+            }
+        }
+        let mut ids = BTreeSet::new();
+        ids.insert(id_lower);
+        groups.push(CitationGroup { start, end, ids });
+    }
+    groups
+}
+
+fn bind_claim_to_group(
+    claim_start: usize,
+    claim_end: usize,
+    groups: &[CitationGroup],
+) -> Option<&CitationGroup> {
+    groups
+        .iter()
+        .find(|g| g.start >= claim_end)
+        .or_else(|| groups.iter().rev().find(|g| g.end <= claim_start))
+}
+
+fn extract_double_quoted_spans_with_pos(text: &str) -> Vec<(usize, usize, String)> {
+    let mut quotes = Vec::new();
+    let mut offset = 0_usize;
+    while let Some(rel_open) = text[offset..].find('"') {
+        let open = offset + rel_open;
+        let after_open = open + 1;
+        let Some(rel_close) = text[after_open..].find('"') else {
+            break;
+        };
+        let close = after_open + rel_close;
+        let candidate = text[after_open..close].trim();
+        offset = close + 1;
+        if candidate.chars().count() >= 8
+            && !candidate.contains('\n')
+            && !candidate.contains('\r')
+            && !candidate.contains('[')
+        {
+            quotes.push((open, close + 1, candidate.to_string()));
+        }
+    }
+    quotes
+}
+
+fn extract_numeric_date_tokens_with_pos(text: &str) -> Vec<(usize, usize, String)> {
+    let mut tokens = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0_usize;
+    let mut bracket_depth = 0_usize;
+    while i < bytes.len() {
+        let ch = text[i..].chars().next().unwrap_or(' ');
+        let len = ch.len_utf8();
+        if ch == '[' {
+            bracket_depth += 1;
+            i += len;
+            continue;
+        }
+        if ch == ']' {
+            bracket_depth = bracket_depth.saturating_sub(1);
+            i += len;
+            continue;
+        }
+        if bracket_depth > 0 || ch.is_whitespace() {
+            i += len;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() {
+            let cur = text[i..].chars().next().unwrap_or(' ');
+            if cur.is_whitespace() || cur == '[' || cur == ']' {
+                break;
+            }
+            i += cur.len_utf8();
+        }
+        let raw_word = &text[start..i];
+        let word = raw_word
+            .trim_matches(|c: char| {
+                !c.is_ascii_alphanumeric() && c != '$' && c != '-' && c != '.' && c != ','
+            })
+            .trim_end_matches(['.', ',']);
+        if word.is_empty() {
+            continue;
+        }
+        if is_iso_date(word) {
+            tokens.push((start, i, word.to_string()));
+            continue;
+        }
+        let is_currency = word.starts_with('$') && word.chars().any(|c| c.is_ascii_digit());
+        let has_formatting = word.contains(',') || word.contains('.');
+        let digit_count = word.chars().filter(char::is_ascii_digit).count();
+        let all_numeric_chars = word
+            .trim_start_matches('$')
+            .chars()
+            .all(|c| c.is_ascii_digit() || c == ',' || c == '.');
+        if digit_count >= 2 && all_numeric_chars && (is_currency || has_formatting) {
+            let norm = normalize_numeric_token(word);
+            if !norm.is_empty() {
+                tokens.push((start, i, norm));
+            }
+        }
+    }
+    tokens
+}
+
 /// Verify bracketed evidence IDs, verbatim double-quoted spans, and formatted
-/// numeric/date figures strictly against their cited vault excerpts per clause.
+/// numeric/date figures strictly against their claim-local cited excerpt(s).
+/// Uncited clauses containing quotes or formatted figures are rejected.
 #[must_use]
 pub fn verify_citations_against_excerpts(
     text: &str,
     excerpts: &[EvidenceExcerpt],
 ) -> CitationVerificationSummary {
     let allowed_ids: BTreeSet<String> = excerpts.iter().map(|ex| ex.evidence_id.clone()).collect();
+    let allowed_lower: BTreeSet<String> =
+        allowed_ids.iter().map(|s| s.to_ascii_lowercase()).collect();
     let mut summary = verify_bracket_citations(text, &allowed_ids);
 
     let per_excerpt: Vec<(String, String, BTreeSet<String>)> = excerpts
@@ -256,31 +405,36 @@ pub fn verify_citations_against_excerpts(
     let mut bad_numbers = BTreeSet::new();
 
     for clause in split_into_clauses(text) {
-        let clause_cites = verify_bracket_citations(clause, &allowed_ids);
-        let target_ids: BTreeSet<String> = clause_cites
-            .valid_ids
-            .iter()
-            .map(|id| id.to_ascii_lowercase())
-            .collect();
-        let scoped: Vec<&(String, String, BTreeSet<String>)> = if target_ids.is_empty() {
-            per_excerpt.iter().collect()
-        } else {
-            per_excerpt
-                .iter()
-                .filter(|(id, _, _)| target_ids.contains(id))
-                .collect()
-        };
+        let groups = find_citation_groups(clause, &allowed_lower);
 
-        for quote in extract_double_quoted_spans(clause) {
+        for (q_start, q_end, quote) in extract_double_quoted_spans_with_pos(clause) {
             let norm_quote = normalize_text_for_quote(&quote);
-            if !norm_quote.is_empty() && !scoped.iter().any(|(_, src, _)| src.contains(&norm_quote))
-            {
+            if norm_quote.is_empty() {
+                continue;
+            }
+            let Some(group) = bind_claim_to_group(q_start, q_end, &groups) else {
+                bad_quotes.insert(quote);
+                continue;
+            };
+            let matched = per_excerpt
+                .iter()
+                .filter(|(id, _, _)| group.ids.contains(id))
+                .any(|(_, src, _)| src.contains(&norm_quote));
+            if !matched {
                 bad_quotes.insert(quote);
             }
         }
 
-        for tok in extract_numeric_date_tokens(clause) {
-            if !scoped.iter().any(|(_, _, nums)| nums.contains(&tok)) {
+        for (n_start, n_end, tok) in extract_numeric_date_tokens_with_pos(clause) {
+            let Some(group) = bind_claim_to_group(n_start, n_end, &groups) else {
+                bad_numbers.insert(tok);
+                continue;
+            };
+            let matched = per_excerpt
+                .iter()
+                .filter(|(id, _, _)| group.ids.contains(id))
+                .any(|(_, _, nums)| nums.contains(&tok));
+            if !matched {
                 bad_numbers.insert(tok);
             }
         }
@@ -544,6 +698,7 @@ pub async fn synthesize_with_policy(
     api_key: Option<&str>,
     user_prompt: &str,
     excerpts: &[EvidenceExcerpt],
+    outbound_sensitivities: &[SensitivityLevel],
     deterministic_summary: &str,
     trusted_observations: &str,
 ) -> CoreResult<SynthesisResult> {
@@ -581,7 +736,20 @@ pub async fn synthesize_with_policy(
         });
     }
 
-    let is_local = config.provider_kind.is_local();
+    let is_local = config.is_strictly_local();
+    let mut camel_inputs: Vec<CamelInputTag> = excerpts
+        .iter()
+        .map(|ex| CamelInputTag {
+            sensitivity: ex.sensitivity,
+            from_untrusted_evidence: true,
+        })
+        .collect();
+    for &sens in outbound_sensitivities {
+        camel_inputs.push(CamelInputTag {
+            sensitivity: sens,
+            from_untrusted_evidence: false,
+        });
+    }
     let camel_req = CamelToolRequest {
         case_id: case_id.to_string(),
         sink: if is_local {
@@ -590,15 +758,11 @@ pub async fn synthesize_with_policy(
             CapabilitySink::ExternalLlm
         },
         control_origin: ControlOrigin::TrustedPlanner,
-        inputs: excerpts
-            .iter()
-            .map(|ex| CamelInputTag {
-                sensitivity: ex.sensitivity,
-                from_untrusted_evidence: true,
-            })
-            .collect(),
+        inputs: camel_inputs,
     };
-    if let Err(err) = evaluate_camel_tool_policy(ctx, &camel_req, !is_local) {
+    if let Err(err) =
+        evaluate_camel_tool_policy(ctx, &camel_req, config.allow_external_for_non_restricted)
+    {
         return Ok(SynthesisResult {
             provider_used: "deterministic-rust-local".to_string(),
             policy_blocked_external: !is_local,
@@ -610,17 +774,27 @@ pub async fn synthesize_with_policy(
         });
     }
 
-    for ex in excerpts {
+    let all_sensitivities: Vec<SensitivityLevel> = excerpts
+        .iter()
+        .map(|ex| ex.sensitivity)
+        .chain(outbound_sensitivities.iter().copied())
+        .collect();
+    let sensitivities_to_check: &[SensitivityLevel] = if all_sensitivities.is_empty() {
+        &[SensitivityLevel::Internal]
+    } else {
+        &all_sensitivities
+    };
+    for &sensitivity in sensitivities_to_check {
         if let Err(err) = authorize_external_ai_transfer(
             ctx,
             case_id,
-            ex.sensitivity,
+            sensitivity,
             is_local,
             config.allow_external_for_non_restricted,
         ) {
             return Ok(SynthesisResult {
                 provider_used: "deterministic-rust-local".to_string(),
-                policy_blocked_external: true,
+                policy_blocked_external: !is_local,
                 policy_note: Some(err.to_string()),
                 text: format!(
                     "{deterministic_summary}\n\n[Policy Gate] External model call skipped: {err}. All evidence remained strictly local."

@@ -253,6 +253,7 @@ export const alibiStatusSchema = z.enum([
   'provably_disjoint_contradiction',
   'ambiguous_verify_clock',
   'consistent_overlap',
+  'interval_separation_only',
 ]);
 export type AlibiStatusDto = z.infer<typeof alibiStatusSchema>;
 
@@ -445,6 +446,7 @@ export const searchResponseSchema = z.object({
   totalHits: z.number(),
   latencyUs: z.number(),
   hits: z.array(searchHitSchema),
+  denseTruncated: z.boolean().optional(),
 });
 export type SearchResponseDto = z.infer<typeof searchResponseSchema>;
 

@@ -516,13 +516,14 @@ const MAX_TABLE_CELLS: usize = 16_000;
 const MAX_TABLE_BYTES: usize = 2 * 1024 * 1024;
 
 /// Parse RFC 4180 CSV content handling quoted fields, escaped quotes (`""`), and CRLF/LF.
-/// Preserves raw cell whitespace and empty records; applies optional row/column/byte bounds
-/// and returns `(rows, truncated)`.
+/// Preserves raw cell whitespace and empty records (including final quoted empty record);
+/// applies optional row/column/cell/byte bounds and returns `(rows, truncated)`.
 #[must_use]
 pub fn parse_csv_rows_bounded(
     input: &str,
     max_rows: Option<usize>,
     max_cols: Option<usize>,
+    max_cells: Option<usize>,
     max_bytes: Option<usize>,
 ) -> (Vec<Vec<String>>, bool) {
     let mut rows: Vec<Vec<String>> = Vec::new();
@@ -530,13 +531,17 @@ pub fn parse_csv_rows_bounded(
     let mut cell = String::new();
     let mut in_quotes = false;
     let mut total_bytes = 0_usize;
+    let mut total_cells = 0_usize;
     let mut truncated = false;
     let mut skip_rest_of_row = false;
+    let mut record_started = false;
+    let mut stop_parsing = false;
     let mut chars = input.chars().peekable();
 
     let push_cell = |row: &mut Vec<String>,
                      cell: &mut String,
                      total_bytes: &mut usize,
+                     total_cells: &mut usize,
                      skip_rest_of_row: &mut bool,
                      truncated: &mut bool|
      -> bool {
@@ -552,6 +557,13 @@ pub fn parse_csv_rows_bounded(
                 return true;
             }
         }
+        if let Some(cap_cells) = max_cells {
+            if *total_cells >= cap_cells {
+                *truncated = true;
+                cell.clear();
+                return false;
+            }
+        }
         if let Some(cap_bytes) = max_bytes {
             let next_bytes = total_bytes.saturating_add(cell.len());
             if next_bytes > cap_bytes {
@@ -563,6 +575,7 @@ pub fn parse_csv_rows_bounded(
         } else {
             *total_bytes = total_bytes.saturating_add(cell.len());
         }
+        *total_cells = total_cells.saturating_add(1);
         row.push(std::mem::take(cell));
         true
     };
@@ -570,9 +583,11 @@ pub fn parse_csv_rows_bounded(
     let finish_row = |rows: &mut Vec<Vec<String>>,
                       row: &mut Vec<String>,
                       skip_rest_of_row: &mut bool,
+                      record_started: &mut bool,
                       truncated: &mut bool|
      -> bool {
         *skip_rest_of_row = false;
+        *record_started = false;
         if let Some(cap_rows) = max_rows {
             if rows.len() >= cap_rows {
                 *truncated = true;
@@ -585,6 +600,7 @@ pub fn parse_csv_rows_bounded(
     };
 
     while let Some(ch) = chars.next() {
+        record_started = true;
         if in_quotes {
             if ch == '"' {
                 if chars.peek() == Some(&'"') {
@@ -594,6 +610,7 @@ pub fn parse_csv_rows_bounded(
                             if total_bytes.saturating_add(cell.len()).saturating_add(1) > cap_bytes
                             {
                                 truncated = true;
+                                stop_parsing = true;
                                 break;
                             }
                         }
@@ -610,6 +627,7 @@ pub fn parse_csv_rows_bounded(
                         > cap_bytes
                     {
                         truncated = true;
+                        stop_parsing = true;
                         break;
                     }
                 }
@@ -626,9 +644,11 @@ pub fn parse_csv_rows_bounded(
                     &mut row,
                     &mut cell,
                     &mut total_bytes,
+                    &mut total_cells,
                     &mut skip_rest_of_row,
                     &mut truncated,
                 ) {
+                    stop_parsing = true;
                     break;
                 }
             }
@@ -640,12 +660,21 @@ pub fn parse_csv_rows_bounded(
                     &mut row,
                     &mut cell,
                     &mut total_bytes,
+                    &mut total_cells,
                     &mut skip_rest_of_row,
                     &mut truncated,
                 ) {
+                    stop_parsing = true;
                     break;
                 }
-                if !finish_row(&mut rows, &mut row, &mut skip_rest_of_row, &mut truncated) {
+                if !finish_row(
+                    &mut rows,
+                    &mut row,
+                    &mut skip_rest_of_row,
+                    &mut record_started,
+                    &mut truncated,
+                ) {
+                    stop_parsing = true;
                     break;
                 }
             }
@@ -654,12 +683,21 @@ pub fn parse_csv_rows_bounded(
                     &mut row,
                     &mut cell,
                     &mut total_bytes,
+                    &mut total_cells,
                     &mut skip_rest_of_row,
                     &mut truncated,
                 ) {
+                    stop_parsing = true;
                     break;
                 }
-                if !finish_row(&mut rows, &mut row, &mut skip_rest_of_row, &mut truncated) {
+                if !finish_row(
+                    &mut rows,
+                    &mut row,
+                    &mut skip_rest_of_row,
+                    &mut record_started,
+                    &mut truncated,
+                ) {
+                    stop_parsing = true;
                     break;
                 }
             }
@@ -672,6 +710,7 @@ pub fn parse_csv_rows_bounded(
                             > cap_bytes
                         {
                             truncated = true;
+                            stop_parsing = true;
                             break;
                         }
                     }
@@ -681,31 +720,97 @@ pub fn parse_csv_rows_bounded(
         }
     }
 
-    if (!cell.is_empty() || !row.is_empty()) && !truncated {
+    if record_started && !stop_parsing {
         if push_cell(
             &mut row,
             &mut cell,
             &mut total_bytes,
+            &mut total_cells,
             &mut skip_rest_of_row,
             &mut truncated,
         ) {
-            let _ = finish_row(&mut rows, &mut row, &mut skip_rest_of_row, &mut truncated);
+            let _ = finish_row(
+                &mut rows,
+                &mut row,
+                &mut skip_rest_of_row,
+                &mut record_started,
+                &mut truncated,
+            );
         }
-    } else if !cell.is_empty() || !row.is_empty() {
-        // Handle final truncated row cleanly without discarding already parsed cells if under row cap.
-        let can_push = max_rows.is_none_or(|cap| rows.len() < cap);
-        if can_push && !skip_rest_of_row {
-            let can_add_col = max_cols.is_none_or(|cap| row.len() < cap);
-            if can_add_col && !cell.is_empty() {
-                row.push(cell);
+    } else if record_started && !row.is_empty() && max_rows.is_none_or(|cap| rows.len() < cap) {
+        rows.push(row);
+    }
+
+    (rows, truncated)
+}
+
+/// Stream RFC 4180 CSV into search-indexable flat text capped at `max_bytes`
+/// without allocating a row/cell AST matrix.
+fn format_csv_index_text(input: &str, max_bytes: usize) -> String {
+    let mut out = String::with_capacity(input.len().min(max_bytes));
+    let mut in_quotes = false;
+    let mut chars = input.chars().peekable();
+
+    let push_str_bounded = |out: &mut String, s: &str| -> bool {
+        if out.len().saturating_add(s.len()) > max_bytes {
+            return false;
+        }
+        out.push_str(s);
+        true
+    };
+    let push_char_bounded = |out: &mut String, ch: char| -> bool {
+        if out.len().saturating_add(ch.len_utf8()) > max_bytes {
+            return false;
+        }
+        out.push(ch);
+        true
+    };
+
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    if !push_char_bounded(&mut out, '"') {
+                        break;
+                    }
+                } else {
+                    in_quotes = false;
+                }
+            } else if !push_char_bounded(&mut out, ch) {
+                break;
             }
-            if !row.is_empty() {
-                rows.push(row);
+            continue;
+        }
+        match ch {
+            '"' => in_quotes = true,
+            ',' => {
+                if !push_str_bounded(&mut out, " | ") {
+                    break;
+                }
+            }
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                if !push_char_bounded(&mut out, '\n') {
+                    break;
+                }
+            }
+            '\n' => {
+                if !push_char_bounded(&mut out, '\n') {
+                    break;
+                }
+            }
+            _ => {
+                if !push_char_bounded(&mut out, ch) {
+                    break;
+                }
             }
         }
     }
 
-    (rows, truncated)
+    out
 }
 
 /// Parse RFC 4180 CSV content handling quoted fields, escaped quotes (`""`), and CRLF/LF.
@@ -716,6 +821,7 @@ pub fn parse_csv_rows(input: &str) -> Vec<Vec<String>> {
         input,
         Some(MAX_TABLE_ROWS),
         Some(MAX_TABLE_COLS),
+        Some(MAX_TABLE_CELLS),
         Some(MAX_TABLE_BYTES),
     )
     .0
@@ -936,17 +1042,12 @@ fn extract_spreadsheet(
             bytes
         };
         let raw = String::from_utf8_lossy(slice);
-        let (index_rows, _) =
-            parse_csv_rows_bounded(&raw, None, None, Some(MAX_TEXT_PREVIEW_BYTES));
-        let text = index_rows
-            .iter()
-            .map(|r| r.join(" | "))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let text = format_csv_index_text(&raw, MAX_TEXT_PREVIEW_BYTES);
         let (display_rows, display_truncated) = parse_csv_rows_bounded(
             &raw,
             Some(MAX_TABLE_ROWS),
             Some(MAX_TABLE_COLS),
+            Some(MAX_TABLE_CELLS),
             Some(MAX_TABLE_BYTES),
         );
         let tables =
@@ -979,14 +1080,56 @@ fn extract_spreadsheet(
             let mut text = format!("# Sheet: {name}\n");
             let mut sheet_rows: Vec<Vec<String>> = Vec::new();
             let mut sheet_truncated = false;
+            let mut sheet_cells = 0_usize;
+            let mut sheet_bytes = 0_usize;
+            let mut stop_table_collect = false;
             for (row_idx, row) in range.rows().take(1000).enumerate() {
-                let cells: Vec<String> = row.iter().map(|c| c.to_string()).collect();
-                text.push_str(&cells.join("\t"));
-                text.push('\n');
-                if row_idx < MAX_TABLE_ROWS {
-                    sheet_rows.push(cells);
-                } else {
+                if text.len() < MAX_TEXT_PREVIEW_BYTES {
+                    for (col_idx, cell) in row.iter().enumerate() {
+                        let s = cell.to_string();
+                        if col_idx > 0 && text.len() < MAX_TEXT_PREVIEW_BYTES {
+                            text.push('\t');
+                        }
+                        if text.len().saturating_add(s.len()) > MAX_TEXT_PREVIEW_BYTES {
+                            break;
+                        }
+                        text.push_str(&s);
+                    }
+                    if text.len() < MAX_TEXT_PREVIEW_BYTES {
+                        text.push('\n');
+                    }
+                }
+                if stop_table_collect {
+                    continue;
+                }
+                if row_idx >= MAX_TABLE_ROWS {
                     sheet_truncated = true;
+                    stop_table_collect = true;
+                    continue;
+                }
+                let mut bounded_row = Vec::with_capacity(row.len().min(MAX_TABLE_COLS));
+                for (col_idx, cell) in row.iter().enumerate() {
+                    if col_idx >= MAX_TABLE_COLS {
+                        sheet_truncated = true;
+                        break;
+                    }
+                    if sheet_cells >= MAX_TABLE_CELLS {
+                        sheet_truncated = true;
+                        stop_table_collect = true;
+                        break;
+                    }
+                    let s = cell.to_string();
+                    if sheet_bytes.saturating_add(s.len()) > MAX_TABLE_BYTES {
+                        sheet_truncated = true;
+                        stop_table_collect = true;
+                        break;
+                    }
+                    sheet_bytes = sheet_bytes.saturating_add(s.len());
+                    sheet_cells = sheet_cells.saturating_add(1);
+                    bounded_row.push(s);
+                }
+                if !bounded_row.is_empty() || !stop_table_collect {
+                    sheet_rows.push(bounded_row);
                 }
             }
             if let Some(table) =

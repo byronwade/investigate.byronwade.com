@@ -31,12 +31,12 @@ export type LinkageCluster = {
   mustNotLinkViolations: number;
 };
 
-function jaroSimilarity(a: string, b: string): number {
-  if (a === b) {
-    return 1;
-  }
+function jaroSimilarity(a: ReadonlyArray<string>, b: ReadonlyArray<string>): number {
   const lenA = a.length;
   const lenB = b.length;
+  if (lenA === lenB && a.every((ch, idx) => ch === b[idx])) {
+    return 1;
+  }
   if (lenA === 0 || lenB === 0) {
     return 0;
   }
@@ -82,8 +82,8 @@ function jaroSimilarity(a: string, b: string): number {
 }
 
 export function jaroWinklerSimilarity(a: string, b: string): number {
-  const s1 = a.trim().toLowerCase();
-  const s2 = b.trim().toLowerCase();
+  const s1 = Array.from(a.trim().toLowerCase());
+  const s2 = Array.from(b.trim().toLowerCase());
   const jaro = jaroSimilarity(s1, s2);
   let prefix = 0;
   const maxPrefix = Math.min(4, s1.length, s2.length);
@@ -95,6 +95,10 @@ export function jaroWinklerSimilarity(a: string, b: string): number {
     }
   }
   return jaro + prefix * 0.1 * (1 - jaro);
+}
+
+function asciiFold(value: string): string {
+  return value.replace(/[A-Z]/g, (c) => c.toLowerCase());
 }
 
 function normalizeOcrString(input: string): string {
@@ -139,7 +143,7 @@ export function checkMustNotLink(a: EntityMention, b: EntityMention): string[] {
     kindA !== undefined &&
     kindB !== undefined &&
     kindA === kindB &&
-    idA.toUpperCase() !== idB.toUpperCase()
+    asciiFold(idA) !== asciiFold(idB)
   ) {
     reasons.push(`distinct_verified_id:${kindA}`);
   }
@@ -182,7 +186,7 @@ export function scoreEntityPair(a: EntityMention, b: EntityMention): CandidateLi
     kindA !== undefined &&
     kindB !== undefined &&
     kindA === kindB &&
-    idA.toUpperCase() === idB.toUpperCase();
+    asciiFold(idA) === asciiFold(idB);
 
   if (idA !== undefined && idB !== undefined) {
     fieldWeights.push({

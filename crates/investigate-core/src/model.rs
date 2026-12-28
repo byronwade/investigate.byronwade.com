@@ -453,6 +453,49 @@ impl AiProviderKind {
     }
 }
 
+/// Return `true` only when `base_url` uses `http://` or `https://` targeting an explicit
+/// loopback host (`localhost`, `127.0.0.1`, or `[::1]`) with optional numeric port and no userinfo.
+#[must_use]
+pub fn is_loopback_base_url(base_url: &str) -> bool {
+    let trimmed = base_url.trim().to_ascii_lowercase();
+    let rest = if let Some(s) = trimmed.strip_prefix("http://") {
+        s
+    } else if let Some(s) = trimmed.strip_prefix("https://") {
+        s
+    } else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    if let Some(after_v6) = authority.strip_prefix("[::1]") {
+        if after_v6.is_empty() {
+            return true;
+        }
+        return after_v6.strip_prefix(':').is_some_and(|p| {
+            !p.is_empty()
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && p.parse::<u16>().is_ok_and(|n| n > 0)
+        });
+    }
+    let (host, port) = match authority.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (authority, None),
+    };
+    if host != "localhost" && host != "127.0.0.1" {
+        return false;
+    }
+    match port {
+        None => true,
+        Some(p) => {
+            !p.is_empty()
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && p.parse::<u16>().is_ok_and(|n| n > 0)
+        }
+    }
+}
+
 /// Runtime AI provider settings (API keys are never logged or echoed back raw).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -463,6 +506,19 @@ pub struct AiProviderConfig {
     pub allow_external_for_non_restricted: bool,
     #[serde(default)]
     pub has_api_key: bool,
+}
+
+impl AiProviderConfig {
+    /// Return `true` only when this provider executes purely in-process or over an explicit
+    /// loopback URL (a remote Ollama URL is never treated as local).
+    #[must_use]
+    pub fn is_strictly_local(&self) -> bool {
+        match self.provider_kind {
+            AiProviderKind::DeterministicLocal => true,
+            AiProviderKind::Ollama => is_loopback_base_url(&self.base_url),
+            AiProviderKind::OpenAiCompatible | AiProviderKind::Anthropic => false,
+        }
+    }
 }
 
 impl Default for AiProviderConfig {

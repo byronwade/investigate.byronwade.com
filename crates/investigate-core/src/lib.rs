@@ -211,7 +211,53 @@ mod tests {
                 from_untrusted_evidence: true,
             }],
         };
-        assert!(evaluate_camel_tool_policy(&ctx, &local_ok, false).is_ok());
+        // Local biometric extraction still requires biometric authorization.
+        assert!(matches!(
+            evaluate_camel_tool_policy(&ctx, &local_ok, false),
+            Err(CoreError::Unauthorized(_))
+        ));
+        let mut bio_ctx = ctx.clone();
+        bio_ctx.biometric_authorized = true;
+        assert!(evaluate_camel_tool_policy(&bio_ctx, &local_ok, false).is_ok());
+
+        // External sink with zero inputs must still enforce opt-in.
+        let empty_ext = CamelToolRequest {
+            case_id: "case-a".to_string(),
+            sink: CapabilitySink::ExternalLlm,
+            control_origin: ControlOrigin::TrustedPlanner,
+            inputs: Vec::new(),
+        };
+        assert!(matches!(
+            evaluate_camel_tool_policy(&ctx, &empty_ext, false),
+            Err(CoreError::SensitivityViolation(_))
+        ));
+        assert!(evaluate_camel_tool_policy(&ctx, &empty_ext, true).is_ok());
+    }
+
+    #[test]
+    fn is_loopback_base_url_and_strictly_local_should_reject_remote_or_spoofed_urls() {
+        assert!(is_loopback_base_url("http://127.0.0.1:11434"));
+        assert!(is_loopback_base_url("http://localhost:11434/api"));
+        assert!(is_loopback_base_url("https://[::1]:11434"));
+        assert!(!is_loopback_base_url("https://ollama.remote.invalid"));
+        assert!(!is_loopback_base_url("http://localhost.evil.com:11434"));
+        assert!(!is_loopback_base_url("http://127.0.0.1@evil.com:11434"));
+        assert!(!is_loopback_base_url("http://192.168.1.50:11434"));
+        assert!(!is_loopback_base_url("ftp://127.0.0.1:11434"));
+
+        let remote_ollama = AiProviderConfig {
+            provider_kind: AiProviderKind::Ollama,
+            base_url: "https://ollama.remote.invalid".to_string(),
+            model: "llama3".to_string(),
+            allow_external_for_non_restricted: false,
+            has_api_key: false,
+        };
+        assert!(!remote_ollama.is_strictly_local());
+        let local_ollama = AiProviderConfig {
+            base_url: "http://127.0.0.1:11434".to_string(),
+            ..remote_ollama
+        };
+        assert!(local_ollama.is_strictly_local());
     }
 
     #[test]
@@ -362,6 +408,23 @@ mod tests {
         });
         let contra = evaluate_interval_alibi(&synced_a, &synced_b, 180_000);
         assert_eq!(contra.status, AlibiStatus::ProvablyDisjointContradiction);
+
+        // Disjoint 40s gap with required_travel_ms=0 must never assert a contradiction.
+        let disjoint_b = calibrate_timestamp(&UncertainTimestamp {
+            raw_timestamp_str: "b-disjoint".to_string(),
+            nominal_epoch_ms: base_ms + 60_000,
+            precision_window_ms: 0,
+            tz_certainty: TzCertainty::ExplicitUtc,
+            skew_model: ClockSkewModel {
+                source_clock_id: "ntp-b".to_string(),
+                offset_ms: 0,
+                uncertainty_ms: 5_000,
+                drift_ppm: 0,
+                elapsed_from_anchor_ms: 0,
+            },
+        });
+        let no_travel = evaluate_interval_alibi(&synced_a, &disjoint_b, 0);
+        assert_eq!(no_travel.status, AlibiStatus::IntervalSeparationOnly);
     }
 
     #[test]
@@ -409,6 +472,7 @@ mod tests {
         assert_eq!(ocr_normalized_similarity("田中", "佐藤"), 0.0);
         assert_eq!(ocr_normalized_similarity("---", "..."), 0.0);
         assert_eq!(ocr_normalized_similarity("Иван Петров", "Иван Петров"), 1.0);
+        assert_eq!(ocr_normalized_similarity("𠮀", "𠮁"), 0.0);
     }
 
     #[test]
@@ -491,6 +555,23 @@ mod tests {
         };
         let blank_res = score_entity_pair(&blank_kind_a, &blank_kind_b);
         assert_ne!(blank_res.classification, LinkClassification::ExactIdentity);
+
+        let sharp_s_a = EntityMention {
+            mention_id: "s1".to_string(),
+            name: "Hans".to_string(),
+            dob: None,
+            city: None,
+            verified_identifier: Some("ß1".to_string()),
+            identifier_kind: Some("tax".to_string()),
+            location_window: None,
+        };
+        let sharp_s_b = EntityMention {
+            mention_id: "s2".to_string(),
+            verified_identifier: Some("SS1".to_string()),
+            ..sharp_s_a.clone()
+        };
+        let sharp_s = score_entity_pair(&sharp_s_a, &sharp_s_b);
+        assert_eq!(sharp_s.classification, LinkClassification::MustNotLink);
     }
 
     #[test]

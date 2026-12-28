@@ -135,7 +135,7 @@ describe('temporal-algebra', () => {
     expect(evaluateIntervalAlibi(tightA, tightB, 300_000).status).toBe(
       'provably_disjoint_contradiction',
     );
-    expect(evaluateIntervalAlibi(tightA, tightB, 0).status).toBe('provably_disjoint_contradiction');
+    expect(evaluateIntervalAlibi(tightA, tightB, 0).status).toBe('interval_separation_only');
   });
 
   it('scores ACH inconsistency weights and flags diagnostic evidence items', () => {

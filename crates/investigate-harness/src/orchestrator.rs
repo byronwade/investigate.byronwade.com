@@ -30,6 +30,7 @@ pub struct HarnessTurnRequest<'a> {
     pub attached_evidence_ids: &'a [String],
     pub provider_config: &'a AiProviderConfig,
     pub api_key: Option<&'a str>,
+    pub policy_epoch: Option<u64>,
 }
 
 /// Result returned after executing one autonomous conversational harness turn.
@@ -77,8 +78,11 @@ impl HarnessOrchestrator {
             attached_evidence_ids,
             provider_config,
             api_key,
+            policy_epoch,
         } = *req;
+        let turn_epoch = policy_epoch.unwrap_or_else(|| self.storage.search.policy_epoch());
         authorize_case_access(ctx, case_id, "harness_run")?;
+        let case_record = self.storage.db.get_case(case_id)?;
         let convo = self.storage.db.get_conversation(conversation_id)?;
         if convo.case_id != case_id {
             return Err(CoreError::Unauthorized(format!(
@@ -649,7 +653,7 @@ impl HarnessOrchestrator {
                 SensitivityLevel::Restricted.rank()
             },
             allow_court_sealed: false,
-            required_policy_epoch: Some(self.storage.search.policy_epoch()),
+            required_policy_epoch: Some(turn_epoch),
         };
         let search_resp = self
             .storage
@@ -789,6 +793,11 @@ impl HarnessOrchestrator {
             obs.join("\n")
         };
 
+        let mut outbound_sensitivities = vec![case_record.sensitivity];
+        for item in &target_items {
+            outbound_sensitivities.push(item.sensitivity);
+        }
+
         let synthesis = synthesize_with_policy(
             ctx,
             case_id,
@@ -796,6 +805,7 @@ impl HarnessOrchestrator {
             api_key,
             prompt,
             &excerpts,
+            &outbound_sensitivities,
             &deterministic_summary,
             &trusted_observations,
         )
@@ -803,7 +813,11 @@ impl HarnessOrchestrator {
 
         let epistemic = if has_conflict || !synthesis.citation_verification.all_verified {
             EpistemicStatus::Conflicting
-        } else if wants_integrity && integrity_verified && synthesis.policy_note.is_none() {
+        } else if synthesis.provider_used == "deterministic-rust-local"
+            && wants_integrity
+            && integrity_verified
+            && synthesis.policy_note.is_none()
+        {
             EpistemicStatus::Verified
         } else if !citations.is_empty() {
             EpistemicStatus::Reported

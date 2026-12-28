@@ -18,6 +18,8 @@ describe('entity-linkage', () => {
     expect(ocrNormalizedSimilarity('田中', '佐藤')).toBe(0);
     expect(ocrNormalizedSimilarity('---', '...')).toBe(0);
     expect(ocrNormalizedSimilarity('Иван Петров', 'Иван Петров')).toBe(1);
+    expect(jaroWinklerSimilarity('𠮀', '𠮁')).toBe(0);
+    expect(ocrNormalizedSimilarity('𠮀', '𠮁')).toBe(0);
   });
 
   it('enforces hard must-not-link constraints for distinct ID, DOB, and location overlap', () => {
@@ -101,6 +103,23 @@ describe('entity-linkage', () => {
       { mentionId: 'm12', name: '佐藤花子', dob: '1988-05-10', city: '大阪' },
     );
     expect(distinctNonLatin.classification).toBe('non_match');
+
+    const sharpS = scoreEntityPair(
+      {
+        mentionId: 's1',
+        name: 'Hans',
+        verifiedIdentifier: 'ß1',
+        identifierKind: 'tax',
+      },
+      {
+        mentionId: 's2',
+        name: 'Hans',
+        verifiedIdentifier: 'SS1',
+        identifierKind: 'tax',
+      },
+    );
+    expect(sharpS.classification).toBe('must_not_link');
+    expect(sharpS.mustNotLinkReasons).toContain('distinct_verified_id:tax');
   });
 
   it('blocks homonym snowball merges that transitive closure commits', () => {

@@ -347,4 +347,35 @@ mod tests {
         assert!(ext.pages[0].full_text.contains("  keep spaces  "));
         assert!(ext.pages[0].full_text.contains("needle_519"));
     }
+
+    #[test]
+    fn csv_parser_should_preserve_final_quoted_empty_record_and_bound_empty_cells() {
+        let (rows, truncated) = parse_csv_rows_bounded(
+            "header\n\"\"",
+            Some(501),
+            Some(64),
+            Some(16_000),
+            Some(2 * 1024 * 1024),
+        );
+        assert!(!truncated);
+        assert_eq!(rows, vec![vec!["header".to_string()], vec![String::new()]]);
+
+        let mut wide_empty = String::new();
+        let line = ",".repeat(200);
+        for _ in 0..100 {
+            wide_empty.push_str(&line);
+            wide_empty.push('\n');
+        }
+        let (bounded, was_trunc) = parse_csv_rows_bounded(
+            &wide_empty,
+            Some(501),
+            Some(64),
+            Some(1_000),
+            Some(2 * 1024 * 1024),
+        );
+        assert!(was_trunc);
+        let total_cells: usize = bounded.iter().map(Vec::len).sum();
+        assert!(total_cells <= 1_000);
+        assert!(bounded.iter().all(|r| r.len() <= 64));
+    }
 }

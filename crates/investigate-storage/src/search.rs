@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use investigate_core::{CoreError, CoreResult, OcrPageResult, SensitivityLevel};
 use serde::{Deserialize, Serialize};
-use tantivy::collector::{DocSetCollector, TopDocs};
+use tantivy::collector::{Collector, SegmentCollector, TopDocs};
 use tantivy::query::{BooleanQuery, Occur, Query, QueryParser, RangeQuery, TermQuery};
 use tantivy::schema::{
     Field, IndexRecordOption, Schema, Value, FAST, INDEXED, STORED, STRING, TEXT,
@@ -276,6 +276,76 @@ pub struct SearchResponse {
     pub total_hits: usize,
     pub latency_us: u64,
     pub hits: Vec<SearchHit>,
+    #[serde(default)]
+    pub dense_truncated: bool,
+}
+
+struct BoundedDocCollector {
+    limit: usize,
+}
+
+struct BoundedDocSegmentCollector {
+    segment_ordinal: u32,
+    limit: usize,
+    docs: Vec<DocAddress>,
+    truncated: bool,
+}
+
+impl SegmentCollector for BoundedDocSegmentCollector {
+    type Fruit = (Vec<DocAddress>, bool);
+
+    fn collect(&mut self, doc: u32, _score: f32) {
+        if self.docs.len() < self.limit {
+            self.docs.push(DocAddress::new(self.segment_ordinal, doc));
+        } else {
+            self.truncated = true;
+        }
+    }
+
+    fn harvest(self) -> Self::Fruit {
+        (self.docs, self.truncated)
+    }
+}
+
+impl Collector for BoundedDocCollector {
+    type Fruit = (Vec<DocAddress>, bool);
+    type Child = BoundedDocSegmentCollector;
+
+    fn for_segment(
+        &self,
+        segment_local_id: u32,
+        _segment: &tantivy::SegmentReader,
+    ) -> tantivy::Result<Self::Child> {
+        Ok(BoundedDocSegmentCollector {
+            segment_ordinal: segment_local_id,
+            limit: self.limit,
+            docs: Vec::with_capacity(self.limit.min(256)),
+            truncated: false,
+        })
+    }
+
+    fn requires_scoring(&self) -> bool {
+        false
+    }
+
+    fn merge_fruits(&self, segment_fruits: Vec<Self::Fruit>) -> tantivy::Result<Self::Fruit> {
+        let mut merged = Vec::new();
+        let mut truncated = false;
+        for (docs, seg_trunc) in segment_fruits {
+            if seg_trunc {
+                truncated = true;
+            }
+            for addr in docs {
+                if merged.len() < self.limit {
+                    merged.push(addr);
+                } else {
+                    truncated = true;
+                    break;
+                }
+            }
+        }
+        Ok((merged, truncated))
+    }
 }
 
 /// Extract normalized uppercase exact identifiers (case/warrant/evidence/invoice/statute codes)
@@ -439,8 +509,9 @@ impl SearchIndex {
         sensitivity: SensitivityLevel,
         court_sealed: bool,
         pages: &[OcrPageResult],
-    ) -> CoreResult<()> {
+    ) -> CoreResult<u64> {
         writer.delete_term(Term::from_field_text(f_evidence_id, evidence_id));
+        let mut written = 0_u64;
         for page in pages {
             let chunks = chunk_page_with_breadcrumbs(
                 title,
@@ -474,12 +545,41 @@ impl SearchIndex {
                 writer
                     .add_document(tdoc)
                     .map_err(|e| CoreError::Internal(format!("tantivy add ocr page: {e}")))?;
+                written = written.saturating_add(1);
             }
         }
-        Ok(())
+        Ok(written)
     }
 
     fn open_internal(dir: &Path, db: Option<&crate::Database>) -> CoreResult<Self> {
+        let dir_name = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("tantivy_index");
+        let staging_dir = dir.with_file_name(format!("{dir_name}.migrating"));
+        let backup_dir = dir.with_file_name(format!("{dir_name}.legacy-bak"));
+
+        // Recover if a prior migration was interrupted between directory renames.
+        if !dir.join("meta.json").exists() {
+            if staging_dir.join("meta.json").exists() {
+                if let Ok(candidate) = Index::open_in_dir(&staging_dir) {
+                    let ok = Self::schema_is_current(&candidate);
+                    drop(candidate);
+                    if ok {
+                        if dir.exists() {
+                            let _ = fs::remove_dir_all(dir);
+                        }
+                        fs::rename(&staging_dir, dir)?;
+                    }
+                }
+            } else if backup_dir.join("meta.json").exists() {
+                if dir.exists() {
+                    let _ = fs::remove_dir_all(dir);
+                }
+                fs::rename(&backup_dir, dir)?;
+            }
+        }
+
         fs::create_dir_all(dir)?;
         let (
             schema,
@@ -502,57 +602,60 @@ impl SearchIndex {
             if Self::schema_is_current(&existing) {
                 existing
             } else {
+                let legacy_doc_count = existing
+                    .reader_builder()
+                    .reload_policy(ReloadPolicy::Manual)
+                    .try_into()
+                    .ok()
+                    .map(|r: IndexReader| r.searcher().num_docs())
+                    .unwrap_or(0);
                 drop(existing);
                 let Some(database) = db else {
                     return Err(CoreError::Internal(
                         "legacy tantivy schema requires SearchIndex::open_with_db_migration to preserve search coverage".to_string(),
                     ));
                 };
-                let dir_name = dir
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("tantivy_index");
-                let staging_dir = dir.with_file_name(format!("{dir_name}.migrating"));
-                let backup_dir = dir.with_file_name(format!("{dir_name}.legacy-bak"));
                 if staging_dir.exists() {
                     fs::remove_dir_all(&staging_dir)?;
                 }
                 fs::create_dir_all(&staging_dir)?;
 
-                let migrate_result = (|| -> CoreResult<()> {
+                let migrate_result = (|| -> CoreResult<u64> {
                     let staging_index = Index::create_in_dir(&staging_dir, schema.clone())
                         .map_err(|e| CoreError::Internal(format!("tantivy staging create: {e}")))?;
                     let mut staging_writer = staging_index
                         .writer(32_000_000)
                         .map_err(|e| CoreError::Internal(format!("tantivy staging writer: {e}")))?;
                     let records = database.list_all_ocr_results_with_evidence()?;
+                    let mut expected_docs = 0_u64;
                     for (evidence, ocr_doc) in &records {
                         let court_sealed = evidence
                             .metadata_json
                             .get("courtSealed")
                             .and_then(serde_json::Value::as_bool)
                             .unwrap_or(false);
-                        Self::write_ocr_pages_to_writer(
-                            &mut staging_writer,
-                            f_doc_id,
-                            f_case_id,
-                            f_evidence_id,
-                            f_kind,
-                            f_title,
-                            f_body,
-                            f_page_number,
-                            f_source_label,
-                            f_exact_ids,
-                            f_sensitivity_rank,
-                            f_court_sealed,
-                            &evidence.case_id,
-                            &evidence.id,
-                            &evidence.original_filename,
-                            &evidence.source_attribution,
-                            evidence.sensitivity,
-                            court_sealed,
-                            &ocr_doc.pages,
-                        )?;
+                        expected_docs =
+                            expected_docs.saturating_add(Self::write_ocr_pages_to_writer(
+                                &mut staging_writer,
+                                f_doc_id,
+                                f_case_id,
+                                f_evidence_id,
+                                f_kind,
+                                f_title,
+                                f_body,
+                                f_page_number,
+                                f_source_label,
+                                f_exact_ids,
+                                f_sensitivity_rank,
+                                f_court_sealed,
+                                &evidence.case_id,
+                                &evidence.id,
+                                &evidence.original_filename,
+                                &evidence.source_attribution,
+                                evidence.sensitivity,
+                                court_sealed,
+                                &ocr_doc.pages,
+                            )?);
                     }
                     staging_writer
                         .commit()
@@ -563,16 +666,24 @@ impl SearchIndex {
                         .reload_policy(ReloadPolicy::Manual)
                         .try_into()
                         .map_err(|e| CoreError::Internal(format!("tantivy staging reader: {e}")))?;
-                    let _ = verify_reader.searcher().num_docs();
+                    let staged_doc_count = verify_reader.searcher().num_docs();
+                    if staged_doc_count != expected_docs {
+                        return Err(CoreError::Internal(format!(
+                            "tantivy migration doc count mismatch: expected {expected_docs}, got {staged_doc_count}"
+                        )));
+                    }
                     drop(verify_reader);
                     drop(staging_index);
-                    Ok(())
+                    Ok(staged_doc_count)
                 })();
 
-                if let Err(err) = migrate_result {
-                    let _ = fs::remove_dir_all(&staging_dir);
-                    return Err(err);
-                }
+                let staged_doc_count = match migrate_result {
+                    Ok(count) => count,
+                    Err(err) => {
+                        let _ = fs::remove_dir_all(&staging_dir);
+                        return Err(err);
+                    }
+                };
 
                 if backup_dir.exists() {
                     fs::remove_dir_all(&backup_dir)?;
@@ -585,7 +696,10 @@ impl SearchIndex {
                 }
                 let reopened = Index::open_in_dir(dir)
                     .map_err(|e| CoreError::Internal(format!("tantivy reopened: {e}")))?;
-                let _ = fs::remove_dir_all(&backup_dir);
+                // Only discard backup when all legacy documents were represented in SQLite.
+                if staged_doc_count >= legacy_doc_count {
+                    let _ = fs::remove_dir_all(&backup_dir);
+                }
                 reopened
             }
         } else {
@@ -837,6 +951,16 @@ impl SearchIndex {
         query_text: &str,
         limit: usize,
     ) -> CoreResult<SearchResponse> {
+        self.search_authorized_with_dense_limit(filter, query_text, limit, MAX_DENSE_SCAN_DOCS)
+    }
+
+    pub(crate) fn search_authorized_with_dense_limit(
+        &self,
+        filter: &SearchAuthFilter,
+        query_text: &str,
+        limit: usize,
+        dense_limit: usize,
+    ) -> CoreResult<SearchResponse> {
         if let Some(expected_epoch) = filter.required_policy_epoch {
             if expected_epoch != self.policy_epoch() {
                 return Err(CoreError::Unauthorized("stale_policy_epoch".to_string()));
@@ -851,6 +975,7 @@ impl SearchIndex {
                 total_hits: 0,
                 latency_us: started.elapsed().as_micros() as u64,
                 hits: Vec::new(),
+                dense_truncated: false,
             });
         }
 
@@ -900,10 +1025,10 @@ impl SearchIndex {
             )
             .map_err(|e| CoreError::Internal(format!("tantivy search: {e}")))?;
 
-        // Lane 3: Local signed-hash dense semantic retrieval across the full authorized ACL set
-        // (deterministically capped at MAX_DENSE_SCAN_DOCS to bound memory on huge corpora).
-        let acl_pool_docs = searcher
-            .search(&acl_clause, &DocSetCollector)
+        // Lane 3: Local signed-hash dense semantic retrieval using a bounded collector
+        // so huge authorized corpora never allocate unbounded DocAddress vectors.
+        let (acl_pool_docs, mut dense_truncated) = searcher
+            .search(&acl_clause, &BoundedDocCollector { limit: dense_limit })
             .map_err(|e| CoreError::Internal(format!("tantivy acl pool scan: {e}")))?;
         let mut candidate_addrs: BTreeSet<(u32, u32)> = BTreeSet::new();
         for (_, addr) in exact_docs.iter().chain(bm25_docs.iter()) {
@@ -915,7 +1040,8 @@ impl SearchIndex {
             .collect();
         acl_sorted.sort_unstable();
         for key in acl_sorted {
-            if candidate_addrs.len() >= MAX_DENSE_SCAN_DOCS {
+            if candidate_addrs.len() >= dense_limit {
+                dense_truncated = true;
                 break;
             }
             candidate_addrs.insert(key);
@@ -1019,11 +1145,19 @@ impl SearchIndex {
             });
         }
 
+        // Revalidate policy epoch after collecting and fetching hits before returning.
+        if let Some(expected_epoch) = filter.required_policy_epoch {
+            if expected_epoch != self.policy_epoch() {
+                return Err(CoreError::Unauthorized("stale_policy_epoch".to_string()));
+            }
+        }
+
         Ok(SearchResponse {
             query: trimmed.to_string(),
             total_hits,
             latency_us: started.elapsed().as_micros() as u64,
             hits,
+            dense_truncated,
         })
     }
 

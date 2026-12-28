@@ -56,7 +56,28 @@ export function WorkspaceShell(): React.JSX.Element {
   const [searchOpen, setSearchOpen] = useState(false);
   const [artifactFullscreen, setArtifactFullscreen] = useState(false);
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
-  const refreshSeqRef = useRef(0);
+  const caseGenRef = useRef(0);
+  const convoGenRef = useRef(0);
+
+  function hasInspectableArtifactContent(art: WorkspaceArtifactDto): boolean {
+    if (art.kind === 'ocrInspector') {
+      const ocrObj =
+        typeof art.payloadJson.ocr === 'object' && art.payloadJson.ocr !== null
+          ? (art.payloadJson.ocr as Record<string, unknown>)
+          : art.payloadJson;
+      return Array.isArray(ocrObj.pages) && ocrObj.pages.length > 0;
+    }
+    if (art.kind === 'photoLab') {
+      return art.payloadJson.inspection !== null && art.payloadJson.inspection !== undefined;
+    }
+    if (art.kind === 'mediaProbe') {
+      return (
+        (Array.isArray(art.payloadJson.streams) && art.payloadJson.streams.length > 0) ||
+        (Array.isArray(art.payloadJson.timestamps) && art.payloadJson.timestamps.length > 0)
+      );
+    }
+    return false;
+  }
 
   const showStatus = useCallback((msg: string) => {
     setStatusMsg(msg);
@@ -73,8 +94,9 @@ export function WorkspaceShell(): React.JSX.Element {
     setSystemStatus(status);
   }, []);
 
-  const refreshCaseData = useCallback(async (cid: string) => {
-    const reqSeq = ++refreshSeqRef.current;
+  const refreshCaseData = useCallback(async (cid: string, expectedCaseGen?: number) => {
+    const gen = expectedCaseGen ?? ++caseGenRef.current;
+    const convoGen = ++convoGenRef.current;
     const [subj, ev, convos, arts, aud, fnds] = await Promise.all([
       desktopBridge.listSubjects(cid),
       desktopBridge.listEvidence(cid),
@@ -83,7 +105,7 @@ export function WorkspaceShell(): React.JSX.Element {
       desktopBridge.listAuditRecords(cid, 100),
       desktopBridge.listCaseFindings(cid),
     ]);
-    if (reqSeq !== refreshSeqRef.current) return;
+    if (gen !== caseGenRef.current) return;
     setSubjects(subj);
     setEvidence(ev);
     setConversations(convos);
@@ -94,7 +116,7 @@ export function WorkspaceShell(): React.JSX.Element {
     if (convos[0]) {
       setActiveConvoId(convos[0].id);
       const msgs = await desktopBridge.getConversationMessages(convos[0].id);
-      if (reqSeq !== refreshSeqRef.current) return;
+      if (gen !== caseGenRef.current || convoGen !== convoGenRef.current) return;
       setMessages(msgs);
     } else {
       setActiveConvoId(null);
@@ -168,10 +190,14 @@ export function WorkspaceShell(): React.JSX.Element {
   }, []);
 
   const handleSelectCase = async (cid: string) => {
+    const gen = ++caseGenRef.current;
+    convoGenRef.current += 1;
     try {
       setActiveCaseId(cid);
       setAttachedIds([]);
       setActiveArtifactId(null);
+      setBusy(false);
+      setProgress(null);
       setSubjects([]);
       setEvidence([]);
       setConversations([]);
@@ -180,45 +206,57 @@ export function WorkspaceShell(): React.JSX.Element {
       setArtifacts([]);
       setAudit([]);
       setFindings([]);
-      await refreshCaseData(cid);
+      await refreshCaseData(cid, gen);
+      if (gen !== caseGenRef.current) return;
       setMobileDrawerOpen(false);
     } catch (err) {
+      if (gen !== caseGenRef.current) return;
       showStatus(err instanceof Error ? err.message : 'Failed to load case');
     }
   };
 
   const handleNewChat = async () => {
     if (!activeCaseId) return;
+    const gen = caseGenRef.current;
     try {
       const convo = await desktopBridge.createConversation(
         activeCaseId,
         `Investigation ${conversations.length + 1}`,
       );
+      if (gen !== caseGenRef.current) return;
+      convoGenRef.current += 1;
       setConversations((curr) => [convo, ...curr]);
       setActiveConvoId(convo.id);
       setMessages([]);
       setSection('chat');
       setMobileDrawerOpen(false);
     } catch (err) {
+      if (gen !== caseGenRef.current) return;
       showStatus(err instanceof Error ? err.message : 'Failed to create conversation');
     }
   };
 
   const handleSelectConversation = async (convoId: string) => {
+    const gen = caseGenRef.current;
+    const convoGen = ++convoGenRef.current;
     try {
       setActiveConvoId(convoId);
       const msgs = await desktopBridge.getConversationMessages(convoId);
+      if (gen !== caseGenRef.current || convoGen !== convoGenRef.current) return;
       setMessages(msgs);
       setSection('chat');
       setMobileDrawerOpen(false);
     } catch (err) {
+      if (gen !== caseGenRef.current || convoGen !== convoGenRef.current) return;
       showStatus(err instanceof Error ? err.message : 'Failed to load conversation');
     }
   };
 
   const handleImportFiles = async () => {
     if (!activeCaseId) return;
+    const gen = caseGenRef.current;
     const paths = await desktopBridge.pickEvidenceFiles();
+    if (gen !== caseGenRef.current) return;
     if (paths.length === 0) {
       if (!isNative) {
         showStatus('Native vault import runs in the Tauri desktop binary (`pnpm tauri:dev`).');
@@ -227,31 +265,42 @@ export function WorkspaceShell(): React.JSX.Element {
     }
     setBusy(true);
     try {
-      const ingested = await desktopBridge.ingestEvidenceFiles(activeCaseId, paths, setProgress);
+      const ingested = await desktopBridge.ingestEvidenceFiles(activeCaseId, paths, (ev) => {
+        if (gen === caseGenRef.current) setProgress(ev);
+      });
+      if (gen !== caseGenRef.current) return;
       setEvidence((curr) => [...ingested, ...curr]);
       setAttachedIds((curr) => [...new Set([...curr, ...ingested.map((e) => e.id)])]);
       const arts = await desktopBridge.listWorkspaceArtifacts(activeCaseId);
+      if (gen !== caseGenRef.current) return;
       setArtifacts(arts);
       const aud = await desktopBridge.listAuditRecords(activeCaseId, 100);
+      if (gen !== caseGenRef.current) return;
       setAudit(aud);
       showStatus(`Sealed & processed ${ingested.length} evidence file(s)`);
     } catch (err) {
+      if (gen !== caseGenRef.current) return;
       showStatus(err instanceof Error ? err.message : 'Evidence import failed');
     } finally {
-      setBusy(false);
-      setProgress(null);
+      if (gen === caseGenRef.current) {
+        setBusy(false);
+        setProgress(null);
+      }
     }
   };
 
   const handleSend = async (prompt: string) => {
     if (!activeCaseId) return;
+    const gen = caseGenRef.current;
     let convoId = activeConvoId;
     if (!convoId) {
       const convo = await desktopBridge.createConversation(activeCaseId, prompt.slice(0, 42));
+      if (gen !== caseGenRef.current) return;
       setConversations((curr) => [convo, ...curr]);
       setActiveConvoId(convo.id);
       convoId = convo.id;
     }
+    const convoGen = convoGenRef.current;
     setBusy(true);
     setSection('chat');
     try {
@@ -260,22 +309,31 @@ export function WorkspaceShell(): React.JSX.Element {
         convoId,
         prompt,
         attachedIds,
-        setProgress,
+        (ev) => {
+          if (gen === caseGenRef.current) setProgress(ev);
+        },
       );
-      setMessages((curr) => [...curr, resp.userMessage, resp.assistantMessage]);
+      if (gen !== caseGenRef.current) return;
+      if (convoGen === convoGenRef.current) {
+        setMessages((curr) => [...curr, resp.userMessage, resp.assistantMessage]);
+      }
       upsertArtifacts(resp.openedArtifacts);
       setAttachedIds([]);
       const [aud, fnds] = await Promise.all([
         desktopBridge.listAuditRecords(activeCaseId, 100),
         desktopBridge.listCaseFindings(activeCaseId),
       ]);
+      if (gen !== caseGenRef.current) return;
       setAudit(aud);
       setFindings(fnds);
     } catch (err) {
+      if (gen !== caseGenRef.current) return;
       showStatus(err instanceof Error ? err.message : 'Harness run failed');
     } finally {
-      setBusy(false);
-      setProgress(null);
+      if (gen === caseGenRef.current) {
+        setBusy(false);
+        setProgress(null);
+      }
     }
   };
 
@@ -288,6 +346,7 @@ export function WorkspaceShell(): React.JSX.Element {
 
   const handleOpenEvidenceArtifact = async (evidenceId: string): Promise<boolean> => {
     if (!activeCaseId) return false;
+    const gen = caseGenRef.current;
     try {
       const item = evidenceMap.get(evidenceId);
       const kind =
@@ -297,10 +356,16 @@ export function WorkspaceShell(): React.JSX.Element {
             ? 'photoLab'
             : 'ocrInspector';
       const art = await desktopBridge.openArtifactForEvidence(activeCaseId, evidenceId, kind);
+      if (gen !== caseGenRef.current) return false;
       upsertArtifacts([art]);
       setSection('chat');
+      if (!hasInspectableArtifactContent(art)) {
+        showStatus('No extracted content available yet — run OCR or preview before signing off.');
+        return false;
+      }
       return true;
     } catch (err) {
+      if (gen !== caseGenRef.current) return false;
       showStatus(err instanceof Error ? err.message : 'Failed to open artifact');
       return false;
     }
@@ -308,8 +373,10 @@ export function WorkspaceShell(): React.JSX.Element {
 
   const handleVerifyIntegrity = async () => {
     if (!activeCaseId) return;
+    const gen = caseGenRef.current;
     try {
       const report = await desktopBridge.verifyCaseIntegrity(activeCaseId);
+      if (gen !== caseGenRef.current) return;
       const now = new Date().toISOString();
       upsertArtifacts([
         {
@@ -325,12 +392,14 @@ export function WorkspaceShell(): React.JSX.Element {
       ]);
       showStatus(`Integrity check: ${report.verifiedFiles}/${report.totalFiles} verified`);
     } catch (err) {
+      if (gen !== caseGenRef.current) return;
       showStatus(err instanceof Error ? err.message : 'Integrity verification failed');
     }
   };
 
   const handleRunOcrAll = async () => {
     if (!activeCaseId) return;
+    const gen = caseGenRef.current;
     const targets = evidence
       .filter((e) => e.mediaKind === 'image' || e.mediaKind === 'pdf')
       .map((e) => e.id);
@@ -340,15 +409,22 @@ export function WorkspaceShell(): React.JSX.Element {
     }
     setBusy(true);
     try {
-      const results = await desktopBridge.runBatchOcr(activeCaseId, targets, setProgress);
+      const results = await desktopBridge.runBatchOcr(activeCaseId, targets, (ev) => {
+        if (gen === caseGenRef.current) setProgress(ev);
+      });
+      if (gen !== caseGenRef.current) return;
       const updated = await desktopBridge.listEvidence(activeCaseId);
+      if (gen !== caseGenRef.current) return;
       setEvidence(updated);
       showStatus(`OCR completed for ${results.length} item(s)`);
     } catch (err) {
+      if (gen !== caseGenRef.current) return;
       showStatus(err instanceof Error ? err.message : 'Batch OCR failed');
     } finally {
-      setBusy(false);
-      setProgress(null);
+      if (gen === caseGenRef.current) {
+        setBusy(false);
+        setProgress(null);
+      }
     }
   };
 
@@ -376,14 +452,17 @@ export function WorkspaceShell(): React.JSX.Element {
     notes: string;
   }) => {
     if (!activeCaseId) return;
+    const gen = caseGenRef.current;
     try {
       const created = await desktopBridge.createSubject({
         caseId: activeCaseId,
         ...input,
       });
+      if (gen !== caseGenRef.current) return;
       setSubjects((curr) => [created, ...curr]);
       showStatus(`Added case subject ${created.displayName}`);
     } catch (err) {
+      if (gen !== caseGenRef.current) return;
       showStatus(err instanceof Error ? err.message : 'Failed to add subject');
     }
   };
@@ -393,21 +472,26 @@ export function WorkspaceShell(): React.JSX.Element {
   };
 
   const handleRecordHumanReview = async (input: HumanReviewInputDto) => {
+    const gen = caseGenRef.current;
     const finding = await desktopBridge.recordHumanReview(input);
     try {
       const [aud, fnds] = await Promise.all([
         desktopBridge.listAuditRecords(input.caseId, 100),
         desktopBridge.listCaseFindings(input.caseId),
       ]);
-      setAudit(aud);
-      setFindings(fnds);
+      if (gen === caseGenRef.current) {
+        setAudit(aud);
+        setFindings(fnds);
+      }
       showStatus(`Recorded human review finding (${finding.epistemicStatus})`);
     } catch (refreshErr) {
-      showStatus(
-        `Review recorded (${finding.epistemicStatus}), but ledger refresh failed: ${
-          refreshErr instanceof Error ? refreshErr.message : 'unknown error'
-        }`,
-      );
+      if (gen === caseGenRef.current) {
+        showStatus(
+          `Review recorded (${finding.epistemicStatus}), but ledger refresh failed: ${
+            refreshErr instanceof Error ? refreshErr.message : 'unknown error'
+          }`,
+        );
+      }
     }
     return finding;
   };

@@ -324,6 +324,13 @@ pub fn evaluate_camel_tool_policy(
         CapabilitySink::WriteRecord | CapabilitySink::EscalateBrady
     );
 
+    if is_external && !user_opted_in_external {
+        return Err(CoreError::SensitivityViolation(
+            "external AI transfer disabled by workspace policy; keeping processing local"
+                .to_string(),
+        ));
+    }
+
     for input in &request.inputs {
         if is_external {
             authorize_external_ai_transfer(
@@ -333,6 +340,10 @@ pub fn evaluate_camel_tool_policy(
                 false,
                 user_opted_in_external,
             )?;
+        } else if request.sink == CapabilitySink::LocalExtract
+            && input.sensitivity == SensitivityLevel::BiometricRestricted
+        {
+            authorize_biometric_review(ctx, &request.case_id)?;
         }
         if request.sink == CapabilitySink::NetworkEgress && input.from_untrusted_evidence {
             return Err(CoreError::SensitivityViolation(

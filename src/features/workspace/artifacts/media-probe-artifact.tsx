@@ -26,6 +26,8 @@ function formatAlibiStatus(status: AlibiEvaluationDto['status']): string {
       return 'Provably disjoint contradiction';
     case 'consistent_overlap':
       return 'Consistent overlap';
+    case 'interval_separation_only':
+      return 'Disjoint intervals (no travel constraint)';
   }
 }
 
@@ -58,6 +60,7 @@ export function MediaProbeArtifact({
   const [evaluating, setEvaluating] = useState(false);
 
   async function handleEvaluateAlibi() {
+    setAlibiResult(null);
     setAlibiError(null);
     if (sourceAIdx === sourceBIdx) {
       setAlibiError('Choose two distinct timestamp sources before calibrating intervals.');
@@ -213,7 +216,11 @@ export function MediaProbeArtifact({
                 <select
                   id={sourceAInputId}
                   value={sourceAIdx}
-                  onChange={(e) => setSourceAIdx(Number(e.target.value))}
+                  onChange={(e) => {
+                    setSourceAIdx(Number(e.target.value));
+                    setAlibiResult(null);
+                    setAlibiError(null);
+                  }}
                   className="console-field h-8 w-full rounded-md border border-[var(--console-hairline)] bg-[var(--console-ground)] px-2 text-[12px] text-[var(--console-ink)]"
                 >
                   {timestamps.map((ts, idx) => (
@@ -233,7 +240,11 @@ export function MediaProbeArtifact({
                 <select
                   id={sourceBInputId}
                   value={sourceBIdx}
-                  onChange={(e) => setSourceBIdx(Number(e.target.value))}
+                  onChange={(e) => {
+                    setSourceBIdx(Number(e.target.value));
+                    setAlibiResult(null);
+                    setAlibiError(null);
+                  }}
                   className="console-field h-8 w-full rounded-md border border-[var(--console-hairline)] bg-[var(--console-ground)] px-2 text-[12px] text-[var(--console-ink)]"
                 >
                   {timestamps.map((ts, idx) => (
@@ -253,7 +264,11 @@ export function MediaProbeArtifact({
                 <select
                   id={tzInputId}
                   value={tzCertainty}
-                  onChange={(e) => setTzCertainty(e.target.value as TzCertaintyDto)}
+                  onChange={(e) => {
+                    setTzCertainty(e.target.value as TzCertaintyDto);
+                    setAlibiResult(null);
+                    setAlibiError(null);
+                  }}
                   className="console-field h-8 w-full rounded-md border border-[var(--console-hairline)] bg-[var(--console-ground)] px-2 text-[12px] text-[var(--console-ink)]"
                 >
                   <option value="explicit_utc">Explicit UTC</option>
@@ -275,7 +290,11 @@ export function MediaProbeArtifact({
                   id={offsetInputId}
                   type="number"
                   value={offsetMs}
-                  onChange={(e) => setOffsetMs(e.target.value)}
+                  onChange={(e) => {
+                    setOffsetMs(e.target.value);
+                    setAlibiResult(null);
+                    setAlibiError(null);
+                  }}
                   className="console-field h-8 bg-[var(--console-ground)]"
                 />
               </div>
@@ -291,7 +310,11 @@ export function MediaProbeArtifact({
                   type="number"
                   min={0}
                   value={uncertaintyMs}
-                  onChange={(e) => setUncertaintyMs(e.target.value)}
+                  onChange={(e) => {
+                    setUncertaintyMs(e.target.value);
+                    setAlibiResult(null);
+                    setAlibiError(null);
+                  }}
                   className="console-field h-8 bg-[var(--console-ground)]"
                 />
               </div>
@@ -307,7 +330,11 @@ export function MediaProbeArtifact({
                   type="number"
                   min={0}
                   value={requiredTravelMs}
-                  onChange={(e) => setRequiredTravelMs(e.target.value)}
+                  onChange={(e) => {
+                    setRequiredTravelMs(e.target.value);
+                    setAlibiResult(null);
+                    setAlibiError(null);
+                  }}
                   className="console-field h-8 bg-[var(--console-ground)]"
                 />
               </div>
@@ -405,6 +432,11 @@ export function SearchResultsArtifact({
             {resp.totalHits ?? hits.length} hit(s) · {resp.latencyUs ?? 0} µs
           </span>
         </div>
+        {resp.denseTruncated ? (
+          <p className="console-meta">
+            Semantic scan reached the document cap — refine terms for exhaustive coverage.
+          </p>
+        ) : null}
         {hits.length === 0 ? (
           <p className="text-[13px] text-[var(--console-muted)]">No matching indexed passages.</p>
         ) : (
