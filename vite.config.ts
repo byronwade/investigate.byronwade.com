@@ -98,6 +98,20 @@ export default defineConfig(({ mode }) => ({
         });
       },
     },
+    {
+      name: 'phosphor-strip-unused-weights',
+      transform(code, id) {
+        if (this.environment.config.consumer !== 'client') return null;
+        if (!/@phosphor-icons[\\/]react[\\/]dist[\\/]defs[\\/][^\\/]+\.es\.js$/.test(id)) {
+          return null;
+        }
+        const stripped = code.replace(
+          /,\r?\n {2}\[\r?\n {4}"(?:light|thin)",\r?\n {4}[^\r\n]+\r?\n {2}\]/g,
+          '',
+        );
+        return stripped === code ? null : { code: stripped, map: null };
+      },
+    },
     devtools(),
     nitro({
       ...(mode === 'node'

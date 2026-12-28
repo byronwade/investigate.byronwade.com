@@ -1,34 +1,110 @@
-import { z } from 'zod';
 import type { CaseSource } from './case-search';
 import { questionLimit } from './chat-intent';
 
 export const answerLimit = 8000;
-const question = z.string().max(questionLimit);
-const ids = z.array(z.string());
-const threadSchema = z.object({
-  id: z.string().min(1),
-  parentId: z.string().optional(),
-  branchOf: z.string().optional(),
-  title: z.string().max(100).optional(),
-  draft: z.object({ question, scope: ids }),
-  turns: z.array(
-    z.object({
-      id: z.string().min(1),
-      versionOf: z.string().optional(),
-      question: question.min(1),
-      scope: ids,
-      answer: z.object({
-        kind: z.enum(['records', 'review', 'empty', 'device', 'stopped', 'error']),
-        ids,
-        text: z.string().max(answerLimit).optional(),
-      }),
-    }),
-  ),
-});
-export type Thread = z.infer<typeof threadSchema>;
-export type Draft = Thread['draft'];
-export type Turn = Thread['turns'][number];
-export type Answer = Turn['answer'];
+
+export type AnswerKind = 'records' | 'review' | 'empty' | 'device' | 'stopped' | 'error';
+
+export type Answer = {
+  kind: AnswerKind;
+  ids: string[];
+  text?: string | undefined;
+};
+
+export type Turn = {
+  id: string;
+  versionOf?: string | undefined;
+  question: string;
+  scope: string[];
+  answer: Answer;
+};
+
+export type Draft = {
+  question: string;
+  scope: string[];
+};
+
+export type Thread = {
+  id: string;
+  parentId?: string | undefined;
+  branchOf?: string | undefined;
+  title?: string | undefined;
+  draft: Draft;
+  turns: Turn[];
+};
+
+const ANSWER_KINDS = new Set<string>(['records', 'review', 'empty', 'device', 'stopped', 'error']);
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string');
+}
+
+function isAnswerKind(value: unknown): value is AnswerKind {
+  return typeof value === 'string' && ANSWER_KINDS.has(value);
+}
+
+function parseTurn(value: unknown): Turn | null {
+  if (!isRecord(value)) return null;
+  if (typeof value.id !== 'string' || value.id.length < 1) return null;
+  if (value.versionOf !== undefined && typeof value.versionOf !== 'string') return null;
+  if (
+    typeof value.question !== 'string' ||
+    value.question.length < 1 ||
+    value.question.length > questionLimit
+  ) {
+    return null;
+  }
+  if (!isStringArray(value.scope)) return null;
+  if (!isRecord(value.answer)) return null;
+  if (!isAnswerKind(value.answer.kind)) return null;
+  if (!isStringArray(value.answer.ids)) return null;
+  if (
+    value.answer.text !== undefined &&
+    (typeof value.answer.text !== 'string' || value.answer.text.length > answerLimit)
+  ) {
+    return null;
+  }
+  const answer: Answer = { kind: value.answer.kind, ids: [...value.answer.ids] };
+  if (typeof value.answer.text === 'string') answer.text = value.answer.text;
+  const turn: Turn = { id: value.id, question: value.question, scope: [...value.scope], answer };
+  if (typeof value.versionOf === 'string') turn.versionOf = value.versionOf;
+  return turn;
+}
+
+function parseThread(value: unknown): Thread | null {
+  if (!isRecord(value)) return null;
+  if (typeof value.id !== 'string' || value.id.length < 1) return null;
+  if (value.parentId !== undefined && typeof value.parentId !== 'string') return null;
+  if (value.branchOf !== undefined && typeof value.branchOf !== 'string') return null;
+  if (value.title !== undefined && (typeof value.title !== 'string' || value.title.length > 100)) {
+    return null;
+  }
+  if (!isRecord(value.draft)) return null;
+  if (typeof value.draft.question !== 'string' || value.draft.question.length > questionLimit) {
+    return null;
+  }
+  if (!isStringArray(value.draft.scope)) return null;
+  if (!Array.isArray(value.turns)) return null;
+  const turns: Turn[] = [];
+  for (const rawTurn of value.turns) {
+    const turn = parseTurn(rawTurn);
+    if (!turn) return null;
+    turns.push(turn);
+  }
+  const thread: Thread = {
+    id: value.id,
+    draft: { question: value.draft.question, scope: [...value.draft.scope] },
+    turns,
+  };
+  if (typeof value.parentId === 'string') thread.parentId = value.parentId;
+  if (typeof value.branchOf === 'string') thread.branchOf = value.branchOf;
+  if (typeof value.title === 'string') thread.title = value.title;
+  return thread;
+}
 
 export function emptyThread(id: string): Thread {
   return { id, turns: [], draft: { question: '', scope: [] } };
@@ -100,9 +176,8 @@ export function readThreads(raw: string, sources: CaseSource[]) {
   const valid = new Set(sources.map((s) => s.id));
   const known = (id: string) => valid.has(id);
   for (const entry of entries) {
-    const result = threadSchema.safeParse(entry);
-    if (!result.success) continue;
-    const thread = result.data;
+    const thread = parseThread(entry);
+    if (!thread) continue;
     const safe =
       !candidates.has(thread.id) &&
       thread.draft.scope.every(known) &&
