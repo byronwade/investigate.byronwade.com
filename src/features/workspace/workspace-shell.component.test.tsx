@@ -3,7 +3,11 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { desktopBridge } from '#/lib/client/tauri-bridge';
-import type { ConversationRecordDto } from '#/lib/shared/harness-types';
+import type {
+  ChatMessageDto,
+  ConversationRecordDto,
+  HarnessRunResponseDto,
+} from '#/lib/shared/harness-types';
 
 import { WorkspaceShell } from './workspace-shell';
 
@@ -144,5 +148,78 @@ describe('WorkspaceShell', () => {
     });
     expect(screen.queryByRole('button', { name: 'Deferred New Chat' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^Run$/i })).toBeEnabled();
+  });
+
+  it('shows completed turn when returning to originating conversation before response resolves', async () => {
+    const user = userEvent.setup();
+    const existingConvos = await desktopBridge.listConversations('case-northridge-demo');
+    const existing = existingConvos[0];
+    expect(existing).toBeDefined();
+    if (!existing) return;
+
+    const priorMsgs = await desktopBridge.getConversationMessages(existing.id);
+    const turnUserMsg: ChatMessageDto = {
+      id: 'msg-return-user',
+      conversationId: existing.id,
+      role: 'user',
+      content: 'Unique returning turn prompt',
+      steps: [],
+      citations: [],
+      epistemicStatus: null,
+      createdAt: new Date().toISOString(),
+    };
+    const turnAssistantMsg: ChatMessageDto = {
+      id: 'msg-return-assistant',
+      conversationId: existing.id,
+      role: 'assistant',
+      content: 'Unique returning turn reply',
+      steps: [],
+      citations: [],
+      epistemicStatus: 'reported',
+      createdAt: new Date().toISOString(),
+    };
+    let turnResolved = false;
+    let resolveSend!: (resp: HarnessRunResponseDto) => void;
+    vi.spyOn(desktopBridge, 'getConversationMessages').mockImplementation(async (convoId) => {
+      if (convoId !== existing.id) return [];
+      return turnResolved ? [...priorMsgs, turnUserMsg, turnAssistantMsg] : [...priorMsgs];
+    });
+    vi.spyOn(desktopBridge, 'sendHarnessMessage').mockImplementation(
+      () =>
+        new Promise<HarnessRunResponseDto>((resolve) => {
+          resolveSend = resolve;
+        }),
+    );
+
+    render(<WorkspaceShell />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: existing.title })).toBeInTheDocument();
+    });
+
+    const input = screen.getByRole('textbox', { name: /Investigative objective/i });
+    await user.type(input, 'Unique returning turn prompt');
+    await user.click(screen.getByRole('button', { name: /^Run$/i }));
+
+    await user.click(screen.getByRole('button', { name: /^New chat$/i }));
+    await user.click(screen.getByRole('button', { name: existing.title }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: existing.title })).toHaveClass('font-medium');
+    });
+
+    turnResolved = true;
+    resolveSend({
+      userMessage: turnUserMsg,
+      assistantMessage: turnAssistantMsg,
+      openedArtifacts: [],
+      providerUsed: 'preview-local',
+      policyBlockedExternal: false,
+    });
+
+    await waitFor(() => {
+      expect(screen.getAllByText('Unique returning turn prompt')).toHaveLength(1);
+      expect(screen.getAllByText('Unique returning turn reply')).toHaveLength(1);
+    });
   });
 });

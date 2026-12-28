@@ -29,6 +29,12 @@ import { ConversationPane } from './conversation-pane';
 import { SectionsPanel } from './sections-panel';
 import { type WorkspaceSection, WorkspaceSidebar } from './workspace-sidebar';
 
+function mergeMessages(curr: ChatMessageDto[], incoming: ChatMessageDto[]): ChatMessageDto[] {
+  const seen = new Set(curr.map((m) => m.id));
+  const extra = incoming.filter((m) => !seen.has(m.id));
+  return extra.length > 0 ? [...curr, ...extra] : curr;
+}
+
 /**
  * Primary Investigate desktop workspace: Conversational AI Harness +
  * Dynamic Artifact Runtime styled with DESIGN.md Paper console tokens.
@@ -373,8 +379,24 @@ export function WorkspaceShell(): React.JSX.Element {
         },
       );
       if (gen !== caseGenRef.current) return;
-      if (convoGen === convoGenRef.current && activeConvoIdRef.current === convoId) {
-        setMessages((curr) => [...curr, resp.userMessage, resp.assistantMessage]);
+      if (activeConvoIdRef.current === convoId) {
+        const turnMsgs = [resp.userMessage, resp.assistantMessage];
+        setMessages((curr) => mergeMessages(curr, turnMsgs));
+        if (convoGen !== convoGenRef.current) {
+          const reloadGen = ++convoGenRef.current;
+          try {
+            const latest = await desktopBridge.getConversationMessages(convoId);
+            if (
+              gen === caseGenRef.current &&
+              reloadGen === convoGenRef.current &&
+              activeConvoIdRef.current === convoId
+            ) {
+              setMessages(mergeMessages(latest, turnMsgs));
+            }
+          } catch {
+            // Turn messages were already merged into the active conversation view.
+          }
+        }
       }
       upsertArtifacts(resp.openedArtifacts);
       setAttachedIds([]);

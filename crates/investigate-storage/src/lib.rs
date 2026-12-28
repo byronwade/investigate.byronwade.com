@@ -1746,4 +1746,149 @@ mod tests {
             "ev-mark-rec"
         );
     }
+
+    #[test]
+    fn failed_rollback_should_preserve_marker_and_recover_correct_numbered_backup() {
+        use chrono::Utc;
+        use investigate_core::{
+            CustodyState, EvidenceItem, MediaKind, OcrDocumentResult, OcrPageResult, OcrStatus,
+            SensitivityLevel,
+        };
+        use std::collections::BTreeSet;
+        use tantivy::schema::{Schema, STORED, STRING, TEXT};
+        use tantivy::{doc, Index};
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(&dir.path().join("investigate.sqlite3")).unwrap();
+        let now = Utc::now();
+        db.insert_evidence(&EvidenceItem {
+            id: "ev-rb-1".to_string(),
+            case_id: "case-northridge-demo".to_string(),
+            original_filename: "rb.pdf".to_string(),
+            mime_type: "application/pdf".to_string(),
+            byte_size: 100,
+            blake3_hex: "f".repeat(64),
+            sha256_hex: "f".repeat(64),
+            vault_rel_path: "originals/ev-rb-1/rb.pdf".to_string(),
+            media_kind: MediaKind::Pdf,
+            sensitivity: SensitivityLevel::Confidential,
+            custody_state: CustodyState::Sealed,
+            collected_at: now,
+            collected_by: "det-1".to_string(),
+            source_attribution: "test".to_string(),
+            metadata_json: serde_json::json!({}),
+            perceptual_hash: None,
+            ocr_status: OcrStatus::Completed,
+            is_synthetic_demo: true,
+            created_at: now,
+        })
+        .unwrap();
+        db.save_ocr_result(&OcrDocumentResult {
+            evidence_id: "ev-rb-1".to_string(),
+            case_id: "case-northridge-demo".to_string(),
+            engine: "test".to_string(),
+            total_duration_ms: 1,
+            page_count: 1,
+            word_count: 3,
+            pages: vec![OcrPageResult {
+                page_number: 1,
+                width: 100,
+                height: 100,
+                engine: "test".to_string(),
+                extraction_method: "embedded".to_string(),
+                duration_ms: 1,
+                text_angle_deg: None,
+                full_text: "Recovered ROLLBACK-99 record".to_string(),
+                lines: Vec::new(),
+            }],
+            completed_at: now,
+        })
+        .unwrap();
+
+        let write_legacy_doc = |path: &Path, doc_id: &str, ev_id: Option<&str>| {
+            fs::create_dir_all(path).unwrap();
+            let mut s = Schema::builder();
+            let f_id = s.add_text_field("doc_id", STRING | STORED);
+            let f_ev = s.add_text_field("evidence_id", STRING | STORED);
+            let f_pg = s.add_u64_field("page_number", STORED);
+            let f_b = s.add_text_field("body", TEXT | STORED);
+            let leg = Index::create_in_dir(path, s.build()).unwrap();
+            let mut w = leg.writer(16_000_000).unwrap();
+            if let Some(ev) = ev_id {
+                w.add_document(doc!(f_id => doc_id, f_ev => ev, f_pg => 1_u64, f_b => "legacy"))
+                    .unwrap();
+            } else {
+                w.add_document(doc!(f_id => doc_id, f_b => "legacy"))
+                    .unwrap();
+            }
+            w.commit().unwrap();
+            drop(w);
+            drop(leg);
+        };
+
+        let bak0 = dir.path().join("tantivy_index.legacy-bak");
+        write_legacy_doc(&bak0, "old-0", None);
+        fs::write(bak0.join("sentinel0.txt"), "keep-0").unwrap();
+        let bak2 = dir.path().join("tantivy_index.legacy-bak.2");
+        write_legacy_doc(&bak2, "old-2", None);
+        fs::write(bak2.join("sentinel2.txt"), "keep-2").unwrap();
+
+        let idx_dir = dir.path().join("tantivy_index");
+        write_legacy_doc(&idx_dir, "ev-rb-1:p1", Some("ev-rb-1"));
+        let staging_dir = dir.path().join("tantivy_index.migrating");
+        fs::create_dir_all(&staging_dir).unwrap();
+        let target_bak_1 = dir.path().join("tantivy_index.legacy-bak.1");
+        let marker = dir.path().join("tantivy_index.migrating.backup");
+
+        let mut call_idx = 0_usize;
+        let res = SearchIndex::swap_migrated_index_with(
+            &idx_dir,
+            &staging_dir,
+            &target_bak_1,
+            &marker,
+            |from, to| {
+                call_idx += 1;
+                match call_idx {
+                    1 => fs::rename(from, to),
+                    2 => Err(std::io::Error::other("simulated promotion failure")),
+                    _ => Err(std::io::Error::other("simulated rollback failure")),
+                }
+            },
+        );
+        assert!(res.is_err());
+        assert_eq!(call_idx, 3);
+        assert_eq!(
+            fs::read_to_string(&marker).unwrap(),
+            "tantivy_index.legacy-bak.1"
+        );
+        assert!(!idx_dir.exists());
+        assert!(target_bak_1.exists());
+        assert!(!staging_dir.exists());
+
+        let recovered = SearchIndex::open_with_db_migration(&idx_dir, &db).unwrap();
+        assert!(!marker.exists());
+        assert_eq!(
+            fs::read_to_string(bak0.join("sentinel0.txt")).unwrap(),
+            "keep-0"
+        );
+        assert_eq!(
+            fs::read_to_string(bak2.join("sentinel2.txt")).unwrap(),
+            "keep-2"
+        );
+        assert!(!target_bak_1.exists());
+        let filter = SearchAuthFilter {
+            authorized_case_ids: BTreeSet::from(["case-northridge-demo".to_string()]),
+            max_sensitivity_rank: SensitivityLevel::Restricted.rank(),
+            allow_court_sealed: false,
+            required_policy_epoch: Some(recovered.policy_epoch()),
+        };
+        assert_eq!(
+            recovered
+                .search_authorized(&filter, "ROLLBACK-99", 5)
+                .unwrap()
+                .hits[0]
+                .evidence_id,
+            "ev-rb-1"
+        );
+    }
 }

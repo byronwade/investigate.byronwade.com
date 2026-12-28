@@ -815,6 +815,72 @@ mod tests {
             &excerpts,
         );
         assert!(tab_next_sentence.all_verified);
+
+        let grouped_int_trailing_comma_bad =
+            verify_citations_against_excerpts("[ev-a] billed $9,000,[ev-b] disputed.", &excerpts);
+        assert!(!grouped_int_trailing_comma_bad.all_verified);
+        assert!(grouped_int_trailing_comma_bad
+            .unverified_numbers
+            .iter()
+            .any(|n| n == "9000"));
+
+        let multi_group_trailing_comma_bad = verify_citations_against_excerpts(
+            "[ev-a] billed $1,000,000,[ev-b] disputed.",
+            &excerpts,
+        );
+        assert!(!multi_group_trailing_comma_bad.all_verified);
+        assert!(multi_group_trailing_comma_bad
+            .unverified_numbers
+            .iter()
+            .any(|n| n == "1000000"));
+
+        let grouped_int_trailing_comma_valid = verify_citations_against_excerpts(
+            "[ev-a] billed $1,000,disputed by [ev-b].",
+            &excerpts,
+        );
+        assert!(grouped_int_trailing_comma_valid.all_verified);
+
+        let three_excerpts = vec![
+            EvidenceExcerpt {
+                evidence_id: "ev-a".to_string(),
+                label: "doc_a.pdf".to_string(),
+                sensitivity: SensitivityLevel::Internal,
+                content: "Invoice A total due $1,000.00.".to_string(),
+            },
+            EvidenceExcerpt {
+                evidence_id: "ev-b".to_string(),
+                label: "doc_b.pdf".to_string(),
+                sensitivity: SensitivityLevel::Internal,
+                content: "Invoice B total due $2,000.00.".to_string(),
+            },
+            EvidenceExcerpt {
+                evidence_id: "ev-c".to_string(),
+                label: "doc_c.pdf".to_string(),
+                sensitivity: SensitivityLevel::Internal,
+                content: "Invoice C total due $9,000.00.".to_string(),
+            },
+        ];
+        let nbsp_three_joint = verify_citations_against_excerpts(
+            "$9,000.00 [ev-a], [ev-b] and\u{00a0}[ev-c].",
+            &three_excerpts,
+        );
+        assert!(nbsp_three_joint.all_verified);
+
+        let oxford_nbsp_three_joint = verify_citations_against_excerpts(
+            "$9,000.00 [ev-a], [ev-b], and\u{00a0}[ev-c].",
+            &three_excerpts,
+        );
+        assert!(oxford_nbsp_three_joint.all_verified);
+
+        let comma_and_separate_clause_bad = verify_citations_against_excerpts(
+            "While A disputed the fee [ev-a], and [ev-b] billed $1,000.00.",
+            &three_excerpts,
+        );
+        assert!(!comma_and_separate_clause_bad.all_verified);
+        assert!(comma_and_separate_clause_bad
+            .unverified_numbers
+            .iter()
+            .any(|n| n == "1000"));
     }
 
     #[tokio::test]

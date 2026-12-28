@@ -676,6 +676,39 @@ impl SearchIndex {
         (doc_count, doc_ids, evidence_ids)
     }
 
+    pub(crate) fn swap_migrated_index_with<F>(
+        dir: &Path,
+        staging_dir: &Path,
+        target_backup_dir: &Path,
+        active_backup_marker: &Path,
+        mut rename_fn: F,
+    ) -> CoreResult<()>
+    where
+        F: FnMut(&Path, &Path) -> std::io::Result<()>,
+    {
+        let target_backup_name = target_backup_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| CoreError::Internal("invalid backup dir name".to_string()))?;
+        fs::write(active_backup_marker, target_backup_name)?;
+        if let Err(backup_err) = rename_fn(dir, target_backup_dir) {
+            if dir.join("meta.json").exists() {
+                let _ = fs::remove_file(active_backup_marker);
+            }
+            let _ = fs::remove_dir_all(staging_dir);
+            return Err(CoreError::Io(backup_err));
+        }
+        if let Err(swap_err) = rename_fn(staging_dir, dir) {
+            if rename_fn(target_backup_dir, dir).is_ok() && dir.join("meta.json").exists() {
+                let _ = fs::remove_file(active_backup_marker);
+            }
+            let _ = fs::remove_dir_all(staging_dir);
+            return Err(CoreError::Io(swap_err));
+        }
+        let _ = fs::remove_file(active_backup_marker);
+        Ok(())
+    }
+
     fn resolve_active_backup_dir(
         dir: &Path,
         dir_name: &str,
@@ -932,23 +965,13 @@ impl SearchIndex {
                 } else {
                     backup_dir.clone()
                 };
-                let target_backup_name = target_backup_dir
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .ok_or_else(|| CoreError::Internal("invalid backup dir name".to_string()))?;
-                fs::write(&active_backup_marker, target_backup_name)?;
-                if let Err(backup_err) = fs::rename(dir, &target_backup_dir) {
-                    let _ = fs::remove_file(&active_backup_marker);
-                    let _ = fs::remove_dir_all(&staging_dir);
-                    return Err(CoreError::Io(backup_err));
-                }
-                if let Err(swap_err) = fs::rename(&staging_dir, dir) {
-                    let _ = fs::rename(&target_backup_dir, dir);
-                    let _ = fs::remove_file(&active_backup_marker);
-                    let _ = fs::remove_dir_all(&staging_dir);
-                    return Err(CoreError::Io(swap_err));
-                }
-                let _ = fs::remove_file(&active_backup_marker);
+                Self::swap_migrated_index_with(
+                    dir,
+                    &staging_dir,
+                    &target_backup_dir,
+                    &active_backup_marker,
+                    |from, to| fs::rename(from, to),
+                )?;
                 let reopened = Index::open_in_dir(dir)
                     .map_err(|e| CoreError::Internal(format!("tantivy reopened: {e}")))?;
                 // Only discard this migration's backup when every live legacy doc mapped and survived.

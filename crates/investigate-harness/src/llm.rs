@@ -221,9 +221,8 @@ fn right_has_non_citation_content(segment: &str) -> bool {
             s = rest.trim_start();
             continue;
         }
-        let lower: String = s.chars().take(4).collect::<String>().to_ascii_lowercase();
-        if lower.starts_with("and ") {
-            s = s[4..].trim_start();
+        if let Some(kw_len) = match_conjunction_after(s, &["and"]) {
+            s = s[kw_len..].trim_start();
             continue;
         }
         break;
@@ -239,7 +238,10 @@ fn is_citation_only_prefix(left: &str) -> bool {
     let before = left[..first_open]
         .trim()
         .trim_matches(|c: char| !c.is_alphanumeric() && !c.is_whitespace())
-        .to_ascii_lowercase();
+        .to_ascii_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     let allowed = [
         "",
         "per",
@@ -267,26 +269,51 @@ fn is_joint_citation_boundary(left: &str, right: &str) -> bool {
         && (is_citation_only_prefix(left) || !right_has_non_citation_content(right))
 }
 
-fn is_valid_thousands_grouped_number(token: &str) -> bool {
-    let trimmed = token
-        .trim_matches(|c: char| {
-            !c.is_ascii_alphanumeric() && c != '$' && c != '-' && c != '.' && c != ','
-        })
-        .trim_end_matches(['.', ',']);
-    if trimmed.is_empty() {
+fn is_valid_thousands_grouped_number_at(token: &str, rel_comma: usize) -> bool {
+    if token.as_bytes().get(rel_comma) != Some(&b',') {
         return false;
     }
-    let body = trimmed.strip_prefix('$').unwrap_or(trimmed);
-    let (int_part, frac_part) = match body.split_once('.') {
-        Some((i, f)) => (i, Some(f)),
-        None => (body, None),
+    let mut trim_start = 0_usize;
+    for (idx, ch) in token.char_indices() {
+        if !ch.is_ascii_alphanumeric() && ch != '$' && ch != '-' && ch != '.' && ch != ',' {
+            trim_start = idx + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    let mut trim_end = token.len();
+    for (idx, ch) in token.char_indices().rev() {
+        if (!ch.is_ascii_alphanumeric() && ch != '$' && ch != '-' && ch != '.' && ch != ',')
+            || ch == '.'
+            || ch == ','
+        {
+            trim_end = idx;
+        } else {
+            break;
+        }
+    }
+    if trim_start >= trim_end {
+        return false;
+    }
+    let body_start = if token.as_bytes()[trim_start] == b'$' {
+        trim_start + 1
+    } else {
+        trim_start
     };
+    let body = &token[body_start..trim_end];
+    let (int_end, frac_part) = match body.split_once('.') {
+        Some((i, f)) => (body_start + i.len(), Some(f)),
+        None => (trim_end, None),
+    };
+    if rel_comma <= body_start || rel_comma >= int_end {
+        return false;
+    }
     if let Some(frac) = frac_part {
         if frac.is_empty() || !frac.bytes().all(|b| b.is_ascii_digit()) {
             return false;
         }
     }
-    let parts: Vec<&str> = int_part.split(',').collect();
+    let parts: Vec<&str> = token[body_start..int_end].split(',').collect();
     if parts.len() < 2 {
         return false;
     }
@@ -304,9 +331,19 @@ fn is_valid_thousands_grouped_number(token: &str) -> bool {
 }
 
 fn is_numeric_comma_at(line: &str, comma_idx: usize) -> bool {
+    let bytes = line.as_bytes();
+    if comma_idx == 0
+        || !bytes[comma_idx - 1].is_ascii_digit()
+        || !bytes.get(comma_idx + 1).is_some_and(u8::is_ascii_digit)
+    {
+        return false;
+    }
     let mut left = comma_idx;
     for (idx, ch) in line[..comma_idx].char_indices().rev() {
-        if ch.is_whitespace() || matches!(ch, '[' | ']' | '(' | ')' | ';' | '.') {
+        if ch.is_whitespace()
+            || matches!(ch, '[' | ']' | '(' | ')' | ';' | '.')
+            || (ch == ',' && (idx == 0 || !bytes[idx - 1].is_ascii_digit()))
+        {
             break;
         }
         left = idx;
@@ -317,18 +354,19 @@ fn is_numeric_comma_at(line: &str, comma_idx: usize) -> bool {
     let mut right = comma_idx + 1;
     let mut seen_dot = false;
     for (rel_idx, ch) in line[comma_idx + 1..].char_indices() {
+        let abs_next = comma_idx + 1 + rel_idx + ch.len_utf8();
         if ch.is_whitespace()
             || matches!(ch, '[' | ']' | '(' | ')' | ';')
-            || (seen_dot && ch == ',')
+            || (ch == ',' && (seen_dot || !bytes.get(abs_next).is_some_and(u8::is_ascii_digit)))
         {
             break;
         }
         if ch == '.' {
             seen_dot = true;
         }
-        right = comma_idx + 1 + rel_idx + ch.len_utf8();
+        right = abs_next;
     }
-    is_valid_thousands_grouped_number(&line[left..right])
+    is_valid_thousands_grouped_number_at(&line[left..right], comma_idx - left)
 }
 
 fn match_conjunction_after(text: &str, keywords: &[&str]) -> Option<usize> {
@@ -428,7 +466,15 @@ fn split_into_clauses(text: &str) -> Vec<&str> {
                     if let Some(kw_len) =
                         match_conjunction_after(&after_comma[ws_len..], &comma_conjunctions)
                     {
+                        let is_and = after_comma[ws_len..]
+                            .get(..3)
+                            .is_some_and(|w| w.eq_ignore_ascii_case("and"));
                         let seg = line[start..i].trim();
+                        let right = line[next_i + ws_len + kw_len..].trim_start();
+                        if is_and && is_joint_citation_boundary(seg, right) {
+                            i = next_i + ws_len + kw_len;
+                            continue;
+                        }
                         if !seg.is_empty() {
                             clauses.push(seg);
                         }
@@ -567,7 +613,11 @@ fn find_citation_groups(clause: &str, allowed_lower: &BTreeSet<String>) -> Vec<C
             if (between
                 .chars()
                 .all(|c| c.is_whitespace() || c == ',' || c == '/')
-                || between.trim().eq_ignore_ascii_case("and"))
+                || between
+                    .trim()
+                    .trim_start_matches([',', '/'])
+                    .trim()
+                    .eq_ignore_ascii_case("and"))
                 && is_joint_citation_boundary(clause[..prev.end].trim(), clause[start..].trim())
             {
                 prev.end = end;
