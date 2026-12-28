@@ -44,11 +44,10 @@ export function PlanPage({ caseId }: { caseId: string }): React.JSX.Element | nu
     <ConsolePage loose>
       <PageHeader
         title={model.title}
-        hideTitleOnMobile
         description={model.description}
         meta={
           <span className="inline-flex items-center gap-2">
-            <Path aria-hidden="true" weight="duotone" className="size-3.5" />
+            <Path aria-hidden="true" weight="regular" className="size-3.5" />
             {model.hypotheses.length} hypotheses · {steps.length} steps
           </span>
         }
@@ -86,7 +85,7 @@ export function PlanPage({ caseId }: { caseId: string }): React.JSX.Element | nu
                     <StatusDot tone={hypothesis.tone} />
                     <span className="console-meta">{hypothesis.code}</span>
                   </div>
-                  <h3 className="text-[14px] font-semibold text-[var(--console-ink)]">
+                  <h3 className="text-[14px] font-medium text-[var(--console-ink)]">
                     {hypothesis.title}
                   </h3>
                 </div>

@@ -1,13 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import {
-  DEFAULT_CASE_ID,
-  getCase,
-  getOverview,
-  listEvidence,
-  listLeads,
-  listPeople,
-  listTimeline,
-} from './getters';
+import { DEFAULT_CASE_ID } from './case-id';
+import { getCase, getOverview, listEvidence, listLeads, listPeople, listTimeline } from './getters';
 
 describe('console case getters', () => {
   it('returns the default Northridge case', () => {

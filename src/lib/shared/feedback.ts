@@ -1,16 +1,20 @@
-import { z } from 'zod';
+import * as z from 'zod/mini';
 
 export const feedbackSchema = z.object({
   name: z
     .string()
-    .trim()
-    .min(2, 'Name must be at least 2 characters')
-    .max(80, 'Name must be 80 characters or fewer'),
+    .check(
+      z.trim(),
+      z.minLength(2, 'Name must be at least 2 characters'),
+      z.maxLength(80, 'Name must be 80 characters or fewer'),
+    ),
   message: z
     .string()
-    .trim()
-    .min(10, 'Message must be at least 10 characters')
-    .max(500, 'Message must be 500 characters or fewer'),
+    .check(
+      z.trim(),
+      z.minLength(10, 'Message must be at least 10 characters'),
+      z.maxLength(500, 'Message must be 500 characters or fewer'),
+    ),
 });
 
 export type FeedbackInput = z.infer<typeof feedbackSchema>;

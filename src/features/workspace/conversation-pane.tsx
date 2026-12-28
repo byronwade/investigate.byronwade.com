@@ -12,12 +12,12 @@ import { useState } from 'react';
 import { Badge } from '#/components/ui/badge';
 import { Button } from '#/components/ui/button';
 import { ScrollArea } from '#/components/ui/scroll-area';
-import {
-  type CaseRecordDto,
-  type ChatMessageDto,
-  type EvidenceItemDto,
-  epistemicLabel,
-  type ProgressEventDto,
+import { epistemicLabel } from '#/lib/shared/harness-display';
+import type {
+  CaseRecordDto,
+  ChatMessageDto,
+  EvidenceItemDto,
+  ProgressEventDto,
 } from '#/lib/shared/harness-types';
 
 const QUICK_PROMPTS = [
@@ -81,7 +81,7 @@ export function ConversationPane({
       </header>
 
       <ScrollArea className="min-h-0 flex-1 px-4 py-5">
-        <div className="mx-auto max-w-2xl space-y-6">
+        <div className="mx-auto max-w-2xl space-y-6 wrap-anywhere">
           {messages.map((msg) => {
             const isUser = msg.role === 'user';
             return (
@@ -147,7 +147,7 @@ export function ConversationPane({
                           key={cid}
                           type="button"
                           onClick={() => onOpenEvidenceCitation(cid)}
-                          className="console-filter font-[family-name:var(--console-font-mono)] text-[11px]"
+                          className="console-filter workspace-prompt font-[family-name:var(--console-font-mono)] text-[11px]"
                         >
                           {ev?.originalFilename ?? cid.slice(0, 10)}
                         </button>
@@ -203,7 +203,7 @@ export function ConversationPane({
                     onClick={() => {
                       void onSend(q);
                     }}
-                    className="console-filter text-left"
+                    className="console-filter workspace-prompt"
                   >
                     {q}
                   </button>
@@ -223,7 +223,7 @@ export function ConversationPane({
                 return (
                   <span
                     key={id}
-                    className="inline-flex items-center gap-1 rounded-md border border-[var(--console-hairline)] bg-[var(--console-strip)] px-2 py-0.5 font-[family-name:var(--console-font-mono)] text-[11px]"
+                    className="inline-flex max-w-full items-center gap-1 rounded-md wrap-anywhere border border-[var(--console-hairline)] bg-[var(--console-strip)] px-2 py-0.5 font-[family-name:var(--console-font-mono)] text-[11px]"
                   >
                     {ev?.originalFilename ?? id.slice(0, 8)}
                     <button
@@ -267,7 +267,7 @@ export function ConversationPane({
               }}
               placeholder="Describe the investigative objective — tools, OCR, hashing & artifacts open automatically…"
               aria-label="Investigative objective"
-              className="max-h-40 min-h-[42px] flex-1 resize-none bg-transparent py-2 text-[14px] text-[var(--console-ink)] placeholder:text-[var(--console-muted)] focus:outline-none"
+              className="max-h-40 min-h-[42px] min-w-0 flex-1 resize-none bg-transparent py-2 text-[14px] text-[var(--console-ink)] placeholder:text-[var(--console-muted)] focus:outline-none"
             />
             <Button
               type="submit"

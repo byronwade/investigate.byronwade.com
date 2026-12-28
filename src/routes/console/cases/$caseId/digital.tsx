@@ -1,23 +1,14 @@
 import { createFileRoute, notFound } from '@tanstack/react-router';
-
-import { getCase, getDigitalEvidence } from '#/features/console/data';
+import { getDigitalEvidence } from '#/features/console/data/agency-getters';
+import { casePageTitle } from '#/features/console/data/case-page-title';
 import { DigitalPage } from '#/features/console/pages/digital-page';
+import { consoleHead } from '#/features/console/route-meta';
 
 export const Route = createFileRoute('/console/cases/$caseId/digital')({
   component: Page,
-  head: ({ params }) => {
-    const caseRecord = getCase(params.caseId);
-    const model = getDigitalEvidence(params.caseId);
-    return {
-      meta: [
-        {
-          title: caseRecord
-            ? `${model?.title ?? 'Digital'} · ${caseRecord.title} · Investigation Console`
-            : 'Digital · Investigation Console',
-        },
-      ],
-    };
-  },
+  loader: ({ params }) =>
+    casePageTitle(params.caseId, getDigitalEvidence(params.caseId)?.title ?? 'Digital'),
+  head: consoleHead,
 });
 
 function Page() {

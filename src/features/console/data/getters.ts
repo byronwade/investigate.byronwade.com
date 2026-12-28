@@ -1,5 +1,5 @@
+import { DEFAULT_CASE_ID } from './case-id';
 import {
-  NORTHRIDGE_CASE_ID,
   northridgeCase,
   northridgeEvidence,
   northridgeLeads,
@@ -17,10 +17,8 @@ import type {
   TimelineEventRecord,
 } from './types';
 
-export const DEFAULT_CASE_ID = NORTHRIDGE_CASE_ID;
-
 export function getCase(caseId: CaseId): CaseRecord | null {
-  if (caseId === NORTHRIDGE_CASE_ID) {
+  if (caseId === DEFAULT_CASE_ID) {
     return northridgeCase;
   }
   return null;
@@ -28,6 +26,10 @@ export function getCase(caseId: CaseId): CaseRecord | null {
 
 export function listPeople(caseId: CaseId): PersonRecord[] {
   return northridgePeople.filter((person) => person.caseId === caseId);
+}
+
+export function getPerson(caseId: CaseId, personId: string): PersonRecord | null {
+  return listPeople(caseId).find((person) => person.id === personId) ?? null;
 }
 
 export function listEvidence(caseId: CaseId): EvidenceRecord[] {
@@ -43,7 +45,7 @@ export function listTimeline(caseId: CaseId): TimelineEventRecord[] {
 }
 
 export function getOverview(caseId: CaseId): OverviewModel | null {
-  if (caseId === NORTHRIDGE_CASE_ID) {
+  if (caseId === DEFAULT_CASE_ID) {
     return northridgeOverview;
   }
   return null;

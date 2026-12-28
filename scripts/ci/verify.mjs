@@ -1,47 +1,30 @@
 #!/usr/bin/env node
-import { spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { verify } from './verification-plan.mjs';
 
-const steps = [
-  ['pnpm', ['format:check']],
-  ['pnpm', ['check']],
-  ['pnpm', ['typecheck']],
-  ['pnpm', ['test:coverage']],
-  ['pnpm', ['knip']],
-  // Exclude generated route tree: it participates in TanStack Router's intentional graph.
-  [
-    'pnpm',
-    [
-      'exec',
-      'madge',
-      '--circular',
-      '--extensions',
-      'ts,tsx',
-      '--exclude',
-      'routeTree\\.gen\\.ts',
-      'src',
-    ],
-  ],
-  ['pnpm', ['build']],
-  ['pnpm', ['bundle:report']],
-  ['pnpm', ['perf']],
-  ['pnpm', ['test:e2e:smoke']],
-  ['pnpm', ['test:a11y']],
-];
+function secondsSince(start) {
+  return ((performance.now() - start) / 1000).toFixed(1);
+}
 
-function run(command, args) {
-  console.info(`\n==> ${command} ${args.join(' ')}`);
-  const result = spawnSync(command, args, {
+async function run(...args) {
+  const command = `pnpm ${args.join(' ')}`;
+  console.info(`\n==> ${command}`);
+  const start = performance.now();
+  const child = spawn('pnpm', args, {
     stdio: 'inherit',
+    env: { ...process.env, E2E_PREBUILT: '1' },
     shell: process.platform === 'win32',
   });
-  if (result.status !== 0) {
-    console.error(`\nVerification failed: ${command} ${args.join(' ')}`);
-    process.exit(result.status ?? 1);
+  const [code, signal] = await once(child, 'close');
+  if (code !== 0) {
+    throw new Error(
+      `Verification failed after ${secondsSince(start)}s: ${command} (${signal ?? code})`,
+    );
   }
+  console.info(`Passed in ${secondsSince(start)}s: ${command}`);
 }
 
-console.info('Running full local verification pipeline');
-for (const [command, args] of steps) {
-  run(command, args);
-}
-console.info('\nAll verification steps passed.');
+const start = performance.now();
+await verify(process.argv.slice(2), run, { parallel: process.env.GITHUB_ACTIONS === 'true' });
+console.info(`\nAll verification steps passed in ${secondsSince(start)}s.`);

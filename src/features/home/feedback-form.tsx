@@ -1,5 +1,6 @@
+import { useHydrated } from '@tanstack/react-router';
 import { type FormEvent, useState } from 'react';
-import { Button } from '#/components/ui/marketing-button';
+import { ActionButton } from '#/components/ui/action-button';
 import { type FeedbackFieldErrors, validateFeedback } from '#/lib/shared/feedback';
 
 type SubmitState =
@@ -16,12 +17,14 @@ type FeedbackFormProps = {
 };
 
 export function FeedbackForm({ onSubmitFeedback }: FeedbackFormProps) {
+  const hydrated = useHydrated();
   const [name, setName] = useState('');
   const [message, setMessage] = useState('');
   const [state, setState] = useState<SubmitState>({ status: 'idle' });
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (state.status === 'submitting') return;
 
     const validated = validateFeedback({ name, message });
     if (!validated.success) {
@@ -54,29 +57,34 @@ export function FeedbackForm({ onSubmitFeedback }: FeedbackFormProps) {
   const fieldErrors = state.status === 'error' ? state.fieldErrors : undefined;
 
   return (
-    <form className="surface flex flex-col gap-4 p-6" onSubmit={handleSubmit} noValidate>
+    <form
+      className="flex min-w-0 flex-col gap-5"
+      onSubmit={handleSubmit}
+      noValidate
+      aria-busy={state.status === 'submitting'}
+    >
       <div>
-        <h2 className="font-[family-name:var(--font-display)] text-2xl">
-          Share foundation feedback
-        </h2>
-        <p className="mt-1 text-[var(--color-fg-muted)]">
-          Demonstrates accessible validation without external services.
+        <h2 className="site-subtitle">Share feedback</h2>
+        <p className="mt-4 text-sm leading-relaxed text-muted-foreground">
+          The server checks this demo form without saving your message or forwarding it to a team.
         </p>
       </div>
 
       <div className="flex flex-col gap-2">
-        <label htmlFor="feedback-name" className="text-sm font-semibold">
+        <label htmlFor="feedback-name" className="text-sm font-medium">
           Name
         </label>
         <input
           id="feedback-name"
           name="name"
+          disabled={!hydrated}
+          readOnly={state.status === 'submitting'}
           autoComplete="name"
           value={name}
           onChange={(event) => setName(event.target.value)}
           aria-invalid={Boolean(fieldErrors?.name)}
           aria-describedby={fieldErrors?.name ? 'feedback-name-error' : undefined}
-          className="h-11 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-bg-elevated)] px-3"
+          className="h-11 site-field px-3"
         />
         {fieldErrors?.name ? (
           <p id="feedback-name-error" role="alert" className="text-sm text-[var(--color-danger)]">
@@ -86,18 +94,20 @@ export function FeedbackForm({ onSubmitFeedback }: FeedbackFormProps) {
       </div>
 
       <div className="flex flex-col gap-2">
-        <label htmlFor="feedback-message" className="text-sm font-semibold">
+        <label htmlFor="feedback-message" className="text-sm font-medium">
           Message
         </label>
         <textarea
           id="feedback-message"
           name="message"
+          disabled={!hydrated}
+          readOnly={state.status === 'submitting'}
           rows={4}
           value={message}
           onChange={(event) => setMessage(event.target.value)}
           aria-invalid={Boolean(fieldErrors?.message)}
           aria-describedby={fieldErrors?.message ? 'feedback-message-error' : undefined}
-          className="rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-bg-elevated)] px-3 py-2"
+          className="site-field px-3 py-2"
         />
         {fieldErrors?.message ? (
           <p
@@ -123,9 +133,14 @@ export function FeedbackForm({ onSubmitFeedback }: FeedbackFormProps) {
       ) : null}
 
       <div>
-        <Button type="submit" disabled={state.status === 'submitting'}>
+        <ActionButton
+          type="submit"
+          className="commit min-w-40 disabled:cursor-wait disabled:opacity-70 max-sm:w-full"
+          aria-busy={state.status === 'submitting'}
+          disabled={state.status === 'submitting'}
+        >
           {state.status === 'submitting' ? 'Sending…' : 'Submit feedback'}
-        </Button>
+        </ActionButton>
       </div>
     </form>
   );

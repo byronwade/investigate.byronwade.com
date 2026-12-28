@@ -1,4 +1,4 @@
-import { createFileRoute, Outlet } from '@tanstack/react-router';
+import { createFileRoute, Outlet, useRouterState } from '@tanstack/react-router';
 import consoleCss from '#/features/console/styles/console.css?url';
 
 export const Route = createFileRoute('/console')({
@@ -6,38 +6,28 @@ export const Route = createFileRoute('/console')({
   head: () => ({
     meta: [
       { title: 'Investigation Console · Investigate' },
-      {
-        name: 'description',
-        content: 'AI-led investigation case platform — Paper design migration.',
-      },
-      { name: 'theme-color', content: '#111111' },
+      { name: 'description', content: 'Review cases, evidence and investigative decisions.' },
     ],
-    links: [
-      { rel: 'stylesheet', href: consoleCss },
-      {
-        rel: 'stylesheet',
-        href: 'https://cdn.jsdelivr.net/npm/geist@1.3.1/dist/fonts/geist-sans/style.css',
-      },
-      {
-        rel: 'stylesheet',
-        href: 'https://cdn.jsdelivr.net/npm/geist@1.3.1/dist/fonts/geist-mono/style.css',
-      },
-    ],
+    links: [{ rel: 'stylesheet', href: consoleCss }],
   }),
 });
 
 function ConsoleLayout() {
+  const isArchive = useRouterState({
+    select: ({ location }) =>
+      location.pathname === '/console/reference' ||
+      location.pathname.startsWith('/console/reference/'),
+  });
   return (
-    <div className="console-app" data-surface="console">
+    <div className="console-app" data-surface={isArchive ? 'paper' : 'console'}>
       <a
+        tabIndex={0}
         href="#console-main"
-        className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50 focus:rounded-md focus:bg-white focus:px-3 focus:py-2 focus:text-[#111111]"
+        className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50 focus:rounded-md focus:bg-[var(--console-ground)] focus:px-3 focus:py-2"
       >
         Skip to console content
       </a>
-      <div className="outline-none">
-        <Outlet />
-      </div>
+      <Outlet />
     </div>
   );
 }

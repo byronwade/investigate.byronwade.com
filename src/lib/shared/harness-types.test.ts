@@ -1,14 +1,16 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  aiProviderConfigSchema,
   DEFAULT_ENHANCEMENT_RECIPE,
-  enhancementRecipeSchema,
   epistemicLabel,
-  evidenceItemSchema,
   formatBytes,
-  normRectSchema,
   shortHash,
+} from './harness-display';
+import {
+  aiProviderConfigSchema,
+  enhancementRecipeSchema,
+  evidenceItemSchema,
+  normRectSchema,
 } from './harness-types';
 
 describe('harness-types', () => {

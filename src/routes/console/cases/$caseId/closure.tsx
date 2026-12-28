@@ -1,23 +1,14 @@
 import { createFileRoute, notFound } from '@tanstack/react-router';
-
-import { getCase, getClosure } from '#/features/console/data';
+import { getClosure } from '#/features/console/data/agency-getters';
+import { casePageTitle } from '#/features/console/data/case-page-title';
 import { ClosurePage } from '#/features/console/pages/closure-page';
+import { consoleHead } from '#/features/console/route-meta';
 
 export const Route = createFileRoute('/console/cases/$caseId/closure')({
   component: Page,
-  head: ({ params }) => {
-    const caseRecord = getCase(params.caseId);
-    const model = getClosure(params.caseId);
-    return {
-      meta: [
-        {
-          title: caseRecord
-            ? `${model?.title ?? 'Closure'} · ${caseRecord.title} · Investigation Console`
-            : 'Closure · Investigation Console',
-        },
-      ],
-    };
-  },
+  loader: ({ params }) =>
+    casePageTitle(params.caseId, getClosure(params.caseId)?.title ?? 'Closure'),
+  head: consoleHead,
 });
 
 function Page() {

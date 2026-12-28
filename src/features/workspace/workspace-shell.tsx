@@ -29,7 +29,7 @@ import { type WorkspaceSection, WorkspaceSidebar } from './workspace-sidebar';
 
 /**
  * Primary Investigate desktop workspace: Conversational AI Harness +
- * Dynamic Artifact Runtime styled with DESIGN.md Paper console tokens.
+ * Dynamic Artifact Runtime using the shared console tokens.
  */
 export function WorkspaceShell(): React.JSX.Element {
   const isNative = isTauriRuntime();
@@ -400,25 +400,41 @@ export function WorkspaceShell(): React.JSX.Element {
       className="flex h-dvh w-full flex-col overflow-hidden bg-[var(--console-ground)] text-[var(--console-ink)]"
     >
       <a
-        href="#console-main"
+        href={artifactFullscreen ? '#workspace-artifacts' : '#console-main'}
         className="sr-only focus:not-sr-only focus:absolute focus:left-2 focus:top-2 focus:z-50 focus:rounded focus:bg-[var(--console-ground)] focus:px-3 focus:py-1.5"
       >
         Skip to workspace
       </a>
 
       {/* Mobile top bar */}
-      <header className="flex h-[var(--console-topbar-height)] shrink-0 items-center justify-between border-b border-[var(--console-hairline)] px-3 lg:hidden">
+      <header className="flex h-[var(--console-topbar-height)] shrink-0 items-center justify-between border-b border-[var(--console-hairline)] px-3 xl:hidden">
         <Button
           type="button"
           variant="ghost"
           size="icon"
-          className="size-9"
+          className="size-9 lg:hidden"
           aria-label="Open navigation"
-          onClick={() => setMobileDrawerOpen(true)}
+          onClick={() => {
+            setArtifactFullscreen(false);
+            setMobileDrawerOpen(true);
+          }}
         >
           <List aria-hidden="true" className="size-5" />
         </Button>
-        <span className="truncate text-[13px] font-semibold">Investigate</span>
+        <span className="min-w-0 flex-1 truncate px-2 text-[13px] font-semibold">Investigate</span>
+        {artifacts.length > 0 || artifactFullscreen ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="console-action"
+            aria-controls="workspace-artifacts"
+            aria-expanded={artifactFullscreen}
+            onClick={() => setArtifactFullscreen((open) => !open)}
+          >
+            {artifactFullscreen ? 'Back to workspace' : 'Artifacts'}
+          </Button>
+        ) : null}
         <Button
           type="button"
           variant="ghost"
@@ -459,70 +475,71 @@ export function WorkspaceShell(): React.JSX.Element {
           </div>
         ) : null}
 
-        {/* Main conversational harness / section view */}
-        {!artifactFullscreen ? (
-          <main
-            id="console-main"
-            tabIndex={-1}
-            className="min-w-0 flex-1 overflow-hidden outline-none"
-          >
-            {section === 'chat' ? (
-              <ConversationPane
-                activeCase={activeCase}
-                messages={messages}
-                evidenceMap={evidenceMap}
-                attachedIds={attachedIds}
-                progress={progress}
-                busy={busy}
-                onAttachFiles={() => {
-                  void handleImportFiles();
-                }}
-                onRemoveAttachment={(id) =>
-                  setAttachedIds((curr) => curr.filter((entry) => entry !== id))
-                }
-                onSend={handleSend}
-                onCancel={handleCancel}
-                onOpenEvidenceCitation={(id) => {
-                  void handleOpenEvidenceArtifact(id);
-                }}
-              />
-            ) : (
-              <SectionsPanel
-                section={section}
-                activeCase={activeCase}
-                cases={cases}
-                subjects={subjects}
-                evidence={evidence}
-                artifacts={artifacts}
-                audit={audit}
-                systemStatus={systemStatus}
-                onCreateCase={handleCreateCase}
-                onCreateSubject={handleCreateSubject}
-                onImportFiles={() => {
-                  void handleImportFiles();
-                }}
-                onRunOcrAll={() => {
-                  void handleRunOcrAll();
-                }}
-                onOpenArtifact={(id) => {
-                  setActiveArtifactId(id);
-                  setSection('chat');
-                }}
-                onOpenEvidenceArtifact={(id) => {
-                  void handleOpenEvidenceArtifact(id);
-                }}
-                onVerifyIntegrity={() => {
-                  void handleVerifyIntegrity();
-                }}
-                onProviderUpdated={refreshSystem}
-                onStatus={showStatus}
-              />
-            )}
-          </main>
-        ) : null}
+        {/* Keep the draft and scroll position when the artifact fills the screen. */}
+        <main
+          hidden={artifactFullscreen}
+          id="console-main"
+          tabIndex={-1}
+          className="min-w-0 flex-1 overflow-hidden outline-none"
+        >
+          {section === 'chat' ? (
+            <ConversationPane
+              activeCase={activeCase}
+              messages={messages}
+              evidenceMap={evidenceMap}
+              attachedIds={attachedIds}
+              progress={progress}
+              busy={busy}
+              onAttachFiles={() => {
+                void handleImportFiles();
+              }}
+              onRemoveAttachment={(id) =>
+                setAttachedIds((curr) => curr.filter((entry) => entry !== id))
+              }
+              onSend={handleSend}
+              onCancel={handleCancel}
+              onOpenEvidenceCitation={(id) => {
+                void handleOpenEvidenceArtifact(id);
+              }}
+            />
+          ) : (
+            <SectionsPanel
+              section={section}
+              activeCase={activeCase}
+              cases={cases}
+              subjects={subjects}
+              evidence={evidence}
+              artifacts={artifacts}
+              audit={audit}
+              systemStatus={systemStatus}
+              onCreateCase={handleCreateCase}
+              onCreateSubject={handleCreateSubject}
+              onImportFiles={() => {
+                void handleImportFiles();
+              }}
+              onRunOcrAll={() => {
+                void handleRunOcrAll();
+              }}
+              onOpenArtifact={(id) => {
+                setActiveArtifactId(id);
+                setSection('chat');
+              }}
+              onOpenEvidenceArtifact={(id) => {
+                void handleOpenEvidenceArtifact(id);
+              }}
+              onVerifyIntegrity={() => {
+                void handleVerifyIntegrity();
+              }}
+              onProviderUpdated={refreshSystem}
+              onStatus={showStatus}
+            />
+          )}
+        </main>
 
         {/* Persistent Dynamic Artifact Runtime (split pane on desktop, full when toggled) */}
         <div
+          id="workspace-artifacts"
+          tabIndex={-1}
           className={
             artifactFullscreen
               ? 'min-w-0 flex-1'

@@ -1,8 +1,47 @@
 import { expect, test } from '@playwright/test';
 
+// Use a fresh Chromium context per route. Byte totals are stable across machines and load.
+const startupBudgets = [
+  { path: '/', kib: 450 },
+  { path: '/foundation', kib: 450 },
+  { path: '/console/command-center', kib: 600 },
+  { path: '/console/cases/northridge/overview', kib: 600 },
+];
+
+for (const { path, kib } of startupBudgets) {
+  test(`${path} hydrates within the startup budget without loading Paper or workspace chunks`, async ({
+    page,
+  }) => {
+    const response = await page.goto(path);
+    expect(response?.status()).toBe(200);
+    await expect(page.getByRole('button', { name: /Switch to .* theme/ })).toBeEnabled();
+    const startup = await page.evaluate(() => {
+      const resources = performance.getEntriesByType('resource');
+      let bytes = 0;
+      for (const entry of resources) {
+        if (
+          entry instanceof PerformanceResourceTiming &&
+          /\.m?js$/.test(new URL(entry.name).pathname)
+        ) {
+          bytes += entry.decodedBodySize;
+        }
+      }
+      return {
+        bytes,
+        deferred: resources
+          .filter((entry) => /\/assets\/(?:paper|workspace)\//.test(entry.name))
+          .map((entry) => entry.name),
+      };
+    });
+    expect(startup.deferred).toEqual([]);
+    expect(startup.bytes).toBeGreaterThan(0);
+    expect(startup.bytes).toBeLessThanOrEqual(kib * 1024);
+  });
+}
+
 test('application starts and home route renders', async ({ page }) => {
   await page.goto('/');
-  await expect(page.getByRole('heading', { level: 1 })).toContainText(/serious foundation/i);
+  await expect(page.getByRole('heading', { level: 1 })).toContainText(/See the whole case/i);
   await expect(page.getByRole('navigation', { name: 'Primary' })).toBeVisible();
 });
 
@@ -43,6 +82,10 @@ test('workspace conversational harness renders and opens dynamic artifact tabs',
   page,
 }) => {
   await page.goto('/workspace');
+  await expect(page.getByRole('region', { name: 'Dynamic artifact runtime' })).toHaveCSS(
+    'border-left-width',
+    '0px',
+  );
   await expect(page.getByRole('heading', { name: /Northridge Harbor/i })).toBeVisible();
   await expect(page.getByRole('tab', { name: /OCR · pier4_gate_manifest/i })).toBeVisible();
   await page

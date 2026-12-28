@@ -90,7 +90,7 @@ export function ArtifactRuntime({
   return (
     <section
       aria-label="Dynamic artifact runtime"
-      className="flex h-full min-h-0 flex-col border-l border-[var(--console-hairline)] bg-[var(--console-ground)]"
+      className="flex h-full min-h-0 flex-col bg-[var(--console-ground)]"
     >
       <div className="flex h-[var(--console-topbar-height)] shrink-0 items-center gap-1 border-b border-[var(--console-hairline)] px-2">
         <div

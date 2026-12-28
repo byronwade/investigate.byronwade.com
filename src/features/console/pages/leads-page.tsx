@@ -1,7 +1,10 @@
+import { CaretLeft } from '@phosphor-icons/react/dist/csr/CaretLeft';
+import { CaretRight } from '@phosphor-icons/react/dist/csr/CaretRight';
 import { Kanban } from '@phosphor-icons/react/dist/csr/Kanban';
 import type * as React from 'react';
 
-import { type LeadRecord, listLeads } from '#/features/console/data';
+import { listLeads } from '#/features/console/data/getters';
+import type { LeadRecord } from '#/features/console/data/types';
 import { ConsolePage } from '#/features/console/ui/console-page';
 import { PageHeader } from '#/features/console/ui/page-header';
 import { SectionHeader } from '#/features/console/ui/section-header';
@@ -15,29 +18,32 @@ const COLUMNS: { id: LeadRecord['column']; label: string }[] = [
 
 export function LeadsPage({ caseId }: { caseId: string }): React.JSX.Element {
   const leads = listLeads(caseId);
-  const byColumn = Object.fromEntries(
-    COLUMNS.map((column) => [column.id, leads.filter((lead) => lead.column === column.id)]),
-  ) as Record<LeadRecord['column'], LeadRecord[]>;
 
   return (
     <ConsolePage>
       <PageHeader
         title="Leads"
-        hideTitleOnMobile
         meta={
           <span className="inline-flex items-center gap-2 text-[13px] text-[var(--console-muted)]">
-            <Kanban aria-hidden="true" weight="duotone" className="size-3.5" />
+            <Kanban aria-hidden="true" weight="regular" className="size-3.5" />
             {leads.length} leads
           </span>
         }
       />
 
-      <div className="console-h-scroll -mx-1 flex snap-x snap-mandatory gap-3 overflow-x-auto px-1 pb-2 md:mx-0 md:grid md:snap-none md:grid-cols-2 md:overflow-visible md:px-0 xl:grid-cols-4">
-        {COLUMNS.map((column) => {
-          const columnLeads = byColumn[column.id];
+      <section
+        aria-label="Leads by status"
+        className="console-h-scroll -mx-1 flex snap-x snap-mandatory gap-3 overflow-x-auto px-1 pb-2 md:mx-0 md:grid md:snap-none md:grid-cols-2 md:overflow-visible md:px-0 xl:grid-cols-4"
+      >
+        {COLUMNS.map((column, index) => {
+          const previous = COLUMNS[index - 1];
+          const next = COLUMNS[index + 1];
+          const columnLeads = leads.filter((lead) => lead.column === column.id);
           return (
             <section
               key={column.id}
+              id={`column-${column.id}`}
+              tabIndex={-1}
               aria-labelledby={`leads-${column.id}`}
               className="w-[78%] shrink-0 snap-start space-y-2 md:w-auto md:min-w-0"
             >
@@ -46,6 +52,30 @@ export function LeadsPage({ caseId }: { caseId: string }): React.JSX.Element {
                 titleId={`leads-${column.id}`}
                 hint={`${columnLeads.length}`}
                 inlineHint
+                action={
+                  <div className="flex md:hidden">
+                    {previous ? (
+                      <a
+                        tabIndex={0}
+                        href={`#column-${previous.id}`}
+                        className="icon-action"
+                        aria-label={`Previous column, ${previous.label}`}
+                      >
+                        <CaretLeft aria-hidden="true" />
+                      </a>
+                    ) : null}
+                    {next ? (
+                      <a
+                        tabIndex={0}
+                        href={`#column-${next.id}`}
+                        className="icon-action"
+                        aria-label={`Next column, ${next.label}`}
+                      >
+                        <CaretRight aria-hidden="true" />
+                      </a>
+                    ) : null}
+                  </div>
+                }
               />
               <ul className="console-list rounded-lg border border-[var(--console-hairline)] px-2 md:rounded-none md:border-0 md:px-0">
                 {columnLeads.length === 0 ? (
@@ -66,7 +96,7 @@ export function LeadsPage({ caseId }: { caseId: string }): React.JSX.Element {
             </section>
           );
         })}
-      </div>
+      </section>
     </ConsolePage>
   );
 }

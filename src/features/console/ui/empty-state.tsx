@@ -17,13 +17,13 @@ export function EmptyState({
     <div
       role="status"
       className={cn(
-        'flex flex-col items-start gap-2 rounded-lg border border-dashed border-[var(--console-hairline)] bg-[var(--console-strip)] px-4 py-6',
+        'flex flex-col items-start gap-2 rounded-lg bg-[var(--console-strip)] p-6',
         className,
       )}
     >
-      <p className="text-[13px] font-medium text-[var(--console-ink)]">{title}</p>
+      <p className="text-base font-medium text-[var(--console-ink)]">{title}</p>
       {description ? (
-        <p className="max-w-md text-[12px] leading-5 text-[var(--console-muted)]">{description}</p>
+        <p className="max-w-md text-sm leading-5 text-[var(--console-muted)]">{description}</p>
       ) : null}
       {action ? <div className="pt-1">{action}</div> : null}
     </div>

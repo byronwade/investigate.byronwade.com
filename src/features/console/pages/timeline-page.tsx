@@ -1,48 +1,44 @@
-import { Clock } from '@phosphor-icons/react/dist/csr/Clock';
-import type * as React from 'react';
-
-import { listTimeline } from '#/features/console/data';
+import { listTimeline } from '#/features/console/data/getters';
 import { ConsolePage } from '#/features/console/ui/console-page';
+import { EmptyState } from '#/features/console/ui/empty-state';
 import { PageHeader } from '#/features/console/ui/page-header';
-import { StatusDot } from '#/features/console/ui/status-dot';
 
-export function TimelinePage({ caseId }: { caseId: string }): React.JSX.Element {
+export function TimelinePage({ caseId }: { caseId: string }) {
   const events = listTimeline(caseId);
-
   return (
     <ConsolePage>
-      <PageHeader
-        title="Timeline"
-        hideTitleOnMobile
-        meta={
-          <span className="text-[13px] text-[var(--console-muted)]">{events.length} events</span>
-        }
-      />
-
-      <ol className="console-list max-w-[900px]">
-        {events.map((event) => (
-          <li key={event.id} className="console-row flex gap-3 py-3">
-            <div className="flex w-3.5 shrink-0 justify-center pt-1.5">
-              <StatusDot tone="muted" />
-            </div>
-            <div className="min-w-0 flex-1 space-y-1">
-              <div className="console-meta flex flex-wrap items-center gap-2">
-                <Clock aria-hidden="true" weight="duotone" className="size-3.5 shrink-0" />
-                <time className="font-[family-name:var(--console-font-mono)]">{event.atLabel}</time>
-                <span aria-hidden="true" className="text-[var(--console-hairline)]">
-                  ·
-                </span>
-                <span className="font-[family-name:var(--console-font-mono)] tracking-wide uppercase">
+      <PageHeader title="Timeline" meta={`${events.length} events`} />
+      {events.length === 0 ? (
+        <EmptyState
+          title="No events recorded"
+          description="Case activity will appear here in order."
+        />
+      ) : (
+        <ol className="max-w-4xl">
+          {events.map((event) => (
+            <li
+              key={event.id}
+              className="group relative ml-1 grid gap-1 pb-7 pl-6 last:pb-0 md:grid-cols-[11rem_minmax(0,1fr)] md:gap-5"
+            >
+              <span
+                aria-hidden="true"
+                className="absolute top-2 left-0 h-full w-px bg-border group-last:hidden"
+              />
+              <span
+                aria-hidden="true"
+                className="absolute top-1.5 -left-[3.5px] size-2 rounded-full bg-muted-foreground ring-4 ring-background"
+              />
+              <div className="console-meta pt-0.5">{event.atLabel}</div>
+              <div className="space-y-1">
+                <p className="text-sm font-medium leading-relaxed">{event.summary}</p>
+                <span className="text-xs text-muted-foreground first-letter:uppercase">
                   {event.kind}
                 </span>
               </div>
-              <p className="text-[14px] leading-[21px] text-[var(--console-ink)]">
-                {event.summary}
-              </p>
-            </div>
-          </li>
-        ))}
-      </ol>
+            </li>
+          ))}
+        </ol>
+      )}
     </ConsolePage>
   );
 }

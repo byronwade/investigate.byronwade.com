@@ -10,7 +10,8 @@ import {
   TableHeader,
   TableRow,
 } from '#/components/ui/table';
-import { type EvidenceRecord, listEvidence } from '#/features/console/data';
+import { listEvidence } from '#/features/console/data/getters';
+import type { EvidenceRecord } from '#/features/console/data/types';
 import { ConsolePage } from '#/features/console/ui/console-page';
 import { EmptyState } from '#/features/console/ui/empty-state';
 import { PageHeader } from '#/features/console/ui/page-header';
@@ -44,10 +45,9 @@ export function EvidencePage({ caseId }: { caseId: string }): React.JSX.Element 
     <ConsolePage>
       <PageHeader
         title="Evidence"
-        hideTitleOnMobile
         meta={
           <span className="inline-flex items-center gap-2 text-[13px] text-[var(--console-muted)]">
-            <Package aria-hidden="true" weight="duotone" className="size-3.5" />
+            <Package aria-hidden="true" weight="regular" className="size-3.5" />
             {items.length} items
           </span>
         }
@@ -68,7 +68,7 @@ export function EvidencePage({ caseId }: { caseId: string }): React.JSX.Element 
                   <span className="console-meta">{item.kind}</span>
                   <Badge
                     variant={custodyVariant(item.custody)}
-                    className="rounded-md border-[var(--console-hairline)] font-[family-name:var(--console-font-mono)] text-[11px] font-normal tracking-normal"
+                    className="rounded-md border-[var(--console-hairline)] font-[family-name:var(--console-font-mono)] text-xs font-normal tracking-normal"
                   >
                     {CUSTODY_LABEL[item.custody]}
                   </Badge>
@@ -78,36 +78,27 @@ export function EvidencePage({ caseId }: { caseId: string }): React.JSX.Element 
           </ul>
 
           <div className="hidden md:block">
-            <Table className="text-[13px]">
+            <Table>
               <TableHeader>
-                <TableRow className="border-[var(--console-hairline)] hover:bg-transparent">
-                  <TableHead className="h-8 px-0 text-[12px] font-medium text-[var(--console-muted)]">
-                    Item
-                  </TableHead>
-                  <TableHead className="h-8 px-0 text-[12px] font-medium text-[var(--console-muted)]">
-                    Kind
-                  </TableHead>
-                  <TableHead className="h-8 px-0 text-right text-[12px] font-medium text-[var(--console-muted)]">
-                    Custody
-                  </TableHead>
+                <TableRow>
+                  <TableHead>Item</TableHead>
+                  <TableHead>Kind</TableHead>
+                  <TableHead className="text-right">Custody</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {items.map((item) => (
-                  <TableRow
-                    key={item.id}
-                    className="border-[var(--console-strip)] hover:bg-[var(--console-strip)]"
-                  >
-                    <TableCell className="max-w-xl px-0 py-2.5 whitespace-normal font-medium text-[var(--console-ink)]">
+                  <TableRow key={item.id}>
+                    <TableCell className="max-w-xl whitespace-normal font-medium text-[var(--console-ink)]">
                       {item.label}
                     </TableCell>
-                    <TableCell className="px-0 py-2.5 text-[12px] text-[var(--console-muted)]">
+                    <TableCell className="text-[12px] text-[var(--console-muted)]">
                       {item.kind}
                     </TableCell>
-                    <TableCell className="px-0 py-2.5 text-right">
+                    <TableCell className="text-right">
                       <Badge
                         variant={custodyVariant(item.custody)}
-                        className="rounded-md border-[var(--console-hairline)] font-[family-name:var(--console-font-mono)] text-[11px] font-normal tracking-normal"
+                        className="rounded-md border-[var(--console-hairline)] font-[family-name:var(--console-font-mono)] text-xs font-normal tracking-normal"
                       >
                         {CUSTODY_LABEL[item.custody]}
                       </Badge>

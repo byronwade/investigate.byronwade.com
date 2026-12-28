@@ -1,6 +1,5 @@
 import { Link } from '@tanstack/react-router';
-import { Button } from '#/components/ui/marketing-button';
-import { useTheme } from '#/hooks/use-theme';
+import { ThemeToggle } from '#/components/theme-toggle';
 import { getPublicEnv } from '#/lib/shared/env';
 
 const navItems = [
@@ -10,39 +9,28 @@ const navItems = [
 ] as const;
 
 export function SiteHeader() {
-  const { theme, toggleTheme } = useTheme();
   const { VITE_APP_NAME } = getPublicEnv();
-
   return (
-    <header className="sticky top-0 z-20 border-b border-[var(--color-border)] bg-[color-mix(in_oklab,var(--color-bg)_82%,transparent)] backdrop-blur-md">
-      <div className="container-content flex h-[var(--header-height)] items-center justify-between gap-4">
-        <div className="flex items-center gap-8">
-          <Link
-            to="/"
-            className="font-[family-name:var(--font-display)] text-xl font-semibold tracking-tight no-underline"
-          >
-            {VITE_APP_NAME}
-          </Link>
-          <nav aria-label="Primary" className="flex items-center gap-1">
-            {navItems.map((item) => (
-              <Link
-                key={item.to}
-                to={item.to}
-                className="rounded-[var(--radius-md)] px-2 py-2 text-sm font-medium text-[var(--color-fg-muted)] no-underline transition-colors hover:text-[var(--color-fg)] sm:px-3 [&.active]:bg-[color-mix(in_oklab,var(--color-primary)_12%,transparent)] [&.active]:text-[var(--color-fg)]"
-              >
-                {item.label}
-              </Link>
-            ))}
-          </nav>
-        </div>
-        <Button
-          variant="secondary"
-          size="sm"
-          onClick={toggleTheme}
-          aria-label={`Switch to ${theme === 'light' ? 'dark' : 'light'} theme`}
-        >
-          {theme === 'light' ? 'Dark' : 'Light'}
-        </Button>
+    <header className="site-header">
+      <div className="container-content">
+        <Link tabIndex={0} to="/" className="site-brand" aria-label={VITE_APP_NAME}>
+          <img src="/favicon.svg" alt="" width={28} height={28} />
+          <span>{VITE_APP_NAME}</span>
+        </Link>
+        <nav aria-label="Primary">
+          {navItems.map(({ to, label }) => (
+            <Link
+              tabIndex={0}
+              key={to}
+              to={to}
+              activeOptions={{ exact: to === '/' }}
+              activeProps={{ 'aria-current': 'page' }}
+            >
+              {label}
+            </Link>
+          ))}
+        </nav>
+        <ThemeToggle />
       </div>
     </header>
   );

@@ -52,7 +52,7 @@ Repository-local Markdown instructions override generic agent defaults.
 - Framework: TanStack Start (React) with file-based TanStack Router (web) + Tauri v2 + Rust workspace (desktop, see ADR-0011)
 - Rust crates: `crates/investigate-core`, `crates/investigate-storage`, `crates/investigate-ocr`, `crates/investigate-media`, `crates/investigate-harness`, `src-tauri/`
 - Desktop SPA entry: `desktop.html`, `vite.desktop.config.ts`, `src/desktop/main.tsx` (zero server/Nitro imports)
-- Build: Vite + Nitro adapter (see ADR-0002)
+- Build: Vite + Nitro for Cloudflare Workers by default, with an explicit Node target (ADRs 0002 and 0012)
 - Feature code: `src/features/` (`workspace/` for conversational harness + dynamic artifact runtime, `console/` for Paper Investigation Console)
 - Shared UI primitives: `src/components/ui/`
 - Shared pure logic: `src/lib/shared/`
@@ -67,7 +67,9 @@ Repository-local Markdown instructions override generic agent defaults.
 | --- | --- |
 | Development | `pnpm dev` |
 | Build | `pnpm build` |
-| Start production | `pnpm start` |
+| Build for Node | `pnpm build:node` |
+| Start the last build locally | `pnpm start` |
+| Check Worker packaging locally | `pnpm worker:check` |
 | Format | `pnpm format` |
 | Format check | `pnpm format:check` |
 | Lint | `pnpm lint` |
@@ -85,6 +87,8 @@ Repository-local Markdown instructions override generic agent defaults.
 | Dependency report | `pnpm deps:check` |
 | Performance budgets | `pnpm perf` |
 | Full verification | `pnpm verify` |
+| Main branch suite | `pnpm verify main` |
+| All browsers and full Knip verification | `pnpm verify all` |
 | Local CI parity | `pnpm ci:local` |
 | Desktop SPA dev | `pnpm dev:desktop` |
 | Desktop SPA build | `pnpm build:desktop` |

@@ -21,8 +21,8 @@ These cannot be applied from the codebase alone. Configure in GitHub UI:
 
 ## Actions
 
-- Require self-hosted runners online with labels `self-hosted,linux,x64,tanstack-ci`
-- Disable GitHub-hosted runners for this repo if your plan allows
+- Allow standard GitHub-hosted Ubuntu runners for this public repository
+- Give workflows read-only contents access and pin external actions to commit SHAs
 - Fork PR secrets: disabled
 
 ## Security

@@ -1,25 +1,15 @@
 import { createFileRoute } from '@tanstack/react-router';
-
-import { getCase } from '#/features/console/data';
+import { casePageTitle } from '#/features/console/data/case-page-title';
 import { OverviewPage } from '#/features/console/pages/overview-page';
+import { consoleHead } from '#/features/console/route-meta';
 
 export const Route = createFileRoute('/console/cases/$caseId/overview')({
   component: OverviewRoute,
-  head: ({ params }) => {
-    const caseRecord = getCase(params.caseId);
-    return {
-      meta: [
-        {
-          title: caseRecord
-            ? `Overview · ${caseRecord.title} · Investigation Console`
-            : 'Overview · Investigation Console',
-        },
-      ],
-    };
-  },
+  loader: ({ params }) => casePageTitle(params.caseId, 'Overview'),
+  head: consoleHead,
 });
 
 function OverviewRoute() {
   const { caseId } = Route.useParams();
-  return <OverviewPage caseId={caseId} />;
+  return <OverviewPage key={caseId} caseId={caseId} />;
 }

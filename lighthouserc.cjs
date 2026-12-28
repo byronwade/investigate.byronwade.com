@@ -2,7 +2,7 @@ module.exports = {
   ci: {
     collect: {
       startServerCommand: 'pnpm start',
-      startServerReadyPattern: 'Listening',
+      startServerReadyPattern: 'Ready on|Listening',
       url: ['http://127.0.0.1:3000/'],
       numberOfRuns: 1,
       settings: {

@@ -3,6 +3,7 @@ import type * as React from 'react';
 
 type ConsoleLinkProps = {
   to: string;
+  ref?: React.Ref<HTMLAnchorElement>;
   className?: string;
   children: React.ReactNode;
   onClick?: React.MouseEventHandler<HTMLAnchorElement>;
@@ -19,7 +20,8 @@ type ConsoleLinkProps = {
 };
 
 /**
- * Link wrapper for console chrome. Paths are absolute strings under `/console`.
+ * WebKit needs an explicit tab stop when keyboard navigation skips native links.
+ * A slotted menu item may override tabIndex through rest. Paths are absolute under `/console`.
  */
 export function ConsoleLink({
   to,
@@ -32,7 +34,8 @@ export function ConsoleLink({
 }: ConsoleLinkProps): React.JSX.Element {
   return (
     <Link
-      to={to as never}
+      tabIndex={0}
+      to={to}
       className={className}
       {...(onClick ? { onClick } : {})}
       {...(activeProps ? { activeProps } : {})}

@@ -21,7 +21,7 @@ export function LegalPage({ caseId }: { caseId: string }): React.JSX.Element | n
         description={model.description}
         meta={
           <span className="inline-flex items-center gap-2">
-            <Gavel aria-hidden="true" weight="duotone" className="size-3.5" />
+            <Gavel aria-hidden="true" weight="regular" className="size-3.5" />
             {model.meta}
           </span>
         }

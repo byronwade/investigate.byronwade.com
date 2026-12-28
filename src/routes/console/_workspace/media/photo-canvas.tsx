@@ -1,16 +1,12 @@
 import { createFileRoute, notFound } from '@tanstack/react-router';
-
-import { getMediaWorkbench } from '#/features/console/data';
+import { getMediaWorkbench } from '#/features/console/data/agency-getters';
 import { MediaWorkbenchPage } from '#/features/console/pages/media-workbench-page';
+import { consoleHead } from '#/features/console/route-meta';
 
 export const Route = createFileRoute('/console/_workspace/media/photo-canvas')({
   component: Page,
-  head: () => {
-    const model = getMediaWorkbench('photo-canvas');
-    return {
-      meta: [{ title: `${model?.title ?? 'photo-canvas'} · Investigation Console` }],
-    };
-  },
+  loader: () => getMediaWorkbench('photo-canvas')?.title ?? 'photo-canvas',
+  head: consoleHead,
 });
 
 function Page() {

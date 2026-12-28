@@ -10,11 +10,8 @@ import { Badge } from '#/components/ui/badge';
 import { Button } from '#/components/ui/button';
 import { ScrollArea } from '#/components/ui/scroll-area';
 import { desktopBridge } from '#/lib/client/tauri-bridge';
-import {
-  type IntegrityReportDto,
-  shortHash,
-  type WorkspaceArtifactDto,
-} from '#/lib/shared/harness-types';
+import { shortHash } from '#/lib/shared/harness-display';
+import type { IntegrityReportDto, WorkspaceArtifactDto } from '#/lib/shared/harness-types';
 
 export function CustodyVaultArtifact({
   caseId,

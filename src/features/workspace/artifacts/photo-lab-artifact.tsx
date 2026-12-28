@@ -11,14 +11,14 @@ import { Badge } from '#/components/ui/badge';
 import { Button } from '#/components/ui/button';
 import { ScrollArea } from '#/components/ui/scroll-area';
 import { desktopBridge } from '#/lib/client/tauri-bridge';
-import {
-  type ChannelMode,
-  DEFAULT_ENHANCEMENT_RECIPE,
-  type EnhancementRecipeDto,
-  type EvidenceItemDto,
-  type ImageInspectionDto,
-  type RedactionBoxDto,
-  type WorkspaceArtifactDto,
+import { DEFAULT_ENHANCEMENT_RECIPE } from '#/lib/shared/harness-display';
+import type {
+  ChannelMode,
+  EnhancementRecipeDto,
+  EvidenceItemDto,
+  ImageInspectionDto,
+  RedactionBoxDto,
+  WorkspaceArtifactDto,
 } from '#/lib/shared/harness-types';
 
 function readInspection(

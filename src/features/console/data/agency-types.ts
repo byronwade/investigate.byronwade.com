@@ -1,6 +1,6 @@
 import type { StatusDotTone } from '#/features/console/ui/status-dot';
 
-export type WorkspaceRow = {
+type WorkspaceRow = {
   id: string;
   primary: string;
   secondary: string;
@@ -75,7 +75,7 @@ export type IntakeModel = {
   selectedId: string;
 };
 
-export type PlanHypothesis = {
+type PlanHypothesis = {
   id: string;
   code: string;
   title: string;
@@ -102,7 +102,7 @@ export type InvestigativePlanModel = {
   steps: PlanStep[];
 };
 
-export type SearchHit = {
+type SearchHit = {
   id: string;
   kind: string;
   title: string;
@@ -123,7 +123,7 @@ export type SearchModel = {
   hits: SearchHit[];
 };
 
-export type IntelligencePackage = {
+type IntelligencePackage = {
   id: string;
   title: string;
   summary: string;
@@ -143,7 +143,7 @@ export type IntelligenceModel = {
   selectedId: string;
 };
 
-export type IncidentPin = {
+type IncidentPin = {
   id: string;
   label: string;
   summary: string;
@@ -180,7 +180,7 @@ export type DirectoryModel = {
   entries: DirectoryEntry[];
 };
 
-export type ProsecutionPacket = {
+type ProsecutionPacket = {
   id: string;
   title: string;
   summary: string;
@@ -198,14 +198,14 @@ export type ProsecutionModel = {
   packets: ProsecutionPacket[];
 };
 
-export type AnalysisItem = {
+type AnalysisItem = {
   id: string;
   label: string;
   detail: string;
   tone?: StatusDotTone;
 };
 
-export type AnalysisColumn = {
+type AnalysisColumn = {
   id: string;
   title: string;
   items: AnalysisItem[];
@@ -217,7 +217,7 @@ export type AnalysisBoardModel = {
   columns: AnalysisColumn[];
 };
 
-export type TranscriptLine = {
+type TranscriptLine = {
   id: string;
   at: string;
   speaker: string;
@@ -234,7 +234,7 @@ export type InterviewTranscriptModel = {
   lines: TranscriptLine[];
 };
 
-export type LegalProcessItem = {
+type LegalProcessItem = {
   id: string;
   title: string;
   summary: string;
@@ -268,7 +268,7 @@ export type ApprovalsModel = {
   items: ApprovalItem[];
 };
 
-export type SceneLayer = {
+type SceneLayer = {
   id: string;
   title: string;
   summary: string;
@@ -285,7 +285,7 @@ export type SceneDiagramModel = {
   anchors: { id: string; label: string; note: string }[];
 };
 
-export type ReportMetric = {
+type ReportMetric = {
   id: string;
   label: string;
   value: string;
@@ -311,7 +311,7 @@ export type LocalModeModel = {
   queue: DirectoryEntry[];
 };
 
-export type DocsPrinciple = {
+type DocsPrinciple = {
   id: string;
   title: string;
   summary: string;
@@ -326,7 +326,7 @@ export type DocsPageModel = {
   principles: DocsPrinciple[];
 };
 
-export type CaseQueueItem = {
+type CaseQueueItem = {
   id: string;
   title: string;
   summary: string;

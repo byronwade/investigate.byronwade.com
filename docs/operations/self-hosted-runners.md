@@ -1,8 +1,6 @@
-# Self-Hosted GitHub Actions Runners
+# Historical self-hosted runner setup
 
-All workflows target labels:
-
-`self-hosted`, `linux`, `x64`, `tanstack-ci`
+Investigate now uses [GitHub-hosted CI](ci.md). Retain this procedure for a separately approved return to dedicated infrastructure. The former runner labels were `self-hosted`, `linux`, `x64` and `tanstack-ci`.
 
 Configure labels via runner registration (`RUNNER_LABELS` in `scripts/runners/install-runner.sh`).
 

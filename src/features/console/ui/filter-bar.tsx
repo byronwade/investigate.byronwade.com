@@ -1,4 +1,5 @@
 import type * as React from 'react';
+import { ActionButton } from '#/components/ui/action-button';
 
 import { cn } from '#/lib/utils';
 
@@ -16,11 +17,11 @@ export function FilterBar({
   className?: string;
 }): React.JSX.Element {
   return (
-    <fieldset className={cn('-mx-1 border-0 p-0', className)}>
+    <fieldset className={cn('-mx-1 min-w-0 border-0 p-0', className)}>
       <legend className="sr-only">{legend}</legend>
-      <div className="console-h-scroll flex gap-2 overflow-x-auto px-1 pb-1">
+      <div className="flex flex-wrap gap-2 p-1">
         {options.map((option) => (
-          <button
+          <ActionButton
             key={option}
             type="button"
             onClick={() => onChange(option)}
@@ -28,7 +29,7 @@ export function FilterBar({
             aria-pressed={value === option}
           >
             {option}
-          </button>
+          </ActionButton>
         ))}
       </div>
     </fieldset>

@@ -2,10 +2,10 @@
 
 import type * as React from 'react';
 import { useState } from 'react';
+import { ActionButton } from '#/components/ui/action-button';
 
 import { Badge } from '#/components/ui/badge';
 import { Button } from '#/components/ui/button';
-import { Separator } from '#/components/ui/separator';
 import { getIntelligence } from '#/features/console/data/agency-getters';
 import { ConsoleLink } from '#/features/console/shell/console-link';
 import { consoleActionClass } from '#/features/console/ui/console-action';
@@ -48,15 +48,18 @@ export function IntelligencePage(): React.JSX.Element {
               const isSelected = selected?.id === item.id;
               return (
                 <li key={item.id}>
-                  <button
+                  <ActionButton
                     type="button"
                     onClick={() => setSelectedId(item.id)}
-                    className={cn('console-row', isSelected && 'console-row-active')}
+                    className={cn(
+                      'console-row sm:flex-col sm:items-stretch sm:gap-2',
+                      isSelected && 'console-row-active',
+                    )}
                     aria-pressed={isSelected}
                   >
                     <div className="flex min-w-0 items-center gap-2">
                       <StatusDot tone={item.tone} />
-                      <span className="truncate text-[13px] font-medium text-[var(--console-ink)]">
+                      <span className="text-sm font-medium text-[var(--console-ink)]">
                         {item.title}
                       </span>
                       <span className="ml-auto shrink-0 text-[12px] text-[var(--console-muted)]">
@@ -66,9 +69,9 @@ export function IntelligencePage(): React.JSX.Element {
                     <p className="text-[13px] leading-5 text-[var(--console-body)]">
                       {item.summary}
                     </p>
-                  </button>
+                  </ActionButton>
                   {isSelected ? (
-                    <div className="space-y-3 border-b border-[var(--console-strip)] px-1 pt-1 pb-4 xl:hidden">
+                    <div className="space-y-3 rounded-md bg-secondary p-4 xl:hidden">
                       <div className="flex flex-wrap gap-2">
                         <Badge variant="secondary" className="rounded-md">
                           {item.lane}
@@ -78,7 +81,7 @@ export function IntelligencePage(): React.JSX.Element {
                         </Badge>
                       </div>
                       <ul className="space-y-1">
-                        {item.entities.slice(0, 3).map((entity) => (
+                        {item.entities.map((entity) => (
                           <li key={entity} className="text-[13px] text-[var(--console-ink)]">
                             {entity}
                           </li>
@@ -102,7 +105,7 @@ export function IntelligencePage(): React.JSX.Element {
                 <div className="space-y-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <StatusDot tone={selected.tone} />
-                    <h2 className="text-[14px] font-semibold text-[var(--console-ink)]">
+                    <h2 className="text-[14px] font-medium text-[var(--console-ink)]">
                       {selected.title}
                     </h2>
                   </div>
@@ -118,9 +121,8 @@ export function IntelligencePage(): React.JSX.Element {
                 <p className="text-[13px] leading-5 text-[var(--console-body)]">
                   {selected.summary}
                 </p>
-                <Separator className="bg-[var(--console-hairline)]" />
                 <div className="space-y-2">
-                  <h3 className="text-[11px] font-medium tracking-wide text-[var(--console-muted)] uppercase">
+                  <h3 className="text-xs font-medium tracking-wide text-[var(--console-muted)] uppercase">
                     Entities
                   </h3>
                   <ul className="space-y-1.5">
@@ -131,7 +133,6 @@ export function IntelligencePage(): React.JSX.Element {
                     ))}
                   </ul>
                 </div>
-                <Separator className="bg-[var(--console-hairline)]" />
                 <p className="text-[12px] leading-5 text-[var(--console-muted)]">
                   {selected.accessNote}
                 </p>

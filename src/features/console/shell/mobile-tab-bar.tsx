@@ -11,8 +11,9 @@ import { SquaresFour } from '@phosphor-icons/react/dist/csr/SquaresFour';
 import { Tray } from '@phosphor-icons/react/dist/csr/Tray';
 import { useRouterState } from '@tanstack/react-router';
 import type * as React from 'react';
+import { ActionButton } from '#/components/ui/action-button';
 
-import { DEFAULT_CASE_ID } from '#/features/console/data';
+import { DEFAULT_CASE_ID } from '#/features/console/data/case-id';
 import { cn } from '#/lib/utils';
 
 import { ConsoleLink } from './console-link';
@@ -130,10 +131,12 @@ export function MobileTabBar({
   variant,
   caseId = DEFAULT_CASE_ID,
   onMore,
+  moreButton,
 }: {
   variant: 'agency' | 'case';
   caseId?: string;
   onMore: () => void;
+  moreButton: React.RefObject<HTMLButtonElement | null>;
 }): React.JSX.Element {
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const tabs = variant === 'agency' ? agencyTabs(onMore) : casePrimaryTabs(caseId, onMore);
@@ -151,20 +154,22 @@ export function MobileTabBar({
           if (tab.onSelect) {
             return (
               <li key={tab.id} className="min-w-0 flex-1">
-                <button
+                <ActionButton
                   type="button"
+                  ref={moreButton}
                   onClick={tab.onSelect}
+                  aria-haspopup="dialog"
                   className={cn('console-tabbar-item', active && 'console-tabbar-item-active')}
                   aria-label={tab.label}
                   aria-current={active ? 'page' : undefined}
                 >
                   <Icon
                     aria-hidden="true"
-                    weight={active ? 'fill' : 'duotone'}
+                    weight={active ? 'fill' : 'regular'}
                     className="size-5"
                   />
                   <span>{tab.label}</span>
-                </button>
+                </ActionButton>
               </li>
             );
           }
@@ -176,7 +181,7 @@ export function MobileTabBar({
                 className={cn('console-tabbar-item', active && 'console-tabbar-item-active')}
                 activeProps={{ 'aria-current': 'page' }}
               >
-                <Icon aria-hidden="true" weight={active ? 'fill' : 'duotone'} className="size-5" />
+                <Icon aria-hidden="true" weight={active ? 'fill' : 'regular'} className="size-5" />
                 <span>{tab.label}</span>
               </ConsoleLink>
             </li>

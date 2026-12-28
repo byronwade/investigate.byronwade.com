@@ -18,38 +18,25 @@ permissions:
 
 jobs:
   manual:
-    runs-on: [self-hosted, linux, x64, tanstack-ci]
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
       - name: Checkout
-        # actions/checkout@v4.2.2
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-
-      - name: Setup pnpm
-        # pnpm/action-setup@v4.0.0
-        uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          version: 10.33.3
+          persist-credentials: false
 
-      - name: Setup Node.js
-        # actions/setup-node@v4.2.0
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      - uses: ./.github/actions/setup
         with:
-          node-version-file: '.nvmrc'
-          cache: pnpm
-
-      - name: Install
-        run: pnpm install --frozen-lockfile
-
-      - name: Install Playwright
-        run: pnpm exec playwright install --with-deps
+          browsers: ${{ inputs.suite == 'e2e-all' && 'all' || 'chromium' }}
 
       - name: Run selected suite
         env:
-          CI: true
+          SUITE: ${{ inputs.suite }}
         run: |
-          case "${{ inputs.suite }}" in
+          case "$SUITE" in
             verify) pnpm verify ;;
             e2e-all) pnpm test:e2e:all ;;
             release-check) pnpm release:check ;;
+            *) echo "Unknown validation suite" >&2; exit 1 ;;
           esac

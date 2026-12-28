@@ -13,6 +13,9 @@ export default defineConfig({
   test: {
     globals: false,
     passWithNoTests: false,
+    // Reuse worker threads across isolated files instead of starting a Node process per suite.
+    pool: 'threads',
+    maxWorkers: 2,
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json-summary', 'lcov'],
@@ -36,7 +39,6 @@ export default defineConfig({
         'src/components/ui/scroll-area.tsx',
         'src/components/ui/sheet.tsx',
         'src/components/ui/tabs.tsx',
-        'src/components/ui/tooltip.tsx',
         'src/features/demo/**',
         'src/integrations/**',
         '**/*.d.ts',
@@ -56,6 +58,7 @@ export default defineConfig({
           name: 'unit',
           environment: 'node',
           include: [
+            'scripts/ci/**/*.test.mjs',
             'src/**/*.unit.test.{ts,tsx}',
             'src/lib/**/*.test.ts',
             'src/features/**/*.test.ts',

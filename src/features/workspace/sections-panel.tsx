@@ -13,18 +13,17 @@ import { Button } from '#/components/ui/button';
 import { Input } from '#/components/ui/input';
 import { ScrollArea } from '#/components/ui/scroll-area';
 import { desktopBridge } from '#/lib/client/tauri-bridge';
-import {
-  type AiProviderKind,
-  type AuditRecordDto,
-  type CaseRecordDto,
-  type EvidenceItemDto,
-  formatBytes,
-  type OcrBenchmarkResultDto,
-  type SensitivityLevel,
-  type SubjectRecordDto,
-  type SystemStatusDto,
-  shortHash,
-  type WorkspaceArtifactDto,
+import { formatBytes, shortHash } from '#/lib/shared/harness-display';
+import type {
+  AiProviderKind,
+  AuditRecordDto,
+  CaseRecordDto,
+  EvidenceItemDto,
+  OcrBenchmarkResultDto,
+  SensitivityLevel,
+  SubjectRecordDto,
+  SystemStatusDto,
+  WorkspaceArtifactDto,
 } from '#/lib/shared/harness-types';
 
 import type { WorkspaceSection } from './workspace-sidebar';

@@ -1,4 +1,4 @@
-import { z } from 'zod';
+import * as z from 'zod/mini';
 
 /**
  * Centralized environment access.
@@ -14,20 +14,17 @@ export function emptyToUndefined(value: unknown): unknown {
 }
 
 const publicEnvSchema = z.object({
-  VITE_APP_NAME: z.preprocess(emptyToUndefined, z.string().min(1).default('Investigate')),
-  VITE_APP_URL: z.preprocess(emptyToUndefined, z.string().url().default('http://localhost:3000')),
-  VITE_ENABLE_ANALYTICS: z.preprocess(
-    emptyToUndefined,
-    z
-      .enum(['true', 'false'])
-      .default('false')
-      .transform((value) => value === 'true'),
+  VITE_APP_NAME: z.prefault(z.string().check(z.minLength(1)), 'Investigate'),
+  VITE_APP_URL: z.prefault(z.url(), 'http://localhost:3000'),
+  VITE_ENABLE_ANALYTICS: z.pipe(
+    z.prefault(z.enum(['true', 'false']), 'false'),
+    z.transform((value) => value === 'true'),
   ),
 });
 
 const serverEnvSchema = z.object({
-  NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
-  SERVER_SESSION_SECRET: z.string().min(32).optional(),
+  NODE_ENV: z.prefault(z.enum(['development', 'test', 'production']), 'development'),
+  SERVER_SESSION_SECRET: z.optional(z.string().check(z.minLength(32))),
 });
 
 export type PublicEnv = z.infer<typeof publicEnvSchema>;
@@ -36,7 +33,7 @@ export type ServerEnv = z.infer<typeof serverEnvSchema>;
 let cachedPublicEnv: PublicEnv | undefined;
 let cachedServerEnv: ServerEnv | undefined;
 
-function formatZodError(error: z.ZodError): string {
+function formatZodError(error: z.core.$ZodError): string {
   return error.issues
     .map((issue) => `${issue.path.join('.') || 'root'}: ${issue.message}`)
     .join('; ');
@@ -48,7 +45,11 @@ export function parsePublicEnv(input: {
   VITE_APP_URL?: string | undefined;
   VITE_ENABLE_ANALYTICS?: string | undefined;
 }): PublicEnv {
-  const result = publicEnvSchema.safeParse(input);
+  const result = publicEnvSchema.safeParse({
+    VITE_APP_NAME: emptyToUndefined(input.VITE_APP_NAME),
+    VITE_APP_URL: emptyToUndefined(input.VITE_APP_URL),
+    VITE_ENABLE_ANALYTICS: emptyToUndefined(input.VITE_ENABLE_ANALYTICS),
+  });
   if (!result.success) {
     throw new Error(`Invalid public environment variables: ${formatZodError(result.error)}`);
   }

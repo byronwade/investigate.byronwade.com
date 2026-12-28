@@ -2,14 +2,16 @@ import { getPublicEnv } from '#/lib/shared/env';
 
 export function SiteFooter() {
   const { VITE_APP_NAME } = getPublicEnv();
-
   return (
-    <footer className="border-t border-[var(--color-border)] py-8 text-[var(--color-fg-muted)]">
-      <div className="container-content flex flex-col gap-2 text-sm sm:flex-row sm:items-center sm:justify-between">
-        <p>{VITE_APP_NAME} foundation — TanStack Start, Vite, and design tokens.</p>
+    <footer className="bg-[var(--canvas)] py-8 text-[13px] text-muted-foreground">
+      <div className="container-content flex flex-wrap items-center justify-between gap-3">
+        <p className="flex items-center gap-2 font-medium text-foreground">
+          <img src="/favicon.svg" width={20} height={20} alt="" />
+          {VITE_APP_NAME}
+        </p>
         <p>
-          Read <span className="font-medium text-[var(--color-fg)]">DESIGN.md</span> before UI
-          changes.
+          Built with TanStack Start and Vite. See{' '}
+          <code className="text-xs text-foreground">DESIGN.md</code> for interface guidelines.
         </p>
       </div>
     </footer>

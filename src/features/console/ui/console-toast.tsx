@@ -5,7 +5,7 @@ import { createContext, useCallback, useContext, useEffect, useId, useState } fr
 
 import { cn } from '#/lib/utils';
 
-export type ConsoleToastTone = 'ok' | 'warn' | 'danger' | 'neutral';
+type ConsoleToastTone = 'ok' | 'warn' | 'danger' | 'neutral';
 
 type ToastMessage = {
   id: string;
@@ -67,7 +67,7 @@ export function ConsoleToastProvider({
           <p
             key={toast.id}
             className={cn(
-              'console-toast max-w-[min(100%,22rem)] rounded-[10px] px-4 py-3 text-center text-[13px] font-medium shadow-[var(--shadow-md,0_8px_24px_rgb(0_0_0/0.12))]',
+              'console-toast max-w-[min(100%,22rem)] rounded-[10px] px-4 py-3 text-center text-[13px] font-medium',
               toast.tone === 'ok' && 'console-toast-ok',
               toast.tone === 'warn' && 'console-toast-warn',
               toast.tone === 'danger' && 'console-toast-danger',

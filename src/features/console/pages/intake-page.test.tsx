@@ -1,26 +1,10 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { IntakePage } from './intake-page';
 
-vi.mock('@tanstack/react-router', () => ({
-  Link: ({
-    children,
-    to,
-    className,
-    ...rest
-  }: {
-    children: React.ReactNode;
-    to: string;
-    className?: string;
-  }) => (
-    <a href={to} className={className} {...rest}>
-      {children}
-    </a>
-  ),
-}));
+vi.mock('@tanstack/react-router', async () => (await import('#/test/router-stub')).routerStub());
 
 describe('IntakePage', () => {
   it('renders queue tips and extraction panel', async () => {

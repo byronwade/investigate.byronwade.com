@@ -1,8 +1,6 @@
 # Investigate
 
-Production-grade **TanStack Start** application foundation for a serious SaaS product and a team of human + AI developers.
-
-This repository is immediately usable locally, secure by default, documented thoroughly, and gated by a complete quality pipeline (`pnpm verify`).
+Investigate is a TanStack Start workspace for reviewing case records, evidence and decisions. The console runs against typed example data. Changes such as approvals, intake decisions and closure are local to the current view. The feedback demo validates input on the server without saving it.
 
 ## Technology stack
 
@@ -12,7 +10,7 @@ This repository is immediately usable locally, secure by default, documented tho
 | Routing | TanStack Router (file-based) |
 | Server state | TanStack Query (where client cache helps) |
 | Build | Vite 8 |
-| Deploy adapter | Nitro (Node.js server output) |
+| Deploy adapter | Nitro for Cloudflare Workers, with an explicit Node build |
 | Language | TypeScript (strict) |
 | Styling | Tailwind CSS v4 + CSS design tokens |
 | Lint/format | Biome |
@@ -21,7 +19,7 @@ This repository is immediately usable locally, secure by default, documented tho
 | Dead code | Knip |
 | Hooks | Lefthook + commitlint |
 | Package manager | pnpm 10 |
-| CI | GitHub Actions on self-hosted runners |
+| CI | GitHub Actions on standard Ubuntu 24.04 runners |
 
 ## Architecture overview
 
@@ -35,8 +33,8 @@ Details: [docs/architecture/overview.md](./docs/architecture/overview.md)
 
 ## Prerequisites
 
-- Node.js 22 LTS
-- pnpm 10.33.3+
+- Node.js 22.14 or newer
+- pnpm 10.33.3
 - Git
 - Rust `1.101.0` (pinned automatically via `rust-toolchain.toml`) + platform Tauri v2 prerequisites (for desktop builds)
 - Optional: `ffmpeg` / `ffprobe` on `PATH` for video/audio stream probing and keyframe extraction
@@ -95,18 +93,19 @@ See `.env.example`. Access only through `src/lib/shared/env.ts`.
 
 - Unit/integration: `pnpm test`, coverage via `pnpm test:coverage`
 - E2E smoke: `pnpm test:e2e:smoke`
+- Run Chromium, mobile, Firefox, WebKit and accessibility checks with `pnpm test:e2e:all`. Install the matching browsers with `pnpm exec playwright install`.
 - Accessibility: `pnpm test:a11y`
 - Strategy: [docs/testing/strategy.md](./docs/testing/strategy.md)
 
 ## Local CI
 
-`pnpm verify` / `pnpm ci:local` runs format check, Biome, typecheck, coverage, knip, circular deps, build, bundle report, perf budgets, Playwright smoke, and a11y.
+| Command | Browser coverage |
+| --- | --- |
+| `pnpm verify` | Pull request checks with Chromium smoke and accessibility tests |
+| `pnpm verify main` | The same checks plus Chromium and mobile scenarios |
+| `pnpm verify all` | Full Knip analysis and all Playwright projects, including Firefox and WebKit |
 
-## Self-hosted GitHub runner setup
-
-All workflows require labels: `self-hosted`, `linux`, `x64`, `tanstack-ci`.
-
-See [docs/operations/self-hosted-runners.md](./docs/operations/self-hosted-runners.md).
+Each suite checks formatting, lint, types, coverage and dependencies, then builds the Worker once and tests that same output. PR validation also runs `pnpm worker:check` and `pnpm deps:audit`. The public repository uses standard GitHub-hosted Ubuntu 24.04 runners. See [CI operations](./docs/operations/ci.md) for setup and troubleshooting.
 
 ## Design system
 
@@ -137,18 +136,22 @@ docs/
   decisions/      # ADRs
   testing/
   operations/
-.github/workflows # self-hosted CI
+.github/workflows # validation on GitHub-hosted Ubuntu
 scripts/ci        # verify, budgets, release checks
 e2e/              # Playwright tests
 ```
 
-## Deployment extension point
+## Run a production build locally
 
-Primary local/server target: **Node.js via Nitro** (`pnpm build` → `pnpm start` → `.output/server/index.mjs`).
+| Purpose | Commands |
+| --- | --- |
+| Cloudflare Worker with local static assets | `pnpm build` then `pnpm start` |
+| Package the Worker without publishing | `pnpm build` then `pnpm worker:check` |
+| Standalone Node server | `pnpm build:node` then `pnpm start` |
 
-This repository is also linked to **Vercel**. Because the project previously used Next.js, `vercel.json` explicitly sets `"framework": "tanstack-start"` so preview/production builds use the TanStack Start + Nitro path instead of a stale Next.js preset. See [docs/operations/vercel.md](./docs/operations/vercel.md).
+`pnpm start` reads the Nitro preset of the last build. The Worker runs through the pinned Wrangler in local mode on `127.0.0.1:3000`. Set `PORT` to change the port. Rebuild after switching targets. See [the runtime decision](./docs/decisions/0012-cloudflare-runtime.md).
 
-Apply security headers from `getSecurityHeaders()` at the hosting edge or Nitro hook when deploying. Other adapters (Cloudflare/Netlify/Railway) can replace Nitro later — see ADR-0002.
+The [existing Vercel setup](./docs/operations/vercel.md) still uses the TanStack Start framework preset and Nitro detection on the hosted build. Deployment, domain changes and hosting policy remain separate release steps. The security headers helper requires deployment-specific integration.
 
 ## Generated files
 
@@ -163,7 +166,7 @@ Apply security headers from `getSecurityHeaders()` at the hosting edge or Nitro 
 | Route types missing | `pnpm generate-routes` |
 | Env validation errors | Copy `.env.example` and set valid `VITE_APP_URL` |
 | Playwright fails to start server | Ensure `pnpm build` works; check port `4173` |
-| CI queued forever | Bring a self-hosted runner online with required labels |
+| CI stays queued | Check the run’s requested image, Actions availability and concurrent job limits |
 | Knip false positives | Narrow entry/ignore in `knip.config.ts` — do not ignore whole trees |
 | Vercel build fails after framework migration | Confirm `vercel.json` sets `"framework": "tanstack-start"` and the Vercel project Framework Preset matches |
 

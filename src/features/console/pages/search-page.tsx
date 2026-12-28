@@ -19,13 +19,13 @@ export function SearchPage(): React.JSX.Element {
   const [query, setQuery] = useState(model.query);
   const [filter, setFilter] = useState('All');
 
+  const kind = filter === 'Runs' ? 'Run' : filter;
   const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const hits = model.hits.filter((hit) => {
     if (hit.clearanceHidden) {
       return filter === 'All';
     }
-    const matchesFilter = filter === 'All' || hit.kind === filter;
-    if (!matchesFilter) {
+    if (kind !== 'All' && hit.kind !== kind) {
       return false;
     }
     if (tokens.length === 0) {
@@ -44,14 +44,14 @@ export function SearchPage(): React.JSX.Element {
         title={model.title}
         hideTitleOnMobile
         description={model.description}
-        meta={`${model.visibleCount} visible · ${model.hiddenCount} hidden by clearance`}
+        meta={`${visibleHits.length} of ${model.visibleCount} visible · ${model.hiddenCount} hidden by clearance`}
       />
 
       <div className="space-y-3">
         <div className="relative min-w-0">
           <MagnifyingGlass
             aria-hidden="true"
-            weight="duotone"
+            weight="regular"
             className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-[var(--console-offence)]"
           />
           <Input
@@ -93,7 +93,7 @@ export function SearchPage(): React.JSX.Element {
                     <Badge variant="secondary" className="rounded-md">
                       {hit.kind}
                     </Badge>
-                    <h2 className="text-[14px] font-semibold text-[var(--console-ink)]">
+                    <h2 className="text-[14px] font-medium text-[var(--console-ink)]">
                       {hit.title}
                     </h2>
                   </div>
@@ -120,14 +120,14 @@ export function SearchPage(): React.JSX.Element {
           })}
           {hiddenHits.map((hit) => (
             <li key={hit.id}>
-              <div className="console-row !items-start !py-3 opacity-80">
+              <div className="console-row !items-start !py-3">
                 <div className="min-w-0 flex-1 space-y-1.5">
                   <div className="flex flex-wrap items-center gap-2">
                     <StatusDot tone="danger" />
                     <Badge variant="outline" className="rounded-md">
                       Restricted
                     </Badge>
-                    <h2 className="text-[14px] font-semibold text-[var(--console-muted)]">
+                    <h2 className="text-[14px] font-medium text-[var(--console-muted)]">
                       {hit.title}
                     </h2>
                   </div>

@@ -127,7 +127,7 @@ Lefthook validates commit messages.
 - Fill out the PR template
 - Keep PRs reviewable
 - Squash merge recommended
-- Required checks must pass on self-hosted runners
+- Required checks must pass on the current PR revision on GitHub-hosted Ubuntu
 
 ## Required checks
 
@@ -153,19 +153,11 @@ Update docs when you change:
 
 See [SECURITY.md](./SECURITY.md). Never disclose vulnerabilities in public issues.
 
-## Self-hosted CI limitations
+## CI runners and troubleshooting
 
-- All workflows use labels: `self-hosted`, `linux`, `x64`, `tanstack-ci`
-- Jobs will queue if no runner is online
-- Fork PRs must not receive repository secrets
-- See docs/operations/self-hosted-runners.md
+The public repository runs on standard GitHub-hosted Ubuntu 24.04. Keep actions pinned by commit and workflows read-only. Never pass repository secrets to fork PRs.
 
-## Troubleshooting local runners
-
-1. Confirm the runner service is online in GitHub → Settings → Actions → Runners
-2. Run `pnpm runner:check` on the host
-3. Clear stale workspaces under the runner directory
-4. Re-register if the token was rotated
+Reproduce the PR with `pnpm verify`, `pnpm worker:check` and `pnpm deps:audit`. Run `pnpm verify main` for the default branch suite or `pnpm verify all` for scheduled coverage. See [CI operations](docs/operations/ci.md) for browser installation and queued jobs.
 
 ## Updating dependencies safely
 

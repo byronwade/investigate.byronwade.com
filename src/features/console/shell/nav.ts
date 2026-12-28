@@ -76,7 +76,7 @@ export const caseTabs: CaseNavItem[] = [
 export const agencySidebarGroups: CaseNavGroup[] = [
   {
     id: 'command',
-    label: 'Command',
+    label: 'Workspace',
     items: [
       {
         to: '/console/command-center',
@@ -223,7 +223,7 @@ export const agencySidebarGroups: CaseNavGroup[] = [
 export const sidebarGroups: CaseNavGroup[] = [
   {
     id: 'command',
-    label: 'Command center',
+    label: 'Workspace',
     items: [
       {
         to: '/console/command-center',
@@ -320,6 +320,12 @@ export const paperReferenceNav: CaseNavItem = {
 export const agencyCommandDestinations: CaseNavItem[] = agencySidebarGroups.flatMap(
   (group) => group.items,
 );
+
+export const creationDestinations = [
+  { to: '/console/cases/$caseId/leads', label: 'New lead' },
+  { to: '/console/cases/$caseId/evidence', label: 'New evidence' },
+  { to: '/console/cases/$caseId/interview', label: 'New interview' },
+];
 
 export function resolveCaseNavTo(to: string, caseId: string): string {
   return to.replaceAll('$caseId', caseId);

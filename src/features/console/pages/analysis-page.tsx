@@ -21,7 +21,7 @@ export function AnalysisPage({ caseId }: { caseId: string }): React.JSX.Element 
         description={model.description}
         meta={
           <span className="inline-flex items-center gap-2">
-            <CirclesThreePlus aria-hidden="true" weight="duotone" className="size-3.5" />
+            <CirclesThreePlus aria-hidden="true" weight="regular" className="size-3.5" />
             {model.columns.reduce((count, column) => count + column.items.length, 0)} board items
           </span>
         }

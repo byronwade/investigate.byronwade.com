@@ -1,7 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { lazy, Suspense } from 'react';
-
-import '#/features/console/styles/console.css';
+import consoleCss from '#/features/console/styles/console.css?url';
 
 const WorkspaceShell = lazy(() =>
   import('#/features/workspace/workspace-shell').then((m) => ({
@@ -11,6 +10,7 @@ const WorkspaceShell = lazy(() =>
 
 export const Route = createFileRoute('/workspace')({
   head: () => ({
+    links: [{ rel: 'stylesheet', href: consoleCss }],
     meta: [
       { title: 'Workspace · Investigate' },
       {

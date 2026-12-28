@@ -14,7 +14,7 @@ vi.mock('@tauri-apps/plugin-dialog', () => ({
   open: (...args: unknown[]) => dialogOpenMock(...args),
 }));
 
-import { DEFAULT_ENHANCEMENT_RECIPE } from '#/lib/shared/harness-types';
+import { DEFAULT_ENHANCEMENT_RECIPE } from '#/lib/shared/harness-display';
 
 import { desktopBridge, isTauriRuntime } from './tauri-bridge';
 
