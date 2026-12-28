@@ -1,8 +1,6 @@
 # Investigate
 
-Production-grade **TanStack Start** application foundation for a serious SaaS product and a team of human + AI developers.
-
-This repository is immediately usable locally, secure by default, documented thoroughly, and gated by a complete quality pipeline (`pnpm verify`).
+Investigate is a TanStack Start workspace for reviewing case records, evidence and decisions. The console runs against typed example data. Changes such as approvals, intake decisions and closure are local to the current view. The feedback demo validates input on the server without saving it.
 
 ## Technology stack
 
@@ -12,7 +10,7 @@ This repository is immediately usable locally, secure by default, documented tho
 | Routing | TanStack Router (file-based) |
 | Server state | TanStack Query (where client cache helps) |
 | Build | Vite 8 |
-| Deploy adapter | Nitro (Node.js server output) |
+| Deploy adapter | Nitro for Cloudflare Workers, with an explicit Node build |
 | Language | TypeScript (strict) |
 | Styling | Tailwind CSS v4 + CSS design tokens |
 | Lint/format | Biome |
@@ -35,8 +33,8 @@ Details: [docs/architecture/overview.md](./docs/architecture/overview.md)
 
 ## Prerequisites
 
-- Node.js 22 LTS
-- pnpm 10.33.3+
+- Node.js 22.14 or newer
+- pnpm 10.33.3
 - Git
 
 ## Quick start
@@ -77,6 +75,7 @@ See `.env.example`. Access only through `src/lib/shared/env.ts`.
 
 - Unit/integration: `pnpm test`, coverage via `pnpm test:coverage`
 - E2E smoke: `pnpm test:e2e:smoke`
+- Run Chromium, mobile, Firefox, WebKit and accessibility checks with `pnpm test:e2e:all`. Install the matching browsers with `pnpm exec playwright install`.
 - Accessibility: `pnpm test:a11y`
 - Strategy: [docs/testing/strategy.md](./docs/testing/strategy.md)
 
@@ -124,13 +123,17 @@ scripts/ci        # verify, budgets, release checks
 e2e/              # Playwright tests
 ```
 
-## Deployment extension point
+## Run a production build locally
 
-Primary local/server target: **Node.js via Nitro** (`pnpm build` → `pnpm start` → `.output/server/index.mjs`).
+| Purpose | Commands |
+| --- | --- |
+| Cloudflare Worker with local static assets | `pnpm build` then `pnpm start` |
+| Package the Worker without publishing | `pnpm build` then `pnpm worker:check` |
+| Standalone Node server | `pnpm build:node` then `pnpm start` |
 
-This repository is also linked to **Vercel**. Because the project previously used Next.js, `vercel.json` explicitly sets `"framework": "tanstack-start"` so preview/production builds use the TanStack Start + Nitro path instead of a stale Next.js preset. See [docs/operations/vercel.md](./docs/operations/vercel.md).
+`pnpm start` reads the Nitro preset of the last build. The Worker runs through the pinned Wrangler in local mode on `127.0.0.1:3000`. Set `PORT` to change the port. Rebuild after switching targets. See [the runtime decision](./docs/decisions/0011-cloudflare-runtime.md).
 
-Apply security headers from `getSecurityHeaders()` at the hosting edge or Nitro hook when deploying. Other adapters (Cloudflare/Netlify/Railway) can replace Nitro later — see ADR-0002.
+The [existing Vercel setup](./docs/operations/vercel.md) still uses the TanStack Start framework preset and Nitro detection on the hosted build. Deployment, domain changes and hosting policy remain separate release steps. The security headers helper requires deployment-specific integration.
 
 ## Generated files
 

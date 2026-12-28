@@ -1,6 +1,5 @@
 import { createFileRoute, Outlet, useRouterState } from '@tanstack/react-router';
 
-import { getMediaWorkbench, getWorkspacePage } from '#/features/console/data';
 import { AgencyShell } from '#/features/console/shell/agency-shell';
 
 const CRUMB_BY_PATH: Record<string, string> = {
@@ -36,11 +35,7 @@ export const Route = createFileRoute('/console/_workspace')({
 
 function WorkspaceLayout() {
   const pathname = useRouterState({ select: (s) => s.location.pathname });
-  const crumb =
-    CRUMB_BY_PATH[pathname] ??
-    getWorkspacePage(pathname.split('/').pop() ?? '')?.crumb ??
-    getMediaWorkbench(pathname.split('/').pop() ?? '')?.crumb ??
-    'Workspace';
+  const crumb = CRUMB_BY_PATH[pathname] ?? 'Workspace';
 
   return (
     <AgencyShell crumb={crumb}>

@@ -24,13 +24,12 @@ export function DirectoryList({
   const [query, setQuery] = useState('');
   const normalized = query.trim().toLowerCase();
 
+  const category = filter.toLowerCase();
   const filtered = entries.filter((entry) => {
     const matchesFilter =
       filter === 'All' ||
-      entry.kind === filter ||
-      entry.status === filter ||
-      entry.kind.toLowerCase() === filter.toLowerCase() ||
-      entry.status.toLowerCase() === filter.toLowerCase();
+      entry.kind.toLowerCase() === category ||
+      entry.status.toLowerCase() === category;
     if (!matchesFilter) {
       return false;
     }
@@ -57,7 +56,7 @@ export function DirectoryList({
           onChange={(event) => setQuery(event.target.value)}
           placeholder="Filter…"
           aria-label={filterLabel}
-          className="h-11 w-full max-w-xs rounded-[7px] border-[var(--console-hairline)] bg-transparent text-[13px] sm:h-9"
+          className="h-11 w-full max-w-xs rounded-md border-[var(--console-hairline)] bg-transparent text-[13px] sm:h-9"
         />
       </div>
 

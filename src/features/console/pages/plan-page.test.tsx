@@ -1,27 +1,11 @@
 import { render, screen } from '@testing-library/react';
-import type * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
-import { DEFAULT_CASE_ID } from '#/features/console/data';
+import { DEFAULT_CASE_ID } from '#/features/console/data/case-id';
 
 import { PlanPage } from './plan-page';
 
-vi.mock('@tanstack/react-router', () => ({
-  Link: ({
-    children,
-    to,
-    className,
-    ...rest
-  }: {
-    children: React.ReactNode;
-    to: string;
-    className?: string;
-  }) => (
-    <a href={to} className={className} {...rest}>
-      {children}
-    </a>
-  ),
-}));
+vi.mock('@tanstack/react-router', async () => (await import('#/test/router-stub')).routerStub());
 
 describe('PlanPage', () => {
   it('renders hypotheses and planned steps', () => {

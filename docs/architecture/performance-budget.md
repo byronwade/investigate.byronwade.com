@@ -8,7 +8,13 @@ Starter budgets enforced by `pnpm perf` (uncompressed on-disk assets after build
 | Total CSS | 120 KiB |
 | Largest JS chunk (shared/entry) | 450 KiB |
 
-Lazy Investigation Console Paper dumps (`src/features/console/screens/paper/*`, one chunk per `/console/<slug>` route) are excluded from the total/largest JS budgets so exact visual exports do not inflate the marketing-shell baseline. Their aggregate size is still printed by `pnpm perf` for visibility.
+Each Paper artboard under `src/features/console/screens/paper/` loads on demand at `/console/reference/<slug>`. The build places those chunks in `assets/paper/`. The budget checks that each artboard has its own chunk and reports their total separately. Every working route counts toward both JavaScript limits, including routes with the same names as archived screens.
+
+## Initial page load
+
+The Chromium smoke tests open the production build in a fresh browser context for each route. Once the theme button is interactive, Resource Timing counts decoded JavaScript bytes. Home and Foundation each have a 450 KiB limit. Command center and case overview each have a 600 KiB limit. None may load a Paper chunk. Use the production build when running these checks locally.
+
+These measurements cover individual page loads. The on-disk limits above cover the complete app. Neither measures compressed transfer size or network latency.
 
 ## Core Web Vitals / Lighthouse expectations
 

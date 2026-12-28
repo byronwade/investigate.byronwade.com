@@ -13,6 +13,28 @@ describe('validateFeedback', () => {
     }
   });
 
+  it('trims whitespace before validating both limits', () => {
+    for (const [name, message] of [
+      ['Jo', '0123456789'],
+      ['n'.repeat(80), 'x'.repeat(500)],
+    ]) {
+      expect(validateFeedback({ name: ` ${name} `, message: ` ${message} ` })).toEqual({
+        success: true,
+        data: { name, message },
+      });
+    }
+    expect(validateFeedback({ name: 'n'.repeat(81), message: 'x'.repeat(501) })).toEqual({
+      success: false,
+      fieldErrors: {
+        name: 'Name must be 80 characters or fewer',
+        message: 'Message must be 500 characters or fewer',
+      },
+    });
+    expect(validateFeedback({ name: '  ', message: '         ' })).toMatchObject({
+      success: false,
+    });
+  });
+
   it('returns field errors for short values', () => {
     const result = validateFeedback({ name: 'A', message: 'Too short' });
     expect(result.success).toBe(false);

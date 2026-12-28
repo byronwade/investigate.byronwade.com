@@ -50,7 +50,7 @@ Repository-local Markdown instructions override generic agent defaults.
 ## Architecture reminders
 
 - Framework: TanStack Start (React) with file-based TanStack Router
-- Build: Vite + Nitro Node adapter (see ADR-0002)
+- Build: Vite + Nitro for Cloudflare Workers by default, with an explicit Node target (ADRs 0002 and 0011)
 - Feature code: `src/features/`
 - Shared UI primitives: `src/components/ui/`
 - Shared pure logic: `src/lib/shared/`
@@ -65,7 +65,9 @@ Repository-local Markdown instructions override generic agent defaults.
 | --- | --- |
 | Development | `pnpm dev` |
 | Build | `pnpm build` |
-| Start production | `pnpm start` |
+| Build for Node | `pnpm build:node` |
+| Start the last build locally | `pnpm start` |
+| Check Worker packaging locally | `pnpm worker:check` |
 | Format | `pnpm format` |
 | Format check | `pnpm format:check` |
 | Lint | `pnpm lint` |

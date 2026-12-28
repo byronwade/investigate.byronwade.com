@@ -55,7 +55,7 @@ export function CasesPortfolioPage(): React.JSX.Element {
           action={
             <ConsoleLink
               to="/console/intake"
-              className="text-[13px] text-[var(--console-offence)] underline-offset-4 hover:underline"
+              className="text-[13px] text-[var(--console-offence)] inline-block py-1.5 underline-offset-4 hover:text-[var(--pointer)] hover:underline"
             >
               Go to intake
             </ConsoleLink>
@@ -80,7 +80,7 @@ export function CasesPortfolioPage(): React.JSX.Element {
                         {item.status}
                       </span>
                     </div>
-                    <p className="font-[family-name:var(--console-font-mono)] text-[11px] text-[var(--console-muted)]">
+                    <p className="font-[family-name:var(--console-font-mono)] text-xs text-[var(--console-muted)]">
                       {item.number}
                     </p>
                     <p className="text-[12px] text-[var(--console-body)]">
@@ -93,50 +93,35 @@ export function CasesPortfolioPage(): React.JSX.Element {
           </ul>
 
           <div className="hidden md:block">
-            <Table className="text-[13px]">
+            <Table>
               <TableHeader>
-                <TableRow className="border-[var(--console-hairline)] hover:bg-transparent">
-                  <TableHead className="h-8 px-0 text-[12px] font-medium text-[var(--console-muted)]">
-                    Case
-                  </TableHead>
-                  <TableHead className="h-8 px-0 text-[12px] font-medium text-[var(--console-muted)]">
-                    Number
-                  </TableHead>
-                  <TableHead className="h-8 px-0 text-[12px] font-medium text-[var(--console-muted)]">
-                    Squad
-                  </TableHead>
-                  <TableHead className="h-8 px-0 text-[12px] font-medium text-[var(--console-muted)]">
-                    Opened
-                  </TableHead>
-                  <TableHead className="h-8 px-0 text-right text-[12px] font-medium text-[var(--console-muted)]">
-                    Status
-                  </TableHead>
+                <TableRow>
+                  <TableHead>Case</TableHead>
+                  <TableHead>Number</TableHead>
+                  <TableHead>Squad</TableHead>
+                  <TableHead>Opened</TableHead>
+                  <TableHead className="text-right">Status</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {filtered.map((item) => (
-                  <TableRow
-                    key={item.id}
-                    className="border-[var(--console-strip)] hover:bg-[var(--console-strip)]"
-                  >
-                    <TableCell className="px-0 py-2.5">
+                  <TableRow key={item.id}>
+                    <TableCell>
                       <ConsoleLink
                         to={item.href}
-                        className="font-medium text-[var(--console-ink)] underline-offset-4 hover:underline"
+                        className="font-medium text-[var(--console-ink)] inline-block py-1.5 underline-offset-4 hover:text-[var(--pointer)] hover:underline"
                       >
                         {item.title}
                       </ConsoleLink>
                     </TableCell>
-                    <TableCell className="px-0 py-2.5 font-[family-name:var(--console-font-mono)] text-[12px] text-[var(--console-muted)]">
+                    <TableCell className="font-mono text-xs text-muted-foreground">
                       {item.number}
                     </TableCell>
-                    <TableCell className="px-0 py-2.5 text-[var(--console-body)]">
-                      {item.squad}
-                    </TableCell>
-                    <TableCell className="px-0 py-2.5 text-[var(--console-muted)]">
+                    <TableCell className="text-[var(--console-body)]">{item.squad}</TableCell>
+                    <TableCell className="text-[var(--console-muted)]">
                       {item.openedLabel}
                     </TableCell>
-                    <TableCell className="px-0 py-2.5 text-right">
+                    <TableCell className="text-right">
                       <span className="inline-flex items-center justify-end gap-2 text-[12px] text-[var(--console-muted)]">
                         <StatusDot tone={item.status === 'open' ? 'ok' : 'muted'} />
                         {item.status}

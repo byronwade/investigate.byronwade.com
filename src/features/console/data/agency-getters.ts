@@ -4,14 +4,12 @@ import {
   approvalsModel,
   caseWorkspacePages,
   closureModel,
-  commandCenter,
   courtProductionModel,
   digitalEvidenceQueue,
   discoveryQueue,
   forensicsQueue,
   foundationsDocs,
   handoffModel,
-  incidentsModel,
   intakeModel,
   intelligenceModel,
   interviewsIndexModel,
@@ -37,10 +35,8 @@ import type {
   ApprovalsModel,
   CaseQueueModel,
   ClosureModel,
-  CommandCenterModel,
   DirectoryModel,
   DocsPageModel,
-  IncidentsModel,
   IntakeModel,
   IntelligenceModel,
   InterviewTranscriptModel,
@@ -55,12 +51,8 @@ import type {
   SearchModel,
   WorkspacePageModel,
 } from './agency-types';
-import { getCase, listPeople } from './getters';
-import type { CaseId, PersonRecord } from './types';
-
-export function getCommandCenter(): CommandCenterModel {
-  return commandCenter;
-}
+import { getCase } from './getters';
+import type { CaseId } from './types';
 
 export function listPortfolioCases(): PortfolioCase[] {
   return portfolioCases;
@@ -81,10 +73,6 @@ export function getMediaWorkbench(slug: string): MediaWorkbenchModel | null {
   return mediaWorkbenches[slug] ?? null;
 }
 
-export function getPerson(caseId: CaseId, personId: string): PersonRecord | null {
-  return listPeople(caseId).find((person) => person.id === personId) ?? null;
-}
-
 export function getIntake(): IntakeModel {
   return intakeModel;
 }
@@ -102,10 +90,6 @@ export function getSearch(): SearchModel {
 
 export function getIntelligence(): IntelligenceModel {
   return intelligenceModel;
-}
-
-export function getIncidents(): IncidentsModel {
-  return incidentsModel;
 }
 
 export function getInterviewsIndex(): DirectoryModel {

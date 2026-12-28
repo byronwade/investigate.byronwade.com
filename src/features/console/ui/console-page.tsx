@@ -12,11 +12,6 @@ export function ConsolePage({
   className?: string;
 }): React.JSX.Element {
   return (
-    <div
-      data-surface="console"
-      className={cn(loose ? 'console-page-loose' : 'console-page', className)}
-    >
-      {children}
-    </div>
+    <div className={cn(loose ? 'console-page-loose' : 'console-page', className)}>{children}</div>
   );
 }

@@ -1,40 +1,15 @@
 import { render, screen } from '@testing-library/react';
-import type * as React from 'react';
+import { renderToString } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
-
-import { ConsoleRailProvider, useConsoleRail } from '#/features/console/shell/rail-context';
+import { getOverview } from '#/features/console/data/getters';
+import { OverviewRailPanel } from '#/features/console/ui/overview-rail-panel';
 
 import { OverviewPage } from './overview-page';
 
-vi.mock('@tanstack/react-router', () => ({
-  Link: ({
-    children,
-    to,
-    className,
-    ...rest
-  }: {
-    children: React.ReactNode;
-    to: string;
-    className?: string;
-  }) => (
-    <a href={to} className={className} {...rest}>
-      {children}
-    </a>
-  ),
-}));
-
-function RailSlot(): React.JSX.Element {
-  const rail = useConsoleRail();
-  return <div data-testid="rail-slot">{rail}</div>;
-}
+vi.mock('@tanstack/react-router', async () => (await import('#/test/router-stub')).routerStub());
 
 function renderOverview(caseId = 'northridge') {
-  return render(
-    <ConsoleRailProvider>
-      <OverviewPage caseId={caseId} />
-      <RailSlot />
-    </ConsoleRailProvider>,
-  );
+  return render(<OverviewPage caseId={caseId} />);
 }
 
 describe('OverviewPage', () => {
@@ -58,11 +33,12 @@ describe('OverviewPage', () => {
     ).toBeInTheDocument();
   });
 
-  it('publishes techniques rail into ConsoleRailContext', () => {
-    renderOverview();
-    const slot = screen.getByTestId('rail-slot');
-    expect(slot).toHaveTextContent('Techniques at this level');
-    expect(slot).toHaveTextContent('Your access');
+  it('renders both inspector groups on the server, before hydration', () => {
+    const overview = getOverview('northridge');
+    if (!overview) throw new Error('Missing Northridge fixture');
+    const html = renderToString(<OverviewRailPanel rail={overview.rail} />);
+    expect(html).toContain('Techniques at this level');
+    expect(html).toContain('Your access');
   });
 
   it('exposes a compact techniques section for narrow viewports', () => {

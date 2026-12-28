@@ -45,5 +45,10 @@ jobs:
       - name: Bundle report
         run: pnpm bundle:report
 
+      - name: Validate the Worker package locally
+        run: pnpm worker:check
+        env:
+          WRANGLER_SEND_METRICS: 'false'
+
       - name: Enforce budgets
         run: pnpm perf

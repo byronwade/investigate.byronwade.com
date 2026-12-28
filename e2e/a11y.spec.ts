@@ -1,20 +1,44 @@
 import AxeBuilder from '@axe-core/playwright';
-import { expect, test } from '@playwright/test';
+import { expect, type Page, test } from '@playwright/test';
 
-test('home route has no serious or critical axe violations', async ({ page }) => {
-  await page.goto('/');
-  const results = await new AxeBuilder({ page }).analyze();
-  const serious = results.violations.filter(
-    (v) => v.impact === 'serious' || v.impact === 'critical',
-  );
+async function checkPage(page: Page) {
+  await page.evaluate(() => document.fonts.ready);
+  const { violations } = await new AxeBuilder({ page }).analyze();
+  const serious = violations.filter(({ impact }) => impact === 'serious' || impact === 'critical');
   expect(serious, JSON.stringify(serious, null, 2)).toEqual([]);
+}
+
+for (const route of ['/', '/foundation', '/console/cases/northridge/overview']) {
+  test(`${route} has no serious or critical axe violations`, async ({ page }) => {
+    await page.goto(route);
+    await checkPage(page);
+  });
+}
+
+test('dark command center and keyboard search are accessible', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.goto('/console/command-center');
+  const open = page.getByRole('button', { name: 'Open command palette' });
+  await expect(open).toBeEnabled();
+  await checkPage(page);
+  await open.click();
+  await expect(page.getByRole('combobox')).toBeFocused();
+  await checkPage(page);
 });
 
-test('foundation route has no serious or critical axe violations', async ({ page }) => {
-  await page.goto('/foundation');
-  const results = await new AxeBuilder({ page }).analyze();
-  const serious = results.violations.filter(
-    (v) => v.impact === 'serious' || v.impact === 'critical',
-  );
-  expect(serious, JSON.stringify(serious, null, 2)).toEqual([]);
+test('compact leads board is reachable and scrollable by keyboard', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  await page.goto('/console/cases/northridge/leads');
+  const board = page.getByRole('region', { name: 'Leads by status' });
+  const next = board.getByRole('link', { name: 'Next column, Active' });
+  await next.focus();
+  await page.keyboard.press('Enter');
+  await expect(board.getByRole('region', { name: 'Active' })).toBeFocused();
+  await expect.poll(() => board.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+  await page.keyboard.press('Tab');
+  await expect(board.getByRole('link', { name: 'Previous column, Triage' })).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(board.getByRole('region', { name: 'Triage' })).toBeFocused();
+  await checkPage(page);
 });

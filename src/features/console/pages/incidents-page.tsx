@@ -1,18 +1,18 @@
 'use client';
 
-import { MapPin } from '@phosphor-icons/react/dist/csr/MapPin';
 import type * as React from 'react';
 import { useState } from 'react';
+import { ActionButton } from '#/components/ui/action-button';
 
 import { Badge } from '#/components/ui/badge';
 import { Button } from '#/components/ui/button';
-import { getIncidents } from '#/features/console/data/agency-getters';
+import { getIncidents } from '#/features/console/data/incidents';
 import { ConsoleLink } from '#/features/console/shell/console-link';
 import { consoleActionClass } from '#/features/console/ui/console-action';
 import { ConsolePage } from '#/features/console/ui/console-page';
 import { DetailPanel } from '#/features/console/ui/detail-panel';
 import { EmptyState } from '#/features/console/ui/empty-state';
-import { FixtureCanvas } from '#/features/console/ui/fixture-canvas';
+import { FieldMap, MapMarker } from '#/features/console/ui/field-map';
 import { PageHeader } from '#/features/console/ui/page-header';
 import { SectionHeader } from '#/features/console/ui/section-header';
 import { StatusDot } from '#/features/console/ui/status-dot';
@@ -33,35 +33,24 @@ export function IncidentsPage(): React.JSX.Element {
       />
 
       <div className="grid gap-5 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,0.8fr)]">
-        <FixtureCanvas
-          label="Chicago field overlay"
-          caption="Fixture map · pins are mock locations only"
-        >
-          {model.pins.map((pin, index) => {
-            const left = `${16 + (index % 2) * 36}%`;
-            const top = `${42 + Math.floor(index / 2) * 26}%`;
-            const isSelected = selected?.id === pin.id;
-            return (
-              <button
-                key={pin.id}
-                type="button"
-                onClick={() => setSelectedId(pin.id)}
-                className={cn(
-                  'absolute inline-flex size-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-md border shadow-sm transition-colors',
-                  isSelected
-                    ? 'border-[var(--console-ink)] bg-[var(--console-ink)] text-white'
-                    : 'border-[var(--console-hairline)] bg-[var(--console-ground)] text-[var(--console-ink)] hover:bg-[var(--console-strip)]',
-                )}
-                style={{ left, top }}
-                aria-label={pin.label}
-                aria-pressed={isSelected}
-              >
-                <MapPin aria-hidden="true" weight="fill" className="size-3.5" />
-              </button>
-            );
-          })}
-        </FixtureCanvas>
-
+        <section className="min-w-0 space-y-2" aria-label="Chicago field overlay">
+          <div className="h-[clamp(18rem,46vw,35rem)]">
+            <FieldMap>
+              {model.pins.map((pin, index) => (
+                <MapMarker
+                  key={pin.id}
+                  index={index}
+                  selected={selected?.id === pin.id}
+                  onSelect={() => setSelectedId(pin.id)}
+                  label={pin.label}
+                />
+              ))}
+            </FieldMap>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Fixture map · pins are mock locations only
+          </p>
+        </section>
         <div className="space-y-3">
           <SectionHeader title="Mapped incidents" hint={`${model.pins.length} pins`} inlineHint />
           <ul className="console-list">
@@ -69,10 +58,13 @@ export function IncidentsPage(): React.JSX.Element {
               const isSelected = selected?.id === pin.id;
               return (
                 <li key={pin.id}>
-                  <button
+                  <ActionButton
                     type="button"
                     onClick={() => setSelectedId(pin.id)}
-                    className={cn('console-row', isSelected && 'console-row-active')}
+                    className={cn(
+                      'console-row flex-col! items-stretch! gap-1!',
+                      isSelected && 'console-row-active',
+                    )}
                     aria-pressed={isSelected}
                   >
                     <div className="flex items-center gap-2">
@@ -86,7 +78,7 @@ export function IncidentsPage(): React.JSX.Element {
                     </div>
                     <p className="text-[13px] text-[var(--console-body)]">{pin.summary}</p>
                     <p className="console-meta">{pin.coords}</p>
-                  </button>
+                  </ActionButton>
                   {isSelected && selected.href ? (
                     <div className="px-1 pt-1 pb-3 xl:hidden">
                       <Button type="button" size="sm" className={consoleActionClass} asChild>
@@ -103,7 +95,7 @@ export function IncidentsPage(): React.JSX.Element {
             <DetailPanel className="hidden xl:block">
               <div className="flex flex-wrap items-center gap-2">
                 <StatusDot tone={selected.tone} />
-                <h2 className="text-[14px] font-semibold text-[var(--console-ink)]">
+                <h2 className="text-[14px] font-medium text-[var(--console-ink)]">
                   {selected.label}
                 </h2>
                 <Badge variant="secondary" className="rounded-md">

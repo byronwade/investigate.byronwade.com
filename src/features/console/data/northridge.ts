@@ -1,3 +1,4 @@
+import { DEFAULT_CASE_ID as NORTHRIDGE_CASE_ID } from './case-id';
 import type {
   CaseRecord,
   EvidenceRecord,
@@ -6,8 +7,6 @@ import type {
   PersonRecord,
   TimelineEventRecord,
 } from './types';
-
-export const NORTHRIDGE_CASE_ID = 'northridge';
 
 export const northridgeCase: CaseRecord = {
   id: NORTHRIDGE_CASE_ID,

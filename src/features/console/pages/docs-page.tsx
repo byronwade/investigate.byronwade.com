@@ -13,14 +13,14 @@ export function DocsPage({ model }: { model: DocsPageModel }): React.JSX.Element
 
       <ul className="console-list">
         {model.principles.map((principle) => (
-          <li key={principle.id} className="console-row !items-start !py-4">
+          <li key={principle.id} className="console-row flex-row items-baseline gap-3 py-4">
             <StatusDot tone={principle.tone} />
             <div className="min-w-0 flex-1 space-y-2">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-[14px] font-semibold text-[var(--console-ink)]">
+                <h2 className="text-[14px] font-medium text-[var(--console-ink)]">
                   {principle.title}
                 </h2>
-                <Badge variant="secondary" className="rounded-md">
+                <Badge variant="secondary" className="max-w-full rounded-md whitespace-normal">
                   {principle.summary}
                 </Badge>
               </div>

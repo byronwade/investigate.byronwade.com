@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="Investigate">
   <title>Investigate</title>
-  <rect width="64" height="64" rx="14" fill="#156247"/>
-  <path d="M18 40.5 32 16l14 24.5H18Z" stroke="#F5F7F9" stroke-width="4" stroke-linejoin="round"/>
-  <circle cx="32" cy="44" r="3.5" fill="#AAD6C6"/>
+  <rect width="64" height="64" rx="16" fill="#202020"/>
+  <path d="M15 45 32 15l17 30H15Z" stroke="#faf9f6" stroke-width="4.5" stroke-linejoin="round"/>
+  <circle cx="32" cy="36" r="4.25" fill="#89abff"/>
 </svg>

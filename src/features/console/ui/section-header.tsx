@@ -19,9 +19,7 @@ export function SectionHeader({
   inlineHint?: boolean;
 }): React.JSX.Element {
   return (
-    <div
-      className={cn('console-section-head', inlineHint && 'console-section-head-inline', className)}
-    >
+    <div className={cn('console-section-head', className)}>
       <div className={cn(inlineHint && 'flex min-w-0 items-baseline gap-2')}>
         <h2 id={titleId} className="console-section-title">
           {title}

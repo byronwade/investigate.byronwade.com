@@ -3,10 +3,8 @@ import type {
   ApprovalsModel,
   CaseQueueModel,
   ClosureModel,
-  CommandCenterModel,
   DirectoryModel,
   DocsPageModel,
-  IncidentsModel,
   IntakeModel,
   IntelligenceModel,
   InterviewTranscriptModel,
@@ -21,118 +19,7 @@ import type {
   SearchModel,
   WorkspacePageModel,
 } from './agency-types';
-import { NORTHRIDGE_CASE_ID } from './northridge';
-
-const DEFAULT_CASE_ID = NORTHRIDGE_CASE_ID;
-
-export const commandCenter: CommandCenterModel = {
-  greeting: 'Good morning, Dayo',
-  summary: [
-    '61 open cases',
-    'assistants ran overnight on 12 of them',
-    '18 decisions waiting on a human',
-  ],
-  waiting: {
-    id: 'waiting',
-    title: 'Waiting on you — soonest 4 of 11',
-    hint: 'no assistant can complete any of these — each one is a human-only decision',
-    rows: [
-      {
-        id: 'w1',
-        primary: 'Northridge',
-        secondary: 'Accept a potentially exculpatory finding and route it to the prosecution team',
-        meta: 'brady review',
-        due: 'due 04 Mar',
-        tone: 'warn',
-        href: `/console/cases/${DEFAULT_CASE_ID}/overview`,
-      },
-      {
-        id: 'w2',
-        primary: 'Northridge',
-        secondary: 'Elevate a person of interest to subject — requires a written factual basis',
-        meta: 'role elevation',
-        due: 'today',
-        tone: 'warn',
-        href: `/console/cases/${DEFAULT_CASE_ID}/people`,
-      },
-      {
-        id: 'w3',
-        primary: 'Halstead Transit',
-        secondary:
-          'Approve a warrant affidavit — every assertion is source-cited, none are assistant-authored facts',
-        meta: 'probable cause',
-        due: '2 days',
-        tone: 'danger',
-      },
-      {
-        id: 'w4',
-        primary: 'Cortland Wire',
-        secondary:
-          'Confirm redactions before defense production — assistant proposed, human must confirm',
-        meta: 'disclosure',
-        due: '06 Mar',
-        tone: 'warn',
-      },
-    ],
-  },
-  overnight: {
-    id: 'overnight',
-    title: 'Assistant runs overnight',
-    hint: 'every run is logged with the records it read and the records it was denied',
-    rows: [
-      {
-        id: 'r8841',
-        primary: 'RUN 8841 · Northridge',
-        secondary: 'Contradiction sweep — 3 found, 1 potentially exculpatory',
-        meta: '41 read · 4 denied',
-        due: 'running',
-        tone: 'sensor',
-      },
-      {
-        id: 'r8836',
-        primary: 'RUN 8836 · Halstead Transit',
-        secondary:
-          'Drafted a warrant affidavit from verified records only — 0 unsupported assertions',
-        meta: '88 read · 0 denied',
-        due: 'complete',
-        tone: 'ok',
-      },
-      {
-        id: 'r8831',
-        primary: 'RUN 8831 · Cortland Wire',
-        secondary: 'Retention hold check across 6 systems — 2 holds expiring this week',
-        meta: '12 read · 1 denied',
-        due: 'complete',
-        tone: 'ok',
-      },
-    ],
-  },
-  attention: {
-    id: 'attention',
-    title: 'Squad attention',
-    hint: 'surface items from shared queues that are not yet assigned to you',
-    rows: [
-      {
-        id: 'a1',
-        primary: 'Intake backlog',
-        secondary: '24 tips awaiting triage classification',
-        meta: 'intake',
-        due: 'open',
-        tone: 'warn',
-        href: '/console/intake',
-      },
-      {
-        id: 'a2',
-        primary: 'Prosecution packet',
-        secondary: 'Northridge Brady index incomplete for next production',
-        meta: 'prosecution',
-        due: 'flagged',
-        tone: 'danger',
-        href: '/console/prosecution',
-      },
-    ],
-  },
-};
+import { DEFAULT_CASE_ID } from './case-id';
 
 export const portfolioCases: PortfolioCase[] = [
   {
@@ -656,7 +543,7 @@ export const workspacePages: Record<string, WorkspacePageModel> = {
     'foundations',
     'Foundations',
     'Foundations',
-    'Console design tokens, type, density, and component principles (docs route).',
+    'How color, type and layout work across the console.',
     [
       {
         id: 'fd',
@@ -665,21 +552,21 @@ export const workspacePages: Record<string, WorkspacePageModel> = {
           {
             id: 'fd1',
             primary: 'Ink on ground',
-            secondary: '#111111 on #FFFFFF · hairline #ECECEC · muted floor #6B6B6B',
+            secondary: 'Neutral sheets, quiet navigation and a blue focus indicator.',
             meta: 'color',
             tone: 'muted',
           },
           {
             id: 'fd2',
-            primary: 'Geist / Geist Mono',
-            secondary: 'UI sans + mono for case numbers and classification',
+            primary: 'Inter and Geist Mono',
+            secondary: 'Inter for text, Geist Mono for case numbers and classification',
             meta: 'type',
             tone: 'muted',
           },
           {
             id: 'fd3',
-            primary: 'Shell chrome is shared',
-            secondary: 'Pages fill main (+ optional rail) only',
+            primary: 'Shared navigation',
+            secondary: 'Each workspace has a main sheet and an optional inspector',
             meta: 'layout',
             tone: 'ok',
           },
@@ -1359,49 +1246,6 @@ export const intelligenceModel: IntelligenceModel = {
   ],
 };
 
-export const incidentsModel: IncidentsModel = {
-  title: 'Incidents map',
-  description: 'Geographic and temporal incident overlays tied to open cases — mock pins only.',
-  meta: '4 pins · Chicago field',
-  selectedId: 'm1',
-  pins: [
-    {
-      id: 'm1',
-      label: 'Northridge Township Hall',
-      summary: 'Award vote night · badge-access anomaly cluster',
-      coords: '41.921°N · 87.701°W',
-      when: '11 Feb',
-      tone: 'warn',
-      href: `/console/cases/${DEFAULT_CASE_ID}/scene`,
-    },
-    {
-      id: 'm2',
-      label: 'Halstead depot',
-      summary: 'Subcontractor cash drop allegation — uncorroborated',
-      coords: '41.882°N · 87.642°W',
-      when: '22 Jan',
-      tone: 'muted',
-    },
-    {
-      id: 'm3',
-      label: 'Vendor warehouse — invoice staging',
-      summary: 'Walkthrough pending · access request open',
-      coords: '41.867°N · 87.689°W',
-      when: 'pending',
-      tone: 'warn',
-      href: `/console/cases/${DEFAULT_CASE_ID}/scene`,
-    },
-    {
-      id: 'm4',
-      label: 'Cortland remittance desk',
-      summary: 'Wire pattern observation · no scene package yet',
-      coords: '41.895°N · 87.628°W',
-      when: '18 Nov',
-      tone: 'ok',
-    },
-  ],
-};
-
 export const interviewsIndexModel: DirectoryModel = {
   title: 'Interviews index',
   description: 'Interview schedule, transcripts, and contradiction flags.',
@@ -1984,28 +1828,29 @@ export const courtProductionModel: DirectoryModel = {
 
 export const foundationsDocs: DocsPageModel = {
   title: 'Foundations',
-  description: 'Console design tokens, type, density, and component principles (docs route).',
+  description: 'How color, type and layout work across the console.',
   meta: 'Product docs',
   principles: [
     {
       id: 'fd1',
       title: 'Ink on ground',
-      summary: 'Four greys, no more',
-      detail: '#111111 on #FFFFFF · hairline #ECECEC · muted floor #6B6B6B · body #3D3D3D',
+      summary: 'Light and dark surfaces',
+      detail:
+        'Neutral panels separate casework from navigation. Blue marks selection, focus and live activity.',
       tone: 'muted',
     },
     {
       id: 'fd2',
-      title: 'Geist / Geist Mono',
-      summary: 'UI sans + mono for identifiers',
+      title: 'Inter and Geist Mono',
+      summary: 'Inter for text, Geist Mono for identifiers',
       detail: 'Case numbers, classification, hashes, and times always use mono.',
       tone: 'muted',
     },
     {
       id: 'fd3',
-      title: 'Shell chrome is shared',
-      summary: 'Pages fill main (+ optional rail) only',
-      detail: 'Classification, top bar, sidebar, and case tabs are never re-rendered by pages.',
+      title: 'Shared navigation',
+      summary: 'Each workspace has a main sheet and an optional inspector',
+      detail: 'The same classification strip, toolbar and case tabs follow you between pages.',
       tone: 'ok',
     },
   ],

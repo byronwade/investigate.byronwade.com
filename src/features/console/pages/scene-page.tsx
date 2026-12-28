@@ -23,7 +23,7 @@ export function ScenePage({ caseId }: { caseId: string }): React.JSX.Element | n
         description={model.description}
         meta={
           <span className="inline-flex items-center gap-2">
-            <Blueprint aria-hidden="true" weight="duotone" className="size-3.5" />
+            <Blueprint aria-hidden="true" weight="regular" className="size-3.5" />
             {model.meta}
           </span>
         }
@@ -46,13 +46,13 @@ export function ScenePage({ caseId }: { caseId: string }): React.JSX.Element | n
           {model.anchors.map((anchor, index) => (
             <div
               key={anchor.id}
-              className="absolute z-10 inline-flex items-center gap-1.5 rounded-md bg-[var(--console-ink)] px-2 py-1 text-[11px] text-white"
+              className="absolute z-10 inline-flex items-center gap-1.5 rounded-md bg-primary px-2 py-1 font-mono text-xs text-primary-foreground"
               style={{
-                left: `${20 + index * 22}%`,
+                left: `${14 + index * 25}%`,
                 top: `${30 + (index % 2) * 28}%`,
               }}
             >
-              <span className="console-meta !text-white/90">{anchor.label}</span>
+              {anchor.label}
             </div>
           ))}
         </FixtureCanvas>
@@ -65,7 +65,7 @@ export function ScenePage({ caseId }: { caseId: string }): React.JSX.Element | n
             ) : (
               <ul className="console-list">
                 {model.layers.map((layer) => (
-                  <li key={layer.id} className="console-row !items-start">
+                  <li key={layer.id} className="console-row flex-row items-baseline gap-3">
                     <StatusDot tone={layer.tone} />
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-2">

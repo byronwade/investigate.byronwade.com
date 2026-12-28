@@ -1,22 +1,12 @@
 import { createFileRoute } from '@tanstack/react-router';
-
-import { getCase } from '#/features/console/data';
+import { casePageTitle } from '#/features/console/data/case-page-title';
 import { EvidencePage } from '#/features/console/pages/evidence-page';
+import { consoleHead } from '#/features/console/route-meta';
 
 export const Route = createFileRoute('/console/cases/$caseId/evidence')({
   component: EvidenceRoute,
-  head: ({ params }) => {
-    const caseRecord = getCase(params.caseId);
-    return {
-      meta: [
-        {
-          title: caseRecord
-            ? `Evidence · ${caseRecord.title} · Investigation Console`
-            : 'Evidence · Investigation Console',
-        },
-      ],
-    };
-  },
+  loader: ({ params }) => casePageTitle(params.caseId, 'Evidence'),
+  head: consoleHead,
 });
 
 function EvidenceRoute() {

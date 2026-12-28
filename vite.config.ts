@@ -8,24 +8,55 @@ import { defineConfig } from 'vite';
 
 const isAnalyze = process.env.ANALYZE === 'true';
 
-export default defineConfig({
-  resolve: {
-    tsconfigPaths: true,
-  },
-  server: {
-    port: 3000,
-  },
-  build: {
-    sourcemap: true,
-    reportCompressedSize: true,
-    rollupOptions: {
-      output: {
-        manualChunks(id) {
-          if (id.includes('node_modules')) {
-            if (id.includes('@tanstack/react-query')) return 'query';
-            if (id.includes('@tanstack/react-router')) return 'router';
-          }
-          return undefined;
+export default defineConfig(({ mode }) => ({
+  resolve: { tsconfigPaths: true },
+  server: { port: 3000 },
+  build: { sourcemap: isAnalyze },
+  environments: {
+    client: {
+      build: {
+        rolldownOptions: {
+          output: {
+            codeSplitting: {
+              // Do not pull shared React dependencies into a lazy console chunk.
+              includeDependenciesRecursively: false,
+              groups: [
+                // Keep the runtime stable across routes. Dialogs and the archive stay on demand.
+                {
+                  name: 'react',
+                  test: /[\\/]node_modules[\\/](?:react-dom|react|scheduler)[\\/]/,
+                  includeDependenciesRecursively: true,
+                },
+                {
+                  name: 'router',
+                  test: /[\\/]@tanstack[\\/](?:react-router|router-core|react-start|start-client-core|react-start-client|react-store|store)[\\/]/,
+                  includeDependenciesRecursively: true,
+                },
+                {
+                  name: 'console-ui',
+                  test: /[\\/]src[\\/]features[\\/]console[\\/](?:shell[\\/](?!command-palette|mobile-nav|new-menu)|ui[\\/](?:console-(?:page|toast|action)|page-header|section-header|status-dot))/,
+                },
+                {
+                  name: 'case-data',
+                  test: /[\\/]src[\\/]features[\\/]console[\\/]data[\\/](?:getters|northridge|case-page-title)\.ts$/,
+                },
+                {
+                  name: 'public-icons',
+                  test: /[\\/]@phosphor-icons[\\/]react[\\/]dist[\\/](?:defs|csr)[\\/](?:ArrowRight|ArrowUpRight|Sun|Moon|MapTrifold|Users|Folder|SquaresFour|Tray)\./,
+                },
+                {
+                  name: 'console-icons',
+                  test: /[\\/]@phosphor-icons[\\/]react[\\/]dist[\\/](?:defs|csr)[\\/]/,
+                  minShareCount: 2,
+                },
+              ],
+            },
+            // Only the exact Paper artboards are excluded from the working-app JS budget.
+            chunkFileNames: ({ facadeModuleId }) =>
+              facadeModuleId?.replaceAll('\\', '/').includes('/src/features/console/screens/paper/')
+                ? 'assets/paper/[name]-[hash].js'
+                : 'assets/[name]-[hash].js',
+          },
         },
       },
     },
@@ -33,18 +64,27 @@ export default defineConfig({
   plugins: [
     devtools(),
     nitro({
-      // Vercel builds keep Nitro's automatic Vercel preset; every other build
-      // (the Cloudflare deploy) targets the Workers module preset.
-      ...(process.env.VERCEL
-        ? {}
-        : { preset: 'cloudflare_module', cloudflare: { deployConfig: false } }),
-      rollupConfig: {
-        external: [/^@sentry\//],
-      },
+      ...(mode === 'node'
+        ? { preset: 'node_server' }
+        : process.env.VERCEL
+          ? {}
+          : { preset: 'cloudflare_module', minify: true, cloudflare: { deployConfig: false } }),
+      rollupConfig: { external: [/^@sentry\//] },
     }),
     tailwindcss(),
-    tanstackStart(),
-    // React plugin must come after tanstackStart
+    tanstackStart({
+      router: {
+        codeSplittingOptions: {
+          splitBehavior: ({ routeId }) => {
+            // Case and media titles use local fixtures. Load them in the same chunk as the view.
+            if (routeId.startsWith('/console/cases/') || routeId.includes('/media/')) {
+              return [['loader', 'component']];
+            }
+            return undefined;
+          },
+        },
+      },
+    }),
     viteReact(),
     isAnalyze
       ? visualizer({
@@ -54,5 +94,5 @@ export default defineConfig({
           open: false,
         })
       : undefined,
-  ].filter(Boolean),
-});
+  ],
+}));

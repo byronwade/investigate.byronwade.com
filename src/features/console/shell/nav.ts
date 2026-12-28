@@ -76,7 +76,7 @@ export const caseTabs: CaseNavItem[] = [
 export const agencySidebarGroups: CaseNavGroup[] = [
   {
     id: 'command',
-    label: 'Command',
+    label: 'Workspace',
     items: [
       {
         to: '/console/command-center',
@@ -223,7 +223,7 @@ export const agencySidebarGroups: CaseNavGroup[] = [
 export const sidebarGroups: CaseNavGroup[] = [
   {
     id: 'command',
-    label: 'Command center',
+    label: 'Workspace',
     items: [
       {
         to: '/console/command-center',

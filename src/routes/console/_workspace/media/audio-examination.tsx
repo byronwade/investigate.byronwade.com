@@ -1,16 +1,12 @@
 import { createFileRoute, notFound } from '@tanstack/react-router';
-
-import { getMediaWorkbench } from '#/features/console/data';
+import { getMediaWorkbench } from '#/features/console/data/agency-getters';
 import { MediaWorkbenchPage } from '#/features/console/pages/media-workbench-page';
+import { consoleHead } from '#/features/console/route-meta';
 
 export const Route = createFileRoute('/console/_workspace/media/audio-examination')({
   component: Page,
-  head: () => {
-    const model = getMediaWorkbench('audio-examination');
-    return {
-      meta: [{ title: `${model?.title ?? 'audio-examination'} · Investigation Console` }],
-    };
-  },
+  loader: () => getMediaWorkbench('audio-examination')?.title ?? 'audio-examination',
+  head: consoleHead,
 });
 
 function Page() {

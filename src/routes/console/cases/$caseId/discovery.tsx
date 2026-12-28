@@ -1,23 +1,14 @@
 import { createFileRoute, notFound } from '@tanstack/react-router';
-
-import { getCase, getDiscovery } from '#/features/console/data';
+import { getDiscovery } from '#/features/console/data/agency-getters';
+import { casePageTitle } from '#/features/console/data/case-page-title';
 import { DiscoveryPage } from '#/features/console/pages/discovery-page';
+import { consoleHead } from '#/features/console/route-meta';
 
 export const Route = createFileRoute('/console/cases/$caseId/discovery')({
   component: Page,
-  head: ({ params }) => {
-    const caseRecord = getCase(params.caseId);
-    const model = getDiscovery(params.caseId);
-    return {
-      meta: [
-        {
-          title: caseRecord
-            ? `${model?.title ?? 'Discovery'} · ${caseRecord.title} · Investigation Console`
-            : 'Discovery · Investigation Console',
-        },
-      ],
-    };
-  },
+  loader: ({ params }) =>
+    casePageTitle(params.caseId, getDiscovery(params.caseId)?.title ?? 'Discovery'),
+  head: consoleHead,
 });
 
 function Page() {

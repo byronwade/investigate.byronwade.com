@@ -8,20 +8,15 @@ Tokens live in `src/styles/tokens.css`. Prefer CSS variables over hardcoded Tail
 
 ## Product design principles
 
-1. **Clarity over decoration** — one job per section
-2. **Brand first** — product name is a hero-level signal on branded surfaces
-3. **Calm density** — professional SaaS, not dashboard clutter in marketing views
-4. **Token-driven** — no one-off hardcoded styling when a token should exist
-5. **Accessible by default** — keyboard, contrast, focus-visible, reduced motion
-6. **Progressive enhancement** — useful without excessive client JS
+Use [How Thorbis looks](https://design.thorbis.com/) as a reference for the working app. Keep the page title, the next action and the current record prominent. Give the workspace one continuous surface and reserve framing for selected details, fields, diagrams and media. Use a single strong action in each group and sentence case for labels.
 
 ## Visual hierarchy
 
-- Display headings use `--font-display` (Fraunces)
-- Body uses `--font-sans` (Source Sans 3)
-- Code/meta uses `--font-mono` (IBM Plex Mono)
-- One primary CTA per viewport
-- Muted text for supporting copy (`--color-fg-muted`)
+- Inter Regular for reading and controls, Inter Medium for headings and selected items.
+- Geist Mono for case numbers, timestamps and code. Align figures using tabular numbers.
+- Use `--font-display` for public display type. Keep reading lines near 65 characters.
+- Use a 32px title on spacious workspaces, 24–28px for compact titles, 16px for sections and 13–14px for operational rows. Keep chrome secondary.
+- Variable fonts live beside their OFL licenses in `src/styles/fonts`. Preload the shared Inter face. Geist sans is reserved for Paper.
 
 ## Spacing system
 
@@ -45,27 +40,29 @@ Common patterns:
 
 Line heights: tight for display, normal for UI, relaxed for long reading.
 
-## Color-token strategy
+## Color and meaning
 
-- Brand greens (`--color-brand-*`) for primary actions
-- Cool neutrals (`--color-neutral-*`) — avoid warm cream defaults
-- Accent blue for informational emphasis — not purple gradients
-- Semantic colors for danger/warning/success
+The public pages, console and Radix portals share the same OKLCH values and shadcn aliases in `src/styles/tokens.css`.
 
-## Semantic design tokens
+| Tokens | Use |
+| --- | --- |
+| `--canvas`, `--panel`, `--well` | App background, work surface, inset controls |
+| `--ink`, `--body`, `--marker` | Headings and primary actions, reading copy, supporting text |
+| `--hairline`, `--rim` | Separators and interactive outlines |
+| `--tint`, `--selected` | Hover and selected backgrounds |
+| `--pointer`, `--pin` | Focus, live state, current navigation and selected map point |
+| `--color-danger`, `--color-warning`, `--color-success` | Status with text or an accessible label |
 
-Use semantic tokens in components:
+Use ink on panel for text and panel on ink for primary actions. Use a single electric-blue marker for selection. Keep large surfaces neutral and flat.
 
-- `--color-bg`, `--color-bg-elevated`, `--color-fg`, `--color-fg-muted`
-- `--color-border`, `--color-primary`, `--color-primary-fg`
-- `--color-danger`, `--color-warning`, `--color-success`
-- `--color-focus-ring`
+**Never use a colored left border.** This includes inset shadows, pseudo-elements and narrow stripes along an edge. Use a neutral selected background, medium text or an icon to identify the current item. Maintain full focus outlines for keyboard users.
 
 ## Light and dark theme rules
 
-- Default follows system preference via `theme-boot.js`, overridable by toggle
-- Theme attribute: `html[data-theme='light'|'dark']`
-- Do not invent separate one-off dark colors in components — extend tokens
+- `public/theme-boot.js` sets `html[data-theme]` before the first paint. The system preference applies until the user chooses a theme.
+- `useTheme` keeps the header, desktop console and compact sheet synchronized. A session with blocked storage can still change theme until the next full reload.
+- Use `data-tone="dark"` for the illustrative map and other deliberately dark stages. Both system themes must work in the surrounding app.
+- Keep `[data-surface='paper']` isolated from the working console theme.
 
 ## Border radius
 
@@ -76,9 +73,7 @@ Use semantic tokens in components:
 
 ## Elevation and shadows
 
-- Prefer border + subtle `--shadow-sm` for surfaces
-- `--shadow-md` / `--shadow-lg` sparingly for overlays
-- No multi-layer neon/glow aesthetics
+Separate app surfaces with subtle changes in tone and spacing. Reserve `--commit-shadow` for primary controls and `--overlay-shadow` for floating surfaces. Reserve pills for filters and circles for icon controls.
 
 ## Layout width conventions
 
@@ -150,7 +145,7 @@ Primary nav may collapse on small screens; ensure equivalent access exists.
 ## Animation and motion
 
 - Use `--duration-*` and `--ease-standard`
-- Intentional motion only (fade/fade-up helpers)
+- Use motion for interaction feedback and changes in state
 - No decorative perpetual animation
 
 ## Reduced motion
@@ -203,37 +198,18 @@ If a new value is needed, add a token and document it here.
 
 ## Investigation Console
 
-Product UI for the AI-led case platform (Paper design language). Spec: `docs/superpowers/specs/2026-07-30-investigation-console-app-design.md`.
-
-- Scoped surface: `[data-surface='console']` + `src/features/console/styles/console.css`
-- Fonts: Geist / Geist Mono (console only); marketing keeps Fraunces / Source Sans 3
-- Ink palette: `#111111`, `#3D3D3D`, `#6B6B6B` (floor), `#ECECEC` (hairline)
-- Categorical: offence `#0070F3`, sensor `#B45309`, tip `#8E4EC6`, activity `#15682F`
-- App shells: `CaseShell` (case tabs) and `AgencyShell` (no case tabs) — classification strip, top bar, 212px sidebar, main, optional 344px rail
-- Mobile shell (app-like below `lg`): fixed bottom tab bar (`MobileTabBar`) for primary destinations; **More** opens a bottom sheet (`MobileNav`) with scrollable `SidebarNav` + pinned identity footer. Sticky top title bar with borderless 44px icon actions. Classification strip and desktop case tabs hidden on small screens. `viewport-fit=cover` + safe-area padding on topbar/tabbar/main. `PageHeader` may use `hideTitleOnMobile` when the top bar already shows the title. Touch targets ≥44px. Dense tables switch to stacked rows below `md`.
-- Action feedback: `ConsoleToastProvider` / `useConsoleToast()` for short status confirmations on Approve / Refer / playback / plan edits (fixture-local state until backend wiring)
-- UI kit: shadcn primitives in `src/components/ui` (Button, Badge, Table, Sheet, Tabs, Input, ScrollArea, Tooltip, Command, Dialog, Dropdown, Separator, Avatar) + Phosphor Duotone icons; themed via console CSS variables
-- Shared empty pattern: `src/features/console/ui/empty-state.tsx` (also demoed at `/console/empty-states`)
-- Shared composition primitives (`src/features/console/ui/` + classes in `console.css`):
-  - `ConsolePage` — page gap rhythm (`console-page` / `console-page-loose`)
-  - `SectionHeader` — hairline section title + hint/action
-  - `FilterBar` — pressed filter chips (`console-filter`)
-  - `DetailPanel` — right-rail review panel (`console-panel`)
-  - `FixtureCanvas` — map/scene fixture plane (`console-canvas`)
-  - List/row language: `console-list`, `console-row`, `console-row-active`, `console-meta`, `console-action`, `console-actions`
-  - Fields/filters: `console-field` (ink outline focus), `console-filter` / `FilterBar`
-  - Metrics: `console-metric-strip` (connected cells, not scattered cards)
-- Prefer dense hairline lists over card grids; bordered panels only for selection detail, media stage, or hypothesis tiles that aid comparison
-- Mobile: sticky top title + bottom tab bar; hide page title/description below `lg` via `PageHeader.hideTitleOnMobile`; detail panels become inline selected-row actions below `xl`
-- Dedicated composed pages for all agency/case product routes (typed fixtures + page modules; Paper dumps remain at `/console/reference`)
-- Agency Record/Process case deep-links use `$caseId` resolved with `DEFAULT_CASE_ID` (not hardcoded northridge paths)
-- Product routes: `/console` → `/console/command-center`; agency/media/system under `/console/*`; case workspace `/console/cases/$caseId/...`
-- Paper dumps (exact JSX): `/console/reference` and `/console/reference/$slug` (`src/features/console/screens/paper/*`, Biome-ignored)
-- Phase C plan: `docs/superpowers/plans/2026-07-31-investigation-console-phase-c.md`
+- `ConsoleShell` provides the shared classification strip, top bar, sidebar, main landmark, optional inspector and compact destinations. `AgencyShell` and `CaseShell` supply context. Only case routes show case tabs.
+- `src/features/console/styles/console.css` maps the shared tokens to console names on `[data-surface='console']`. The sidebar is 13.5rem at `lg`. At `xl` the overview gains a 19rem inspector in the server response. Below that width the same information appears inline.
+- Keep the work area scrollable and keep the skip link pointed at `#console-main`. Route navigation moves focus after resolution. Leave first-load focus alone.
+- Below `lg` use a compact title and primary bottom tabs with safe-area padding. More opens the full destination sheet. Keep a semantic heading when the mobile bar carries the visible title.
+- Use `PageHeader`, `SectionHeader`, `FilterBar`, `DetailPanel` and `console-list` rows. Place details below the current row on compact screens. Tables and boards may pan within the page when they provide keyboard access.
+- Use direct Phosphor imports. Preload commands and creation menus on intent. Support Ctrl/Cmd K, Enter, arrow keys, Escape and focus return. Keep native links usable before hydration. JavaScript actions use `ActionButton` or its `Button` wrapper.
+- Use 120ms or 180ms transitions for focus, color and press feedback. Honor reduced motion. Avoid moving a target on hover.
+- Keep the 40 original Paper files and registry intact at `/console/reference` and `/console/reference/$slug`. The viewer hides one-sided accent borders while retaining the original spacing and timeline markers.
 
 ## Extending the design system
 
-1. Add/adjust tokens in `src/styles/tokens.css` (marketing) or `src/features/console/styles/console.css` (console)
+1. Define shared tokens in `src/styles/tokens.css` and map console aliases in `src/features/console/styles/console.css`
 2. Document the change in this file
 3. Prefer semantic tokens over new brand steps when possible
 4. Add a visual example in the starter UI if the pattern is shared

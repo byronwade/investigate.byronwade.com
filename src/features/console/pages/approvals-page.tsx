@@ -2,7 +2,6 @@
 
 import { CheckCircle } from '@phosphor-icons/react/dist/csr/CheckCircle';
 import type * as React from 'react';
-import { useState } from 'react';
 
 import { Badge } from '#/components/ui/badge';
 import { Button } from '#/components/ui/button';
@@ -13,19 +12,20 @@ import { ConsolePage } from '#/features/console/ui/console-page';
 import { useConsoleToast } from '#/features/console/ui/console-toast';
 import { EmptyState } from '#/features/console/ui/empty-state';
 import { PageHeader } from '#/features/console/ui/page-header';
+import { useReviewQueue } from '#/features/console/ui/review-queue';
 import { StatusDot } from '#/features/console/ui/status-dot';
 
 export function ApprovalsPage({ caseId }: { caseId: string }): React.JSX.Element | null {
   const model = getApprovals(caseId);
   const { push } = useConsoleToast();
-  const [items, setItems] = useState<ApprovalItem[]>(() => model?.items ?? []);
+  const { items, remove, undoAction } = useReviewQueue(model?.items ?? [], (item) => item.title);
 
   if (!model) {
     return null;
   }
 
   function resolve(item: ApprovalItem, action: 'approved' | 'revision' | 'deferred') {
-    setItems((current) => current.filter((entry) => entry.id !== item.id));
+    remove(item);
     if (action === 'approved') {
       push(`Approved · ${item.title}`, 'ok');
       return;
@@ -41,10 +41,11 @@ export function ApprovalsPage({ caseId }: { caseId: string }): React.JSX.Element
     <ConsolePage>
       <PageHeader
         title={model.title}
+        actions={undoAction}
         description={model.description}
         meta={
           <span className="inline-flex items-center gap-2">
-            <CheckCircle aria-hidden="true" weight="duotone" className="size-3.5" />
+            <CheckCircle aria-hidden="true" weight="regular" className="size-3.5" />
             {items.length === 0 ? 'Queue clear' : `${items.length} pending`}
           </span>
         }
@@ -62,7 +63,7 @@ export function ApprovalsPage({ caseId }: { caseId: string }): React.JSX.Element
               <div className="min-w-0 flex-1 space-y-3">
                 <div className="flex flex-wrap items-center gap-2">
                   <StatusDot tone={item.tone} />
-                  <h2 className="text-[14px] font-semibold text-[var(--console-ink)]">
+                  <h2 className="text-[14px] font-medium text-[var(--console-ink)]">
                     {item.title}
                   </h2>
                   <Badge variant="secondary" className="rounded-md">

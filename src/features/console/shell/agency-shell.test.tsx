@@ -1,58 +1,17 @@
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { AgencyShell } from './agency-shell';
 
-const ACTIVE_PATH = '/console/command-center';
-
-vi.mock('@tanstack/react-router', () => ({
-  Link: ({
-    children,
-    to,
-    className,
-    activeProps,
-    activeOptions,
-    onClick,
-    ...rest
-  }: {
-    children: React.ReactNode;
-    to: string;
-    className?: string;
-    onClick?: React.MouseEventHandler<HTMLAnchorElement>;
-    activeProps?: { className?: string; 'aria-current'?: 'page' };
-    activeOptions?: { exact?: boolean };
-  }) => {
-    const isActive = activeOptions?.exact
-      ? ACTIVE_PATH === to
-      : ACTIVE_PATH === to || ACTIVE_PATH.startsWith(`${to}/`);
-    const mergedClassName = [className, isActive ? activeProps?.className : undefined]
-      .filter(Boolean)
-      .join(' ');
-    return (
-      <a
-        href={to}
-        className={mergedClassName}
-        aria-current={isActive ? (activeProps?.['aria-current'] ?? 'page') : undefined}
-        onClick={onClick}
-        {...rest}
-      >
-        {children}
-      </a>
-    );
-  },
-  useNavigate: () => vi.fn(),
-  useRouterState: (opts?: { select?: (state: { location: { pathname: string } }) => unknown }) => {
-    const state = { location: { pathname: ACTIVE_PATH } };
-    return opts?.select ? opts.select(state) : state;
-  },
-}));
+vi.mock('@tanstack/react-router', async () =>
+  (await import('#/test/router-stub')).routerStub('/console/command-center'),
+);
 
 async function openMobileNav() {
   const user = userEvent.setup();
   await user.click(screen.getByRole('button', { name: /^More$/i }));
-  return screen.getByRole('dialog');
+  return screen.findByRole('dialog');
 }
 
 describe('AgencyShell', () => {
@@ -67,9 +26,17 @@ describe('AgencyShell', () => {
     expect(screen.getByRole('navigation', { name: /agency primary/i })).toBeInTheDocument();
     expect(screen.getAllByText('Command center').length).toBeGreaterThan(0);
     expect(screen.getByText('Agency main')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Paper reference' })).toHaveAttribute(
+      'href',
+      '/console/reference',
+    );
 
     const dialog = await openMobileNav();
     expect(within(dialog).getByRole('link', { name: /^Intake/i })).toBeInTheDocument();
+    expect(within(dialog).getByRole('link', { name: 'Paper reference' })).toHaveAttribute(
+      'href',
+      '/console/reference',
+    );
   });
 
   it('marks command center as the active sidebar link', async () => {

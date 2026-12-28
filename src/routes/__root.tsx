@@ -12,8 +12,8 @@ import type { ReactNode } from 'react';
 import { useEffect, useRef } from 'react';
 import { SiteFooter } from '#/components/site-footer';
 import { SiteHeader } from '#/components/site-header';
-import { AppQueryProvider } from '#/integrations/tanstack-query/root-provider';
 import { getPublicEnv } from '#/lib/shared/env';
+import interUrl from '../styles/fonts/inter.woff2?url';
 import appCss from '../styles.css?url';
 
 const { VITE_APP_NAME, VITE_APP_URL } = getPublicEnv();
@@ -29,25 +29,19 @@ export const Route = createRootRoute({
       { title: VITE_APP_NAME },
       {
         name: 'description',
-        content: `${VITE_APP_NAME} — production-grade TanStack Start foundation.`,
+        content: `${VITE_APP_NAME} — casework, evidence and review in one workspace.`,
       },
       { name: 'apple-mobile-web-app-capable', content: 'yes' },
       { name: 'apple-mobile-web-app-status-bar-style', content: 'default' },
       { property: 'og:title', content: VITE_APP_NAME },
       { property: 'og:url', content: VITE_APP_URL },
-      { name: 'theme-color', content: '#156247' },
+      { name: 'color-scheme', content: 'light dark' },
     ],
     links: [
       { rel: 'stylesheet', href: appCss },
-      { rel: 'preconnect', href: 'https://fonts.googleapis.com' },
-      { rel: 'preconnect', href: 'https://fonts.gstatic.com', crossOrigin: 'anonymous' },
-      {
-        rel: 'stylesheet',
-        href: 'https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,600;9..144,700&family=IBM+Plex+Mono:wght@400;500&family=Source+Sans+3:wght@400;550;600;700&display=swap',
-      },
+      { rel: 'preload', as: 'font', type: 'font/woff2', crossOrigin: 'anonymous', href: interUrl },
       { rel: 'icon', href: '/favicon.svg', type: 'image/svg+xml' },
     ],
-    scripts: [{ src: '/theme-boot.js' }],
   }),
   component: RootComponent,
   shellComponent: RootDocument,
@@ -61,6 +55,7 @@ function RootDocument({ children }: { children: ReactNode }) {
     <html lang="en" suppressHydrationWarning>
       <head>
         <HeadContent />
+        <script src="/theme-boot.js" />
       </head>
       <body>
         {children}
@@ -71,26 +66,26 @@ function RootDocument({ children }: { children: ReactNode }) {
 }
 
 function RootComponent() {
-  const pathname = useRouterState({ select: (state) => state.location.pathname });
-  const isConsole = pathname === '/console' || pathname.startsWith('/console/');
+  const isConsole = useRouterState({
+    select: ({ location }) =>
+      location.pathname === '/console' || location.pathname.startsWith('/console/'),
+  });
 
   return (
-    <AppQueryProvider>
+    <>
+      <FocusOnNavigate />
       {isConsole ? (
-        <>
-          <FocusOnNavigate />
-          <Outlet />
-        </>
+        <Outlet />
       ) : (
         <>
           <a
+            tabIndex={0}
             href="#main-content"
             className="sr-only focus:not-sr-only focus:absolute focus:left-4 focus:top-4 focus:z-50 focus:rounded-[var(--radius-md)] focus:bg-[var(--color-bg-elevated)] focus:px-3 focus:py-2"
           >
             Skip to content
           </a>
           <SiteHeader />
-          <FocusOnNavigate />
           <main
             id="main-content"
             tabIndex={-1}
@@ -112,20 +107,20 @@ function RootComponent() {
           ) : null}
         </>
       )}
-    </AppQueryProvider>
+    </>
   );
 }
 
 function FocusOnNavigate() {
-  const pathname = useRouterState({ select: (state) => state.location.pathname });
-  const isFirstNavigation = useRef(true);
+  const pathname = useRouterState({
+    select: (state) => state.resolvedLocation?.pathname ?? state.location.pathname,
+  });
+  const previousPath = useRef(pathname);
 
   useEffect(() => {
     // Avoid stealing initial Tab order from the skip link on first paint.
-    if (isFirstNavigation.current) {
-      isFirstNavigation.current = false;
-      return;
-    }
+    if (previousPath.current === pathname) return;
+    previousPath.current = pathname;
 
     const main = document.getElementById('console-main') ?? document.getElementById('main-content');
     if (main instanceof HTMLElement) {
@@ -139,7 +134,7 @@ function FocusOnNavigate() {
 
 function RoutePending() {
   return (
-    <div className="container-content py-16">
+    <div className="container-content space-y-6 py-16">
       <output className="block text-[var(--color-fg-muted)]" aria-live="polite">
         Loading route…
       </output>
@@ -149,16 +144,14 @@ function RoutePending() {
 
 function NotFound() {
   return (
-    <div className="container-narrow py-20 motion-fade-up">
-      <p className="text-sm font-semibold uppercase tracking-wide text-[var(--color-accent)]">
-        404
-      </p>
-      <h1 className="mt-2 font-[family-name:var(--font-display)] text-4xl">Page not found</h1>
+    <div className="container-narrow py-20">
+      <p className="font-mono text-sm text-muted-foreground">404</p>
+      <h1 className="site-title mt-3">Page not found</h1>
       <p className="mt-3 text-[var(--color-fg-muted)]">
-        The route you requested does not exist. Use the primary navigation to continue.
+        Check the address or return home to open the console.
       </p>
       <p className="mt-6">
-        <a href="/" className="font-semibold text-[var(--color-primary)]">
+        <a tabIndex={0} href="/" className="commit">
           Return home
         </a>
       </p>
@@ -166,18 +159,24 @@ function NotFound() {
   );
 }
 
-function RootError({ error }: ErrorComponentProps) {
+function RootError({ error, reset }: ErrorComponentProps) {
   return (
     <div className="container-narrow py-20">
-      <p className="text-sm font-semibold uppercase tracking-wide text-[var(--color-danger)]">
-        Error
-      </p>
-      <h1 className="mt-2 font-[family-name:var(--font-display)] text-4xl">Something went wrong</h1>
+      <p className="font-mono text-sm text-[var(--color-danger)]">Error</p>
+      <h1 className="site-title mt-3">Something went wrong</h1>
       <p className="mt-3 text-[var(--color-fg-muted)]">
-        An unexpected error occurred. Details are hidden in production-safe messaging.
+        This page could not load. Try again or return home.
       </p>
+      <div className="mt-6 flex items-center gap-5">
+        <button type="button" className="commit" onClick={reset}>
+          Try again
+        </button>
+        <a tabIndex={0} href="/" className="text-sm font-medium hover:underline">
+          Return home
+        </a>
+      </div>
       {import.meta.env.DEV ? (
-        <pre className="mt-6 overflow-auto rounded-[var(--radius-md)] bg-[var(--color-neutral-900)] p-4 text-sm text-[var(--color-neutral-50)]">
+        <pre className="mt-6 overflow-auto rounded-[var(--radius-md)] bg-secondary p-4 text-sm text-foreground">
           {error instanceof Error ? error.message : String(error)}
         </pre>
       ) : null}

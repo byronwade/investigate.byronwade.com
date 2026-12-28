@@ -52,7 +52,11 @@ See docs/testing/strategy.md.
 
 - Route-level code splitting (framework default)
 - Minimal root client JS
-- Fonts via preconnect + display=swap
+- Same-origin variable fonts with `font-display: swap` and a single Inter preload
+- Preload destinations on intent. Lazy-load the command palette, creation menu and mobile sheet.
+- Split case and media title loaders with their pages. Import case, command center and incident data directly. The home preview and the map share the same four example pins, without pulling in the rest of the agency records.
+- Each Foundation mount owns a fresh QueryClient. Its status starts from a server UTC timestamp and uses a 15-second freshness window. Failed refreshes retain the previous reading.
+- The [default Worker build](../decisions/0011-cloudflare-runtime.md) uses Wrangler locally. Use `pnpm build:node` for a Node entry point.
 - Hashed assets from Vite for long-cache immutable files
 - Bundle report + budgets in CI scripts
 - Circular dependency check via madge

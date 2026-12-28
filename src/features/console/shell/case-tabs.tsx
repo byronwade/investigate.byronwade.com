@@ -1,26 +1,13 @@
-import type * as React from 'react';
-
+import { useRouterState } from '@tanstack/react-router';
 import { StatusDot } from '#/features/console/ui/status-dot';
-import { cn } from '#/lib/utils';
-
 import { ConsoleLink } from './console-link';
 import { caseTabs, resolveCaseNavTo } from './nav';
 
-export function CaseTabs({
-  caseId,
-  reviewDueLabel,
-}: {
-  caseId: string;
-  caseNumber?: string;
-  caseLabel?: string;
-  reviewDueLabel?: string;
-}): React.JSX.Element {
+export function CaseTabs({ caseId, reviewDueLabel }: { caseId: string; reviewDueLabel?: string }) {
+  const pathname = useRouterState({ select: (s) => s.location.pathname });
   return (
-    <div className="hidden h-[var(--console-tabs-height)] shrink-0 items-center gap-4 border-b border-[var(--console-hairline)] bg-[var(--console-ground)] px-5 lg:flex lg:px-8">
-      <nav
-        aria-label="Case"
-        className="console-h-scroll flex min-w-0 flex-1 items-center gap-4 overflow-x-auto"
-      >
+    <nav aria-label="Case" className="hidden shrink-0 items-center gap-4 px-5 pt-4 lg:flex">
+      <div className="console-h-scroll flex min-w-0 flex-1 gap-1 overflow-x-auto p-1">
         {caseTabs.map((tab) => {
           const Icon = tab.icon;
           const href = resolveCaseNavTo(tab.to, caseId);
@@ -29,27 +16,25 @@ export function CaseTabs({
               key={tab.label}
               to={href}
               activeOptions={{ exact: true }}
-              className={cn(
-                'inline-flex shrink-0 items-center gap-1.5 border-b-2 border-transparent py-1 text-[12px] text-[var(--console-muted)]',
-                'hover:text-[var(--console-ink)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--console-ink)]',
-              )}
-              activeProps={{
-                className: 'border-[var(--console-ink)] font-medium text-[var(--console-ink)]',
-                'aria-current': 'page',
-              }}
+              className="console-case-tab"
+              activeProps={{ 'aria-current': 'page' }}
             >
-              <Icon aria-hidden="true" weight="duotone" className="size-3.5" />
+              <Icon
+                aria-hidden="true"
+                weight={pathname === href ? 'fill' : 'regular'}
+                className="size-4"
+              />
               {tab.label}
             </ConsoleLink>
           );
         })}
-      </nav>
+      </div>
       {reviewDueLabel ? (
-        <div className="hidden shrink-0 items-center gap-2 xl:flex">
+        <div className="hidden shrink-0 items-center gap-2 text-xs text-muted-foreground xl:flex">
           <StatusDot tone="sensor" />
-          <span className="text-[11px] text-[var(--console-muted)]">{reviewDueLabel}</span>
+          {reviewDueLabel}
         </div>
       ) : null}
-    </div>
+    </nav>
   );
 }

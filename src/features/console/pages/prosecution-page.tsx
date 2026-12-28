@@ -21,7 +21,7 @@ export function ProsecutionPage(): React.JSX.Element {
         description={model.description}
         meta={
           <span className="inline-flex items-center gap-2">
-            <Scales aria-hidden="true" weight="duotone" className="size-3.5" />
+            <Scales aria-hidden="true" weight="regular" className="size-3.5" />
             {model.meta}
           </span>
         }
@@ -39,7 +39,7 @@ export function ProsecutionPage(): React.JSX.Element {
               <div className="min-w-0 flex-1 space-y-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <StatusDot tone={packet.tone} />
-                  <h2 className="text-[14px] font-semibold text-[var(--console-ink)]">
+                  <h2 className="text-[14px] font-medium text-[var(--console-ink)]">
                     {packet.title}
                   </h2>
                   <Badge variant="secondary" className="rounded-md">

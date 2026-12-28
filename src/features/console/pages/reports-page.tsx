@@ -18,7 +18,7 @@ export function ReportsPage(): React.JSX.Element {
         description={model.description}
         meta={
           <span className="inline-flex items-center gap-2">
-            <ChartBar aria-hidden="true" weight="duotone" className="size-3.5" />
+            <ChartBar aria-hidden="true" weight="regular" className="size-3.5" />
             {model.meta}
           </span>
         }
@@ -31,7 +31,7 @@ export function ReportsPage(): React.JSX.Element {
               <StatusDot tone={metric.tone} />
               <p className="text-[12px] text-[var(--console-muted)]">{metric.label}</p>
             </div>
-            <p className="font-[family-name:var(--console-font-mono)] text-[28px] font-semibold tracking-tight text-[var(--console-ink)]">
+            <p className="font-[family-name:var(--console-font-mono)] text-[28px] font-medium tracking-tight text-[var(--console-ink)]">
               {metric.value}
             </p>
             <p className="text-[12px] leading-5 text-[var(--console-body)]">{metric.detail}</p>

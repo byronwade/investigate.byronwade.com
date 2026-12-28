@@ -1,61 +1,21 @@
 import { render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import type * as React from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
-import { DEFAULT_CASE_ID, getCase } from '#/features/console/data';
+import { DEFAULT_CASE_ID } from '#/features/console/data/case-id';
+import { getCase } from '#/features/console/data/getters';
 import { OverviewPage } from '#/features/console/pages/overview-page';
 
 import { CaseShell } from './case-shell';
 
-const ACTIVE_PATH = '/console/cases/northridge/overview';
-
-vi.mock('@tanstack/react-router', () => ({
-  Link: ({
-    children,
-    to,
-    className,
-    activeProps,
-    activeOptions,
-    onClick,
-    ...rest
-  }: {
-    children: React.ReactNode;
-    to: string;
-    className?: string;
-    onClick?: React.MouseEventHandler<HTMLAnchorElement>;
-    activeProps?: { className?: string; 'aria-current'?: 'page' };
-    activeOptions?: { exact?: boolean };
-  }) => {
-    const isActive = activeOptions?.exact
-      ? ACTIVE_PATH === to
-      : ACTIVE_PATH === to || ACTIVE_PATH.startsWith(`${to}/`);
-    const mergedClassName = [className, isActive ? activeProps?.className : undefined]
-      .filter(Boolean)
-      .join(' ');
-    return (
-      <a
-        href={to}
-        className={mergedClassName}
-        aria-current={isActive ? (activeProps?.['aria-current'] ?? 'page') : undefined}
-        onClick={onClick}
-        {...rest}
-      >
-        {children}
-      </a>
-    );
-  },
-  useNavigate: () => vi.fn(),
-  useRouterState: (opts?: { select?: (state: { location: { pathname: string } }) => unknown }) => {
-    const state = { location: { pathname: ACTIVE_PATH } };
-    return opts?.select ? opts.select(state) : state;
-  },
-}));
+vi.mock('@tanstack/react-router', async () =>
+  (await import('#/test/router-stub')).routerStub('/console/cases/northridge/overview'),
+);
 
 async function openMobileNav() {
   const user = userEvent.setup();
   await user.click(screen.getByRole('button', { name: /^More$/i }));
-  return screen.getByRole('dialog');
+  return screen.findByRole('dialog');
 }
 
 describe('CaseShell', () => {
@@ -95,7 +55,8 @@ describe('CaseShell', () => {
     const caseNav = screen.getByRole('navigation', { name: /^Case$/i });
     const overviewTab = within(caseNav).getByRole('link', { name: /^Overview$/i });
     expect(overviewTab).toHaveAttribute('aria-current', 'page');
-    expect(overviewTab.className).toContain('border-[var(--console-ink)]');
+    expect(overviewTab).toHaveAttribute('href', '/console/cases/northridge/overview');
+    expect(overviewTab).toHaveClass('console-case-tab');
 
     const peopleTab = within(caseNav).getByRole('link', { name: /^People$/i });
     expect(peopleTab).not.toHaveAttribute('aria-current');
@@ -103,7 +64,8 @@ describe('CaseShell', () => {
     const dialog = await openMobileNav();
     const thisCaseNav = within(dialog).getByRole('link', { name: /^This case$/i });
     expect(thisCaseNav).toHaveAttribute('aria-current', 'page');
-    expect(thisCaseNav.className).toContain('bg-[var(--console-row-active)]');
+    expect(thisCaseNav).toHaveClass('console-destination');
+    expect(thisCaseNav).toHaveAttribute('href', '/console/cases/northridge/overview');
   });
 
   it('renders overview rail in the shell rail slot via context', () => {

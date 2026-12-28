@@ -1,16 +1,12 @@
 import { createFileRoute, notFound } from '@tanstack/react-router';
-
-import { getMediaWorkbench } from '#/features/console/data';
+import { getMediaWorkbench } from '#/features/console/data/agency-getters';
 import { MediaWorkbenchPage } from '#/features/console/pages/media-workbench-page';
+import { consoleHead } from '#/features/console/route-meta';
 
 export const Route = createFileRoute('/console/_workspace/media/field-capture')({
   component: Page,
-  head: () => {
-    const model = getMediaWorkbench('field-capture');
-    return {
-      meta: [{ title: `${model?.title ?? 'field-capture'} · Investigation Console` }],
-    };
-  },
+  loader: () => getMediaWorkbench('field-capture')?.title ?? 'field-capture',
+  head: consoleHead,
 });
 
 function Page() {

@@ -1,16 +1,11 @@
 (() => {
-  let key = 'investigate-theme';
-  let theme = 'light';
+  if (document.documentElement.dataset.theme) return;
+  let theme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
   try {
-    key = 'investigate-theme';
-    const stored = localStorage.getItem(key);
-    if (stored === 'light' || stored === 'dark') {
-      theme = stored;
-    } else {
-      theme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
-    }
-    document.documentElement.dataset.theme = theme;
+    const stored = localStorage.getItem('investigate-theme');
+    if (stored === 'light' || stored === 'dark') theme = stored;
   } catch {
-    document.documentElement.dataset.theme = theme;
+    // Storage may be unavailable. Keep the system preference.
   }
+  document.documentElement.dataset.theme = theme;
 })();

@@ -21,7 +21,7 @@ export function InterviewPage({ caseId }: { caseId: string }): React.JSX.Element
         description={model.description}
         meta={
           <span className="inline-flex items-center gap-2">
-            <ChatsTeardrop aria-hidden="true" weight="duotone" className="size-3.5" />
+            <ChatsTeardrop aria-hidden="true" weight="regular" className="size-3.5" />
             {model.subject} · {model.meta}
           </span>
         }

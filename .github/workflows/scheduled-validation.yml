@@ -52,6 +52,7 @@ jobs:
         run: pnpm test:e2e:all
         env:
           CI: true
+          E2E_PREBUILT: '1'
 
       - name: Performance budgets
         run: pnpm perf

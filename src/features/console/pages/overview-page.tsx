@@ -1,42 +1,23 @@
 import { Lock } from '@phosphor-icons/react/dist/csr/Lock';
 import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
 import { Sparkle } from '@phosphor-icons/react/dist/csr/Sparkle';
-import * as React from 'react';
+import type * as React from 'react';
 
 import { Badge } from '#/components/ui/badge';
 import { Button } from '#/components/ui/button';
-import { Separator } from '#/components/ui/separator';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '#/components/ui/table';
-import {
-  type AssistantStep,
-  getOverview,
-  listPeople,
-  type OverviewModel,
-  type PersonRecord,
-} from '#/features/console/data';
+import { getOverview, listPeople } from '#/features/console/data/getters';
+import type { AssistantStep } from '#/features/console/data/types';
 import { ConsoleLink } from '#/features/console/shell/console-link';
-import { useConsoleRailSetter } from '#/features/console/shell/rail-context';
 import { consoleActionClass } from '#/features/console/ui/console-action';
 import { ConsolePage } from '#/features/console/ui/console-page';
 import { useConsoleToast } from '#/features/console/ui/console-toast';
+import { OverviewRailPanel } from '#/features/console/ui/overview-rail-panel';
 import { PageHeader } from '#/features/console/ui/page-header';
+import { PeopleDirectory } from '#/features/console/ui/people-directory';
+import { useReviewQueue } from '#/features/console/ui/review-queue';
 import { SectionHeader } from '#/features/console/ui/section-header';
 import { StatusDot, type StatusDotTone } from '#/features/console/ui/status-dot';
 import { cn } from '#/lib/utils';
-
-const ROLE_LABEL: Record<PersonRecord['role'], string> = {
-  subject: 'subject',
-  witness: 'witness',
-  poi: 'person of interest',
-  other: 'other',
-};
 
 function stepTone(state: AssistantStep['state']): StatusDotTone {
   switch (state) {
@@ -51,86 +32,14 @@ function stepTone(state: AssistantStep['state']): StatusDotTone {
   }
 }
 
-function roleTone(role: PersonRecord['role']): StatusDotTone {
-  switch (role) {
-    case 'subject':
-      return 'danger';
-    case 'poi':
-      return 'warn';
-    case 'witness':
-      return 'muted';
-    case 'other':
-      return 'ok';
-  }
-}
-
-export function OverviewRailPanel({
-  rail,
-  className,
-}: {
-  rail: OverviewModel['rail'];
-  className?: string;
-}): React.JSX.Element {
-  return (
-    <div className={cn('space-y-5', className ?? 'p-6')}>
-      <div className="space-y-2.5">
-        <h2 className="text-[12px] font-medium text-[var(--console-muted)]">
-          Techniques at this level
-        </h2>
-        <ul className="space-y-1.5">
-          {rail.techniques.map((technique) => (
-            <li key={technique.id} className="flex items-center gap-2.5 text-[13px]">
-              <StatusDot
-                tone={technique.ok ? 'ok' : 'danger'}
-                label={technique.ok ? 'Allowed' : 'Blocked'}
-              />
-              <span
-                className={
-                  technique.ok ? 'text-[var(--console-ink)]' : 'text-[var(--console-muted)]'
-                }
-              >
-                {technique.label}
-              </span>
-            </li>
-          ))}
-        </ul>
-      </div>
-
-      <Separator className="bg-[var(--console-hairline)]" />
-
-      <div className="space-y-2.5">
-        <h2 className="text-[12px] font-medium text-[var(--console-muted)]">Your access</h2>
-        <ul className="space-y-1.5">
-          {rail.access.map((item) => (
-            <li key={item.id} className="flex items-center gap-2.5 text-[13px]">
-              <StatusDot tone="ok" label="Granted" />
-              <span className="text-[var(--console-ink)]">{item.label}</span>
-            </li>
-          ))}
-        </ul>
-      </div>
-    </div>
-  );
-}
-
 export function OverviewPage({ caseId }: { caseId: string }): React.JSX.Element | null {
   const overview = getOverview(caseId);
-  const setRail = useConsoleRailSetter();
   const { push } = useConsoleToast();
-  const [humanOnly, setHumanOnly] = React.useState(() => overview?.assistant.humanOnly ?? []);
-
-  React.useEffect(() => {
-    const next = getOverview(caseId);
-    if (!next) {
-      setRail(null);
-      return;
-    }
-    setHumanOnly(next.assistant.humanOnly);
-    setRail(<OverviewRailPanel rail={next.rail} />);
-    return () => {
-      setRail(null);
-    };
-  }, [caseId, setRail]);
+  const {
+    items: humanOnly,
+    remove,
+    undoAction,
+  } = useReviewQueue(overview?.assistant.humanOnly ?? [], (item) => item.label);
 
   if (!overview) {
     return null;
@@ -146,10 +55,8 @@ export function OverviewPage({ caseId }: { caseId: string }): React.JSX.Element 
 
   function resolveDecision(id: string, action: 'review' | 'reject') {
     const decision = humanOnly.find((entry) => entry.id === id);
-    setHumanOnly((current) => current.filter((entry) => entry.id !== id));
-    if (!decision) {
-      return;
-    }
+    if (!decision) return;
+    remove(decision);
     push(
       action === 'review' ? `Queued review · ${decision.label}` : `Rejected · ${decision.label}`,
       action === 'review' ? 'ok' : 'warn',
@@ -179,7 +86,7 @@ export function OverviewPage({ caseId }: { caseId: string }): React.JSX.Element 
             </Button>
             <Button type="button" size="sm" className={`${consoleActionClass} gap-1.5`} asChild>
               <ConsoleLink to={`/console/cases/${caseId}/leads`}>
-                <Plus aria-hidden="true" weight="bold" className="size-[11px]" />
+                <Plus aria-hidden="true" weight="regular" className="size-4" />
                 New lead
               </ConsoleLink>
             </Button>
@@ -188,21 +95,18 @@ export function OverviewPage({ caseId }: { caseId: string }): React.JSX.Element 
       />
 
       <section aria-labelledby="assistant-heading" className="space-y-4">
-        <div className="space-y-1.5 border-b border-[var(--console-hairline)] pb-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2.5">
             <Sparkle
               aria-hidden="true"
-              weight="duotone"
+              weight="regular"
               className="size-3.5 shrink-0 text-[var(--console-offence)]"
             />
-            <h2
-              id="assistant-heading"
-              className="text-[15px] font-semibold tracking-[-0.01em] text-[var(--console-ink)]"
-            >
+            <h2 id="assistant-heading" className="console-section-title">
               Investigative assistant
             </h2>
           </div>
-          <p className="flex flex-wrap items-center gap-x-2 gap-y-1 pl-[26px] text-[12px] text-[var(--console-muted)]">
+          <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-[var(--console-muted)]">
             <span>{assistant.durationLabel}</span>
             <span aria-hidden="true" className="text-[var(--console-hairline)]">
               ·
@@ -213,20 +117,20 @@ export function OverviewPage({ caseId }: { caseId: string }): React.JSX.Element 
             </span>
             <Badge
               variant="outline"
-              className="rounded-md border-transparent px-0 font-[family-name:var(--console-font-mono)] text-[11px] font-normal tracking-normal text-[var(--console-muted)]"
+              className="rounded-md border-transparent px-0 font-[family-name:var(--console-font-mono)] text-xs font-normal tracking-normal text-[var(--console-muted)]"
             >
               {assistant.runLabel}
             </Badge>
           </p>
         </div>
 
-        <ol className="max-w-[900px] space-y-0">
+        <ol className="space-y-1 rounded-lg bg-secondary p-4 sm:px-5">
           {assistant.steps.map((step) => {
             const isRunning = step.state === 'running';
             return (
               <li
                 key={step.id}
-                className="flex min-h-[34px] items-start gap-2.5 py-1.5 text-[13px] leading-5"
+                className="flex min-h-7 items-baseline gap-3 py-1 text-[13px] leading-5"
               >
                 <StatusDot
                   tone={stepTone(step.state)}
@@ -246,8 +150,8 @@ export function OverviewPage({ caseId }: { caseId: string }): React.JSX.Element 
                   <span
                     className={
                       isRunning
-                        ? 'w-[52px] shrink-0 pt-0.5 text-right font-[family-name:var(--console-font-mono)] text-[11px] text-[var(--console-offence)]'
-                        : 'w-[52px] shrink-0 pt-0.5 text-right font-[family-name:var(--console-font-mono)] text-[11px] text-[var(--console-muted)]'
+                        ? 'w-[52px] shrink-0 pt-0.5 text-right font-[family-name:var(--console-font-mono)] text-xs text-[var(--console-offence)]'
+                        : 'w-[52px] shrink-0 pt-0.5 text-right font-[family-name:var(--console-font-mono)] text-xs text-[var(--console-muted)]'
                     }
                   >
                     {step.durationLabel}
@@ -258,15 +162,12 @@ export function OverviewPage({ caseId }: { caseId: string }): React.JSX.Element 
           })}
         </ol>
 
-        <ul className="max-w-[900px] space-y-[18px] pt-2">
+        <h3 className="pt-2 text-sm font-medium">Findings</h3>
+        <ul className="max-w-[75ch] space-y-5 pt-2">
           {assistant.findings.map((finding) => (
             <li key={finding.id} className="flex gap-2.5">
               <div className="flex w-3.5 shrink-0 justify-center pt-1.5">
-                <StatusDot
-                  tone="ok"
-                  className="size-1.5 bg-[var(--console-offence)]"
-                  label="Finding"
-                />
+                <StatusDot tone="ok" className="size-1.5 bg-[var(--marker)]" label="Finding" />
               </div>
               <div className="min-w-0 flex-1 space-y-1.5">
                 <p className="text-[14px] leading-[21px] text-[var(--console-ink)]">
@@ -276,7 +177,7 @@ export function OverviewPage({ caseId }: { caseId: string }): React.JSX.Element 
                   {finding.tags.map((tag) => (
                     <span
                       key={tag}
-                      className="font-[family-name:var(--console-font-mono)] text-[11px] leading-[14px] text-[var(--console-offence)]"
+                      className="font-[family-name:var(--console-font-mono)] text-xs leading-4 text-muted-foreground"
                     >
                       {tag}
                     </span>
@@ -287,16 +188,17 @@ export function OverviewPage({ caseId }: { caseId: string }): React.JSX.Element 
           ))}
         </ul>
 
-        <div className="max-w-[900px] space-y-3 border-t border-[var(--console-hairline)] pt-3.5">
+        <div className="space-y-2 rounded-lg bg-[color-mix(in_oklab,var(--color-warning)_6%,var(--panel))] p-4 sm:p-5">
           <div className="flex items-center gap-2">
             <Lock
               aria-hidden="true"
-              weight="duotone"
+              weight="regular"
               className="size-3 shrink-0 text-[var(--console-sensor)]"
             />
-            <p className="text-[13px] font-medium text-[var(--console-ink)]">
+            <p className="min-w-0 flex-1 text-sm font-medium text-foreground">
               The assistant stops here. These decisions are human-only.
             </p>
+            {undoAction}
           </div>
           <ul>
             {humanOnly.length === 0 ? (
@@ -307,15 +209,15 @@ export function OverviewPage({ caseId }: { caseId: string }): React.JSX.Element 
               humanOnly.map((decision) => (
                 <li
                   key={decision.id}
-                  className="flex flex-col gap-2 border-b border-[var(--console-strip)] py-2.5 last:border-b-0 sm:min-h-[34px] sm:flex-row sm:items-center sm:gap-3 sm:py-0"
+                  className="flex flex-col gap-2 py-3 last:pb-0 sm:flex-row sm:items-center sm:gap-4"
                 >
-                  <div className="flex min-w-0 items-center gap-3">
+                  <div className="flex min-w-0 flex-1 items-baseline gap-3">
                     <StatusDot tone="warn" label="Needs review" />
-                    <span className="min-w-0 flex-1 text-[13px] text-[var(--console-ink)] sm:truncate">
+                    <span className="min-w-0 flex-1 text-[13px] text-[var(--console-ink)]">
                       {decision.label}
                     </span>
                   </div>
-                  <span className="text-[12px] text-[var(--console-muted)] sm:w-[92px] sm:shrink-0 sm:truncate sm:text-right">
+                  <span className="text-[12px] text-[var(--console-muted)] sm:w-24 sm:shrink-0 sm:text-right">
                     {decision.assignee}
                   </span>
                   <div className="console-actions sm:w-auto sm:shrink-0 sm:justify-end">
@@ -365,81 +267,7 @@ export function OverviewPage({ caseId }: { caseId: string }): React.JSX.Element 
           }
         />
 
-        <ul className="console-list md:hidden">
-          {people.map((person) => (
-            <li key={person.id}>
-              <ConsoleLink
-                to={`/console/cases/${caseId}/people/${person.id}`}
-                className="console-row !items-start focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--console-ink)]"
-              >
-                <div className="flex min-w-0 items-center gap-2">
-                  <StatusDot tone={roleTone(person.role)} />
-                  <p className="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--console-ink)]">
-                    {person.name}
-                  </p>
-                  <span className="shrink-0 text-[12px] text-[var(--console-muted)]">
-                    {ROLE_LABEL[person.role]}
-                  </span>
-                </div>
-                <p className="line-clamp-2 text-[12px] leading-5 text-[var(--console-body)]">
-                  {person.notes}
-                </p>
-              </ConsoleLink>
-            </li>
-          ))}
-        </ul>
-
-        <div className="hidden md:block">
-          <Table className="text-[13px]">
-            <TableHeader>
-              <TableRow className="border-[var(--console-hairline)] hover:bg-transparent">
-                <TableHead className="h-8 px-0 text-[12px] font-medium text-[var(--console-muted)]">
-                  Name
-                </TableHead>
-                <TableHead className="h-8 px-0 text-[12px] font-medium text-[var(--console-muted)]">
-                  Role
-                </TableHead>
-                <TableHead className="h-8 px-0 text-[12px] font-medium text-[var(--console-muted)]">
-                  Notes
-                </TableHead>
-                <TableHead className="h-8 px-0 text-right text-[12px] font-medium text-[var(--console-muted)]">
-                  Contradictions
-                </TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {people.map((person) => (
-                <TableRow
-                  key={person.id}
-                  className="border-[var(--console-strip)] hover:bg-[var(--console-strip)]"
-                >
-                  <TableCell className="px-0 py-2.5 font-medium text-[var(--console-ink)]">
-                    <ConsoleLink
-                      to={`/console/cases/${caseId}/people/${person.id}`}
-                      className="underline-offset-4 hover:underline"
-                    >
-                      {person.name}
-                    </ConsoleLink>
-                  </TableCell>
-                  <TableCell className="px-0 py-2.5">
-                    <span className="inline-flex items-center gap-2 text-[12px] text-[var(--console-muted)]">
-                      <StatusDot tone={roleTone(person.role)} />
-                      {ROLE_LABEL[person.role]}
-                    </span>
-                  </TableCell>
-                  <TableCell className="max-w-md truncate px-0 py-2.5 whitespace-normal text-[var(--console-ink)]">
-                    {person.notes}
-                  </TableCell>
-                  <TableCell className="px-0 py-2.5 text-right text-[12px] text-[var(--console-sensor)]">
-                    {person.contradictionCount > 0
-                      ? `${person.contradictionCount} contradictory`
-                      : '—'}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        </div>
+        <PeopleDirectory people={people} />
       </section>
     </ConsolePage>
   );

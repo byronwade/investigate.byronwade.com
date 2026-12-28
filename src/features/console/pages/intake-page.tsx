@@ -2,13 +2,13 @@
 
 import type * as React from 'react';
 import { useState } from 'react';
+import { ActionButton } from '#/components/ui/action-button';
 
 import { Badge } from '#/components/ui/badge';
 import { Button } from '#/components/ui/button';
-import { Separator } from '#/components/ui/separator';
-import { DEFAULT_CASE_ID } from '#/features/console/data';
 import { getIntake } from '#/features/console/data/agency-getters';
 import type { IntakeQueueItem } from '#/features/console/data/agency-types';
+import { DEFAULT_CASE_ID } from '#/features/console/data/case-id';
 import { ConsoleLink } from '#/features/console/shell/console-link';
 import { consoleActionClass } from '#/features/console/ui/console-action';
 import { ConsolePage } from '#/features/console/ui/console-page';
@@ -17,6 +17,7 @@ import { DetailPanel } from '#/features/console/ui/detail-panel';
 import { EmptyState } from '#/features/console/ui/empty-state';
 import { FilterBar } from '#/features/console/ui/filter-bar';
 import { PageHeader } from '#/features/console/ui/page-header';
+import { useReviewQueue } from '#/features/console/ui/review-queue';
 import { StatusDot } from '#/features/console/ui/status-dot';
 import { cn } from '#/lib/utils';
 
@@ -27,7 +28,7 @@ function filterQueue(queue: IntakeQueueItem[], filter: QueueFilter): IntakeQueue
   if (filter === 'All') {
     return queue;
   }
-  const owner = filter.toLowerCase() as IntakeQueueItem['owner'];
+  const owner = filter.toLowerCase();
   return queue.filter((item) => item.owner === owner);
 }
 
@@ -82,8 +83,19 @@ export function IntakePage(): React.JSX.Element {
   const model = getIntake();
   const { push } = useConsoleToast();
   const [filter, setFilter] = useState<QueueFilter>('All');
-  const [queue, setQueue] = useState(model.queue);
   const [selectedId, setSelectedId] = useState(model.selectedId);
+  const {
+    items: queue,
+    remove,
+    undoAction,
+  } = useReviewQueue(
+    model.queue,
+    (item) => item.tipId,
+    (item) => {
+      setSelectedId(item.id);
+      if (!filterQueue([item], filter).length) setFilter('All');
+    },
+  );
   const filtered = filterQueue(queue, filter);
   const selected = filtered.find((item) => item.id === selectedId) ?? filtered[0] ?? null;
   const filterOptions = QUEUE_FILTERS.map((option) =>
@@ -92,7 +104,7 @@ export function IntakePage(): React.JSX.Element {
   const filterValue = filter === 'All' ? `All (${queue.length})` : filter;
 
   function dismiss(item: IntakeQueueItem, action: 'referred' | 'declined') {
-    setQueue((current) => current.filter((entry) => entry.id !== item.id));
+    remove(item);
     push(
       action === 'referred' ? `Referred · ${item.tipId}` : `Declined · ${item.tipId}`,
       action === 'referred' ? 'warn' : 'neutral',
@@ -103,16 +115,17 @@ export function IntakePage(): React.JSX.Element {
     <ConsolePage>
       <PageHeader
         title={model.title}
+        actions={undoAction}
         hideTitleOnMobile
         description={model.description}
         meta={`${queue.length} awaiting triage`}
       />
 
       <FilterBar
-        options={[...filterOptions]}
+        options={filterOptions}
         value={filterValue}
         onChange={(value) => {
-          setFilter(value.startsWith('All') ? 'All' : (value as QueueFilter));
+          setFilter(QUEUE_FILTERS.find((option) => option === value) ?? 'All');
         }}
         legend="Intake queue filters"
       />
@@ -123,41 +136,59 @@ export function IntakePage(): React.JSX.Element {
           description="Switch filters or return later — overnight intake does not auto-open cases."
         />
       ) : (
-        <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_340px]">
-          <ul className="console-list">
-            {filtered.map((item) => {
-              const isSelected = selected?.id === item.id;
-              return (
-                <li key={item.id}>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedId(item.id)}
-                    className={cn('console-row', isSelected && 'console-row-active')}
-                    aria-pressed={isSelected}
+        <ul className="console-list xl:grid xl:grid-cols-[minmax(0,1fr)_340px] xl:items-start xl:gap-x-6 xl:gap-y-0.5">
+          {filtered.map((item) => {
+            const isSelected = selected?.id === item.id;
+            return (
+              <li key={item.id} className="xl:contents">
+                <ActionButton
+                  type="button"
+                  onClick={() => setSelectedId(item.id)}
+                  className={cn(
+                    'console-row sm:flex-col sm:items-stretch sm:gap-1.5 xl:col-start-1',
+                    isSelected && 'console-row-active',
+                  )}
+                  aria-pressed={isSelected}
+                >
+                  <div className="flex min-w-0 items-center gap-2">
+                    <StatusDot tone={item.tone} />
+                    <span className="console-meta !text-[var(--console-ink)] !font-medium">
+                      {item.tipId}
+                    </span>
+                    <span className="ml-auto text-[12px] text-[var(--console-muted)]">
+                      {item.priority}
+                    </span>
+                  </div>
+                  <p className="text-[13px] leading-5 text-[var(--console-ink)]">{item.summary}</p>
+                  <p className="text-[12px] text-[var(--console-muted)]">{item.classification}</p>
+                </ActionButton>
+                {isSelected ? (
+                  <div
+                    className="xl:col-start-2"
+                    style={{ gridRow: `1 / span ${filtered.length}` }}
                   >
-                    <div className="flex min-w-0 items-center gap-2">
-                      <StatusDot tone={item.tone} />
-                      <span className="console-meta !text-[var(--console-ink)] !font-medium">
-                        {item.tipId}
-                      </span>
-                      <span className="ml-auto text-[12px] text-[var(--console-muted)]">
-                        {item.priority}
-                      </span>
-                    </div>
-                    <p className="text-[13px] leading-5 text-[var(--console-ink)]">
-                      {item.summary}
-                    </p>
-                    <p className="text-[12px] text-[var(--console-muted)]">{item.classification}</p>
-                  </button>
-                  {isSelected ? (
-                    <div className="space-y-3 border-b border-[var(--console-strip)] px-1 pt-1 pb-4 xl:hidden">
-                      <p className="text-[12px] text-[var(--console-muted)]">
-                        {item.submittedLabel}
+                    <DetailPanel>
+                      <div className="space-y-1">
+                        <div className="hidden flex-wrap items-center gap-2 xl:flex">
+                          <StatusDot tone={item.tone} />
+                          <h2 className="console-meta !text-[13px] !font-medium !text-[var(--console-ink)]">
+                            {item.tipId}
+                          </h2>
+                          <Badge variant="secondary" className="rounded-md">
+                            {item.classification}
+                          </Badge>
+                        </div>
+                        <p className="text-[12px] text-[var(--console-muted)]">
+                          {item.submittedLabel}
+                        </p>
+                      </div>
+                      <p className="hidden text-[13px] leading-5 text-[var(--console-body)] xl:block">
+                        {item.summary}
                       </p>
-                      <dl className="space-y-2">
-                        {item.extractedFields.slice(0, 2).map((field) => (
-                          <div key={field.label} className="space-y-0.5">
-                            <dt className="text-[11px] font-medium tracking-wide text-[var(--console-muted)] uppercase">
+                      <dl className="space-y-3">
+                        {item.extractedFields.map((field) => (
+                          <div key={field.label} className="space-y-1">
+                            <dt className="text-xs font-medium text-muted-foreground">
                               {field.label}
                             </dt>
                             <dd className="text-[13px] text-[var(--console-ink)]">{field.value}</dd>
@@ -170,63 +201,16 @@ export function IntakePage(): React.JSX.Element {
                         onRefer={() => dismiss(item, 'referred')}
                         onDecline={() => dismiss(item, 'declined')}
                       />
-                    </div>
-                  ) : null}
-                </li>
-              );
-            })}
-          </ul>
-
-          <DetailPanel className="hidden xl:flex">
-            {selected ? (
-              <>
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <StatusDot tone={selected.tone} />
-                    <h2 className="console-meta !text-[13px] !font-semibold !text-[var(--console-ink)]">
-                      {selected.tipId}
-                    </h2>
-                    <Badge variant="secondary" className="rounded-md">
-                      {selected.classification}
-                    </Badge>
+                      <p className="text-xs text-[var(--console-muted)]">
+                        No tip auto-opens. Open / refer / decline are human-only decisions.
+                      </p>
+                    </DetailPanel>
                   </div>
-                  <p className="text-[12px] text-[var(--console-muted)]">
-                    {selected.submittedLabel}
-                  </p>
-                </div>
-                <p className="text-[13px] leading-5 text-[var(--console-body)]">
-                  {selected.summary}
-                </p>
-                <Separator className="bg-[var(--console-hairline)]" />
-                <dl className="space-y-3">
-                  {selected.extractedFields.map((field) => (
-                    <div key={field.label} className="space-y-1">
-                      <dt className="text-[11px] font-medium tracking-wide text-[var(--console-muted)] uppercase">
-                        {field.label}
-                      </dt>
-                      <dd className="text-[13px] text-[var(--console-ink)]">{field.value}</dd>
-                    </div>
-                  ))}
-                </dl>
-                <Separator className="bg-[var(--console-hairline)]" />
-                <TipActions
-                  item={selected}
-                  onOpen={() => push(`Opening case from ${selected.tipId}`, 'ok')}
-                  onRefer={() => dismiss(selected, 'referred')}
-                  onDecline={() => dismiss(selected, 'declined')}
-                />
-                <p className="text-[11px] text-[var(--console-muted)]">
-                  No tip auto-opens. Open / refer / decline are human-only decisions.
-                </p>
-              </>
-            ) : (
-              <EmptyState
-                title="Select a tip"
-                description="Choose a queue item to review extraction."
-              />
-            )}
-          </DetailPanel>
-        </div>
+                ) : null}
+              </li>
+            );
+          })}
+        </ul>
       )}
     </ConsolePage>
   );

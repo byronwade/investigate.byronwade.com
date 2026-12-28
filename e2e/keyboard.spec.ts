@@ -12,6 +12,8 @@ test('keyboard navigation reaches primary controls', async ({ page }) => {
 
   // From main, sequential focus continues into page content.
   await page.keyboard.press('Tab');
+  await expect(page.getByRole('link', { name: 'Open console' })).toBeFocused();
+  await page.keyboard.press('Tab');
   await expect(page.getByRole('link', { name: 'Explore foundation' })).toBeFocused();
 
   // Header controls remain reachable when tabbing from the document start.

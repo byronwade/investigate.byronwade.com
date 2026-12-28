@@ -1,184 +1,159 @@
-'use client';
-
 import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
 import { MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
 import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
-import { Triangle } from '@phosphor-icons/react/dist/csr/Triangle';
-import type * as React from 'react';
-import { useState } from 'react';
-
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { ThemeToggle } from '#/components/theme-toggle';
+import { ActionButton } from '#/components/ui/action-button';
 import { Avatar, AvatarFallback } from '#/components/ui/avatar';
-import { Badge } from '#/components/ui/badge';
 import { Button } from '#/components/ui/button';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '#/components/ui/dropdown-menu';
-import { Separator } from '#/components/ui/separator';
-import { TooltipProvider } from '#/components/ui/tooltip';
-import { type CaseRecord, DEFAULT_CASE_ID } from '#/features/console/data';
-
-import { CommandPalette } from './command-palette';
+import { DEFAULT_CASE_ID } from '#/features/console/data/case-id';
+import type { CaseRecord } from '#/features/console/data/types';
 import { ConsoleLink } from './console-link';
 import { paperReferenceNav, shortCaseTitle } from './nav';
 
-export function TopBar({
-  caseRecord,
-  crumb,
-  navVariant = 'agency',
-}: {
-  caseRecord?: CaseRecord;
-  crumb?: string;
-  navVariant?: 'agency' | 'case';
-  /** Kept for shell API compatibility; mobile nav opens from the tab bar More control. */
-  onOpenNav?: () => void;
-}): React.JSX.Element {
-  const caseLabel = caseRecord ? shortCaseTitle(caseRecord.title) : null;
+const loadNewMenu = () => import('./new-menu');
+const NewMenu = lazy(loadNewMenu);
+const loadPalette = () => import('./command-palette');
+const CommandPalette = lazy(loadPalette);
+
+export function TopBar({ caseRecord, crumb }: { caseRecord?: CaseRecord; crumb?: string }) {
+  const title = caseRecord ? shortCaseTitle(caseRecord.title) : crumb;
   const [commandOpen, setCommandOpen] = useState(false);
-  const paletteCaseId = caseRecord?.id ?? DEFAULT_CASE_ID;
-  const mobileTitle = caseLabel ?? crumb ?? (navVariant === 'agency' ? 'Command' : 'Case');
+  const search = useRef<HTMLButtonElement>(null);
+  const caseId = caseRecord?.id ?? DEFAULT_CASE_ID;
+  const [shortcut, setShortcut] = useState('⌘K');
+
+  useEffect(() => {
+    if (!/Mac|iPhone|iPad/.test(navigator.platform)) setShortcut('Ctrl K');
+    function togglePalette(event: KeyboardEvent) {
+      if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k' || event.repeat)
+        return;
+      if (!commandOpen && document.querySelector('[role="dialog"], [role="menu"]')) return;
+      event.preventDefault();
+      setCommandOpen(!commandOpen);
+    }
+    window.addEventListener('keydown', togglePalette);
+    return () => window.removeEventListener('keydown', togglePalette);
+  }, [commandOpen]);
 
   return (
-    <TooltipProvider>
-      <header className="console-topbar sticky top-0 z-30 flex shrink-0 items-center gap-2 border-b border-[var(--console-hairline)] bg-[var(--console-ground)] px-3 sm:gap-3 sm:px-5 lg:h-[var(--console-topbar-height)]">
-        <div className="flex min-w-0 flex-1 items-center gap-2 sm:gap-2.5">
-          <Triangle
-            aria-hidden="true"
-            weight="fill"
-            className="hidden size-[15px] shrink-0 text-[var(--console-ink)] lg:block"
-          />
-
-          <div className="min-w-0 lg:hidden">
-            <p className="truncate text-[17px] font-semibold tracking-[-0.02em] text-[var(--console-ink)]">
-              {mobileTitle}
-            </p>
-            <p className="truncate text-[11px] text-[var(--console-muted)]">
-              {caseRecord ? caseRecord.number : 'FBI Chicago'}
-            </p>
-          </div>
-
-          <div className="hidden min-w-0 items-center gap-1.5 sm:gap-2.5 lg:flex">
-            <span className="truncate text-[13px] text-[var(--console-muted)]">FBI Chicago</span>
-            {caseRecord ? (
-              <>
-                <span className="text-[13px] text-[var(--console-hairline)]" aria-hidden="true">
-                  /
-                </span>
-                <span className="font-[family-name:var(--console-font-mono)] text-[12px] text-[var(--console-muted)]">
-                  {caseRecord.number}
-                </span>
-                <span className="text-[13px] text-[var(--console-hairline)]" aria-hidden="true">
-                  /
-                </span>
-                <span className="truncate text-[13px] font-medium text-[var(--console-ink)]">
-                  {caseLabel}
-                </span>
-              </>
-            ) : (
-              <>
-                <span className="text-[13px] text-[var(--console-hairline)]" aria-hidden="true">
-                  /
-                </span>
-                <span className="truncate text-[13px] text-[var(--console-muted)]">
-                  Chicago field office
-                </span>
-                {crumb ? (
-                  <>
-                    <span className="text-[13px] text-[var(--console-hairline)]" aria-hidden="true">
-                      /
-                    </span>
-                    <span className="truncate text-[13px] font-medium text-[var(--console-ink)]">
-                      {crumb}
-                    </span>
-                  </>
-                ) : null}
-              </>
-            )}
-          </div>
+    <header className="console-topbar">
+      <div className="flex min-w-0 flex-1 items-center gap-3">
+        <ConsoleLink to="/console/command-center" className="hidden shrink-0 rounded-sm lg:block">
+          <img src="/favicon.svg" width="22" height="22" alt="Investigate" />
+        </ConsoleLink>
+        <div className="min-w-0 lg:hidden">
+          <p className="truncate text-base font-medium tracking-tight">{title}</p>
+          <p className="truncate font-mono text-[11px] text-muted-foreground">
+            {caseRecord?.number ?? 'FBI Chicago'}
+          </p>
         </div>
-
-        <div className="flex shrink-0 items-center gap-0.5 sm:min-w-0 sm:max-w-[560px] sm:flex-[1.2] sm:gap-2">
-          <button
-            type="button"
-            onClick={() => setCommandOpen(true)}
-            className="relative flex size-11 items-center justify-center rounded-full text-[var(--console-ink)] hover:bg-[var(--console-strip)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--console-ink)] sm:h-[30px] sm:w-auto sm:min-w-0 sm:flex-1 sm:justify-start sm:rounded-[7px] sm:border sm:border-[var(--console-hairline)] sm:pr-12 sm:pl-9 sm:text-left sm:text-[13px] sm:text-[var(--console-muted)]"
-            aria-label="Open command palette"
-          >
-            <MagnifyingGlass
-              aria-hidden="true"
-              weight="duotone"
-              className="size-[18px] text-[var(--console-offence)] sm:pointer-events-none sm:absolute sm:top-1/2 sm:left-3 sm:size-[13px] sm:-translate-y-1/2"
-            />
-            <span className="hidden truncate sm:inline">Ask the case…</span>
-            <kbd className="pointer-events-none absolute top-1/2 right-3 hidden -translate-y-1/2 font-[family-name:var(--console-font-mono)] text-[11px] text-[var(--console-muted)] sm:inline">
-              ⌘K
-            </kbd>
-          </button>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className="size-11 rounded-full px-0 text-[var(--console-ink)] hover:bg-[var(--console-strip)] sm:h-[30px] sm:w-auto sm:gap-1.5 sm:rounded-[7px] sm:bg-[var(--console-ink)] sm:px-3 sm:text-[13px] sm:text-white sm:hover:bg-[var(--console-ink)]/90 sm:hover:text-white"
-                aria-label="New"
-              >
-                <Plus aria-hidden="true" weight="bold" className="size-4 sm:size-[11px]" />
-                <span className="hidden sm:inline">New</span>
-                <Separator
-                  orientation="vertical"
-                  className="mx-0.5 hidden h-3.5 bg-white/25 sm:block"
-                />
-                <CaretDown
-                  aria-hidden="true"
-                  weight="bold"
-                  className="hidden size-[9px] sm:block"
-                />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-44">
-              <DropdownMenuItem asChild>
-                <ConsoleLink to={`/console/cases/${paletteCaseId}/leads`}>New lead</ConsoleLink>
-              </DropdownMenuItem>
-              <DropdownMenuItem asChild>
-                <ConsoleLink to={`/console/cases/${paletteCaseId}/evidence`}>
-                  New evidence
-                </ConsoleLink>
-              </DropdownMenuItem>
-              <DropdownMenuItem asChild>
-                <ConsoleLink to={`/console/cases/${paletteCaseId}/interview`}>
-                  New interview
-                </ConsoleLink>
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+        <div className="hidden min-w-0 items-center gap-2 text-[13px] text-muted-foreground lg:flex">
+          <span className="shrink-0">FBI Chicago</span>
+          {caseRecord ? (
+            <>
+              <span aria-hidden="true">/</span>
+              <span className="shrink-0 font-mono text-xs">{caseRecord.number}</span>
+            </>
+          ) : null}
+          {title ? (
+            <>
+              <span aria-hidden="true">/</span>
+              <span className="truncate font-medium text-foreground">{title}</span>
+            </>
+          ) : null}
         </div>
-
-        <div className="hidden shrink-0 items-center gap-2 sm:gap-3.5 md:flex">
-          <div className="hidden items-center gap-3 lg:flex">
-            <Badge variant="secondary" className="rounded-md px-2 py-0.5 text-[13px] font-medium">
-              Federal · FBI
-            </Badge>
-            <span className="text-[13px] text-[var(--console-muted)]">Local</span>
-          </div>
-          <Separator orientation="vertical" className="hidden h-[18px] lg:block" />
-          <ConsoleLink
-            to={paperReferenceNav.to}
-            className="hidden text-[13px] text-[var(--console-muted)] underline-offset-4 hover:text-[var(--console-ink)] hover:underline md:inline"
-          >
-            {paperReferenceNav.label}
-          </ConsoleLink>
-          <Avatar className="size-[26px]">
-            <AvatarFallback className="bg-[var(--console-ink)] text-[11px] font-semibold text-white">
-              DO
-            </AvatarFallback>
-          </Avatar>
-        </div>
-
-        <CommandPalette caseId={paletteCaseId} open={commandOpen} onOpenChange={setCommandOpen} />
-      </header>
-    </TooltipProvider>
+      </div>
+      <div className="flex shrink-0 items-center gap-0.5 md:gap-2 lg:min-w-0 lg:flex-1">
+        <ActionButton
+          ref={search}
+          type="button"
+          aria-label="Open command palette"
+          aria-haspopup="dialog"
+          aria-expanded={commandOpen}
+          aria-keyshortcuts="Control+k Meta+k"
+          onPointerEnter={() => void loadPalette()}
+          onFocus={() => void loadPalette()}
+          onClick={() => setCommandOpen(true)}
+          className="flex size-11 items-center justify-center gap-2 rounded-full text-foreground hover:bg-accent lg:h-8 lg:min-w-0 lg:flex-1 lg:justify-start lg:rounded-md lg:border lg:border-border lg:bg-[var(--well)] lg:px-3 lg:text-[13px] lg:text-muted-foreground"
+        >
+          <MagnifyingGlass aria-hidden="true" className="size-5 shrink-0 lg:size-4" />
+          <span className="hidden truncate lg:block">Ask the case…</span>
+          <kbd className="ml-auto hidden shrink-0 font-mono text-[11px] lg:block">{shortcut}</kbd>
+        </ActionButton>
+        <CreationMenu caseId={caseId} />
+      </div>
+      <div className="hidden shrink-0 items-center justify-end gap-1 text-[13px] text-muted-foreground md:flex lg:flex-1 lg:gap-3">
+        <span className="hidden xl:inline">Federal · FBI</span>
+        <span className="hidden items-center gap-1.5 lg:flex">
+          <span aria-hidden="true" className="size-1.5 rounded-full bg-[var(--color-success)]" />
+          Local
+        </span>
+        <ConsoleLink
+          to={paperReferenceNav.to}
+          className="inline-flex min-h-8 items-center hover:text-foreground"
+        >
+          {paperReferenceNav.label}
+        </ConsoleLink>
+        <ThemeToggle />
+        <Avatar className="hidden size-7 md:flex">
+          <AvatarFallback className="bg-primary text-[11px] font-medium text-primary-foreground">
+            DO
+          </AvatarFallback>
+        </Avatar>
+      </div>
+      {commandOpen ? (
+        <Suspense
+          fallback={
+            <output className="fixed top-16 left-1/2 z-50 -translate-x-1/2 rounded-md bg-popover px-4 py-2 text-sm">
+              Loading commands…
+            </output>
+          }
+        >
+          <CommandPalette caseId={caseId} onOpenChange={setCommandOpen} trigger={search} />
+        </Suspense>
+      ) : null}
+    </header>
   );
+}
+
+function CreationMenu({ caseId }: { caseId: string }) {
+  const [activation, setActivation] = useState<'keyboard' | 'pointer'>();
+  const trigger = (
+    <Button
+      type="button"
+      variant="ghost"
+      size="sm"
+      className="size-11 rounded-full px-0 lg:h-8 lg:w-auto lg:rounded-md lg:bg-primary lg:px-3 lg:text-[13px] lg:text-primary-foreground lg:hover:bg-primary/90 lg:hover:text-primary-foreground"
+      aria-label="New"
+      {...(activation
+        ? {}
+        : {
+            'aria-haspopup': 'menu',
+            'aria-expanded': false,
+            onFocus: () => void loadNewMenu(),
+            onPointerEnter: () => void loadNewMenu(),
+            onClick: (event) => setActivation(event.detail === 0 ? 'keyboard' : 'pointer'),
+            onKeyDown: (event) => {
+              if (event.key === 'ArrowDown') {
+                event.preventDefault();
+                setActivation('keyboard');
+              }
+            },
+          })}
+    >
+      <Plus aria-hidden="true" className="size-5 lg:size-4" />
+      <span className="hidden lg:inline">New</span>
+      <CaretDown aria-hidden="true" className="hidden size-3 lg:block" />
+    </Button>
+  );
+  if (activation)
+    return (
+      <Suspense fallback={<span aria-busy="true">{trigger}</span>}>
+        <NewMenu caseId={caseId} keyboard={activation === 'keyboard'}>
+          {trigger}
+        </NewMenu>
+      </Suspense>
+    );
+  return trigger;
 }

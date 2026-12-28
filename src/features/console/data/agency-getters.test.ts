@@ -6,14 +6,12 @@ import {
   getApprovals,
   getCaseWorkspacePage,
   getClosure,
-  getCommandCenter,
   getCourtProduction,
   getDigitalEvidence,
   getDiscovery,
   getForensics,
   getFoundationsDocs,
   getHandoff,
-  getIncidents,
   getIntake,
   getIntelligence,
   getInterviewsIndex,
@@ -25,7 +23,6 @@ import {
   getMotionDocs,
   getOversight,
   getPeopleOrgs,
-  getPerson,
   getProsecution,
   getRecords,
   getReports,
@@ -35,7 +32,10 @@ import {
   getWorkspacePage,
   listPortfolioCases,
 } from './agency-getters';
-import { DEFAULT_CASE_ID } from './getters';
+import { DEFAULT_CASE_ID } from './case-id';
+import { getCommandCenter } from './command-center';
+import { getPerson } from './getters';
+import { getIncidents } from './incidents';
 
 describe('agency getters', () => {
   it('returns command center queue fixtures', () => {

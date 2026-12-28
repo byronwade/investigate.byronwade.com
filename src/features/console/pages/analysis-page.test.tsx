@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
-import { DEFAULT_CASE_ID } from '#/features/console/data';
+import { DEFAULT_CASE_ID } from '#/features/console/data/case-id';
 
 import { AnalysisPage } from './analysis-page';
 

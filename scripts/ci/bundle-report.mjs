@@ -1,42 +1,7 @@
 #!/usr/bin/env node
-import { existsSync, readdirSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { statSync } from 'node:fs';
+import { assetsDir, cssFiles, jsFiles, sum } from './client-assets.mjs';
 
-const clientDirCandidates = [
-  '.output/public/_build/assets',
-  '.output/public/assets',
-  'dist/client/assets',
-];
-
-function findAssetsDir() {
-  for (const candidate of clientDirCandidates) {
-    if (existsSync(candidate)) return candidate;
-  }
-  return null;
-}
-
-function listFiles(dir) {
-  /** @type {string[]} */
-  const files = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const full = join(dir, entry.name);
-    if (entry.isDirectory()) files.push(...listFiles(full));
-    else files.push(full);
-  }
-  return files;
-}
-
-const assetsDir = findAssetsDir();
-if (!assetsDir) {
-  console.error('No client assets directory found after build.');
-  process.exit(1);
-}
-
-const files = listFiles(assetsDir);
-const jsFiles = files.filter((f) => f.endsWith('.js'));
-const cssFiles = files.filter((f) => f.endsWith('.css'));
-
-const sum = (paths) => paths.reduce((total, file) => total + statSync(file).size, 0);
 const jsBytes = sum(jsFiles);
 const cssBytes = sum(cssFiles);
 const largestJs = jsFiles

@@ -1,5 +1,8 @@
+import { ArrowRight } from '@phosphor-icons/react/dist/csr/ArrowRight';
+import { ArrowUpRight } from '@phosphor-icons/react/dist/csr/ArrowUpRight';
 import { createFileRoute, Link } from '@tanstack/react-router';
 import { createServerFn } from '@tanstack/react-start';
+import { ConsolePreview } from '#/features/home/console-preview';
 import { FeedbackForm } from '#/features/home/feedback-form';
 import { getPublicEnv } from '#/lib/shared/env';
 import { feedbackSchema } from '#/lib/shared/feedback';
@@ -10,7 +13,7 @@ const submitFeedback = createServerFn({ method: 'POST' })
     // Extension point: persist feedback / send to queue later.
     return {
       ok: true as const,
-      message: `Stored locally for ${data.name}`,
+      message: `Feedback accepted for ${data.name}`,
     };
   });
 
@@ -23,7 +26,8 @@ export const Route = createFileRoute('/')({
         { title: `${VITE_APP_NAME} · Foundation` },
         {
           name: 'description',
-          content: 'Polished starter interface demonstrating the Investigate design system.',
+          content:
+            'Follow a case from the first tip through the evidence and decisions in the investigation console.',
         },
       ],
     };
@@ -31,61 +35,59 @@ export const Route = createFileRoute('/')({
 });
 
 function HomePage() {
-  const { VITE_APP_NAME } = getPublicEnv();
-
   return (
-    <div className="container-content py-12 sm:py-16">
-      <section className="motion-fade-up grid gap-10 lg:grid-cols-[1.2fr_0.8fr] lg:items-end">
-        <div>
-          <p className="text-sm font-semibold uppercase tracking-[0.14em] text-[var(--color-accent)]">
-            {VITE_APP_NAME}
-          </p>
-          <h1 className="mt-3 max-w-3xl font-[family-name:var(--font-display)] text-5xl leading-[var(--leading-tight)] tracking-tight sm:text-6xl">
-            A serious foundation for product engineering
-          </h1>
-          <p className="mt-5 max-w-2xl text-lg text-[var(--color-fg-muted)]">
-            TanStack Start, typed boundaries, design tokens, and a complete quality pipeline — ready
-            for a human and AI development team.
-          </p>
-          <div className="mt-8 flex flex-wrap gap-3">
-            <Link
-              to="/foundation"
-              className="inline-flex h-11 items-center rounded-[var(--radius-md)] bg-[var(--color-primary)] px-4 font-semibold text-[var(--color-primary-fg)] no-underline"
-            >
-              Explore foundation
-            </Link>
-            <a
-              href="https://tanstack.com/start/latest"
-              className="inline-flex h-11 items-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-bg-elevated)] px-4 font-semibold no-underline"
-              rel="noopener noreferrer"
-              target="_blank"
-            >
-              TanStack Start docs
-            </a>
-          </div>
+    <div className="container-content">
+      <section className="site-hero">
+        <h1>See the whole case.</h1>
+        <p>Follow a lead, trace the evidence, and see which decisions still need your review.</p>
+        <div className="mt-7 flex flex-wrap items-center justify-center gap-x-6 gap-y-2">
+          <Link tabIndex={0} to="/console" className="commit">
+            Open console <ArrowRight aria-hidden="true" size={16} />
+          </Link>
+          <Link
+            tabIndex={0}
+            to="/foundation"
+            className="inline-flex min-h-11 items-center text-sm font-medium hover:underline"
+          >
+            Explore foundation
+          </Link>
         </div>
-        <aside className="surface motion-fade-in p-6" aria-label="Design system snapshot">
-          <h2 className="font-[family-name:var(--font-display)] text-2xl">Design system</h2>
-          <ul className="mt-4 space-y-3 text-[var(--color-fg-muted)]">
-            <li>Token-driven color, type, space, and motion</li>
-            <li>Light and dark themes with focus-visible defaults</li>
-            <li>Mobile-first layout widths and accessible forms</li>
-          </ul>
-        </aside>
       </section>
-
-      <section className="mt-12 grid gap-6 lg:grid-cols-2">
+      <ConsolePreview />
+      <div className="site-chapter">
+        <section aria-labelledby="foundation-heading">
+          <h2 id="foundation-heading">Platform foundation</h2>
+          <p className="mt-4 max-w-[42ch] leading-relaxed text-muted-foreground">
+            TanStack Start renders each page on the server. Typed routes connect the console, and
+            server functions validate submissions.
+          </p>
+          <dl className="mt-7 space-y-5 text-sm leading-relaxed">
+            <div>
+              <dt className="font-medium">Design system</dt>
+              <dd className="mt-1 text-muted-foreground">
+                Shared color, type, spacing and motion across both themes, with keyboard focus and
+                mobile layouts.
+              </dd>
+            </div>
+            <div>
+              <dt className="font-medium">Quality checks</dt>
+              <dd className="mt-1 text-muted-foreground">
+                Strict TypeScript, Biome, Vitest, Playwright, axe and Knip run in self-hosted CI.
+              </dd>
+            </div>
+          </dl>
+          <a
+            tabIndex={0}
+            href="https://tanstack.com/start/latest"
+            className="mt-5 inline-flex min-h-11 items-center gap-1.5 text-sm font-medium hover:underline"
+            rel="noopener noreferrer"
+            target="_blank"
+          >
+            TanStack Start docs <ArrowUpRight aria-hidden="true" size={15} />
+          </a>
+        </section>
         <FeedbackForm onSubmitFeedback={async (input) => submitFeedback({ data: input })} />
-        <div className="surface p-6">
-          <h2 className="font-[family-name:var(--font-display)] text-2xl">What ships here</h2>
-          <ol className="mt-4 list-decimal space-y-2 pl-5 text-[var(--color-fg-muted)]">
-            <li>Strict TypeScript and Biome correctness</li>
-            <li>Vitest + Playwright + axe accessibility smoke</li>
-            <li>Knip, coverage thresholds, and self-hosted CI</li>
-            <li>Clean extension points — no premature vendors</li>
-          </ol>
-        </div>
-      </section>
+      </div>
     </div>
   );
 }
