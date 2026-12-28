@@ -4,6 +4,7 @@ import {
   getPublicEnv,
   getServerEnv,
   parsePublicEnv,
+  parseServerEnv,
   resetEnvCacheForTests,
 } from './env';
 
@@ -55,5 +56,30 @@ describe('env', () => {
   it('reads server environment in node', () => {
     const env = getServerEnv();
     expect(['development', 'test', 'production']).toContain(env.NODE_ENV);
+    expect(env.TREG_BASE_URL).toBe('https://treg.to');
+    expect(env.TREG_MAX_COST_USD).toBe(0.05);
+  });
+
+  it('parses treg server env defaults and overrides', () => {
+    const defaults = parseServerEnv({
+      TREG_TOKEN: '   ',
+      TREG_BASE_URL: '',
+      TREG_MAX_COST_USD: '',
+    });
+    expect(defaults.TREG_TOKEN).toBeUndefined();
+    expect(defaults.TREG_BASE_URL).toBe('https://treg.to');
+    expect(defaults.TREG_MAX_COST_USD).toBe(0.05);
+
+    const configured = parseServerEnv({
+      NODE_ENV: 'production',
+      TREG_TOKEN: 'org-token-123',
+      TREG_BASE_URL: 'https://treg.example.com',
+      TREG_MAX_COST_USD: '0.02',
+    });
+    expect(configured.TREG_TOKEN).toBe('org-token-123');
+    expect(configured.TREG_BASE_URL).toBe('https://treg.example.com');
+    expect(configured.TREG_MAX_COST_USD).toBe(0.02);
+
+    expect(() => parseServerEnv({ TREG_MAX_COST_USD: '2.5' })).toThrow(/TREG_MAX_COST_USD/);
   });
 });

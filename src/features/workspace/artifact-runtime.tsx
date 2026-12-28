@@ -6,7 +6,7 @@ import { CornersOut } from '@phosphor-icons/react/dist/csr/CornersOut';
 import { NotePencil } from '@phosphor-icons/react/dist/csr/NotePencil';
 import { X } from '@phosphor-icons/react/dist/csr/X';
 import type * as React from 'react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { Button } from '#/components/ui/button';
 import { Input } from '#/components/ui/input';
@@ -18,6 +18,7 @@ import type {
 } from '#/lib/shared/harness-types';
 
 import { CustodyVaultArtifact } from './artifacts/custody-vault-artifact';
+import { ExternalResearchArtifact } from './artifacts/external-research-artifact';
 import { MediaProbeArtifact, SearchResultsArtifact } from './artifacts/media-probe-artifact';
 import { OcrInspectorArtifact } from './artifacts/ocr-inspector-artifact';
 import { PhotoLabArtifact } from './artifacts/photo-lab-artifact';
@@ -49,11 +50,14 @@ export function ArtifactRuntime({
   const [annotationsOpen, setAnnotationsOpen] = useState(false);
   const [annotations, setAnnotations] = useState<ArtifactAnnotationDto[]>([]);
   const [noteInput, setNoteInput] = useState('');
+  const activeArtifactIdRef = useRef<string | null>(active?.id ?? null);
+  activeArtifactIdRef.current = active?.id ?? null;
 
   useEffect(() => {
     let alive = true;
+    setNoteInput('');
+    setAnnotations([]);
     if (!active) {
-      setAnnotations([]);
       return;
     }
     desktopBridge
@@ -72,17 +76,20 @@ export function ArtifactRuntime({
   async function addNote(e: React.FormEvent) {
     e.preventDefault();
     if (!active || !noteInput.trim()) return;
+    const targetArtifactId = active.id;
     try {
       const saved = await desktopBridge.saveArtifactAnnotation({
-        artifactId: active.id,
+        artifactId: targetArtifactId,
         caseId,
         note: noteInput.trim(),
         bounds: null,
       });
+      if (activeArtifactIdRef.current !== targetArtifactId) return;
       setAnnotations((curr) => [...curr, saved]);
       setNoteInput('');
       onStatus('Annotation saved');
     } catch (err) {
+      if (activeArtifactIdRef.current !== targetArtifactId) return;
       onStatus(err instanceof Error ? err.message : 'Failed to save annotation');
     }
   }
@@ -192,7 +199,9 @@ export function ArtifactRuntime({
         ) : active.kind === 'custodyVault' ? (
           <CustodyVaultArtifact caseId={caseId} artifact={active} onStatus={onStatus} />
         ) : active.kind === 'mediaProbe' ? (
-          <MediaProbeArtifact artifact={active} />
+          <MediaProbeArtifact key={active.id} caseId={caseId} artifact={active} />
+        ) : active.kind === 'externalResearch' ? (
+          <ExternalResearchArtifact artifact={active} />
         ) : (
           <SearchResultsArtifact artifact={active} onSelectEvidence={onOpenEvidence} />
         )}

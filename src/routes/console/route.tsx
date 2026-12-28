@@ -1,4 +1,6 @@
 import { createFileRoute, Outlet, useRouterState } from '@tanstack/react-router';
+import { useState } from 'react';
+import { type ChatIntent, ChatIntentContext } from '#/features/console/chat/chat-intent';
 import consoleCss from '#/features/console/styles/console.css?url';
 
 export const Route = createFileRoute('/console')({
@@ -13,6 +15,7 @@ export const Route = createFileRoute('/console')({
 });
 
 function ConsoleLayout() {
+  const [intent, setIntent] = useState<ChatIntent>(null);
   const isArchive = useRouterState({
     select: ({ location }) =>
       location.pathname === '/console/reference' ||
@@ -27,7 +30,9 @@ function ConsoleLayout() {
       >
         Skip to console content
       </a>
-      <Outlet />
+      <ChatIntentContext.Provider value={{ intent, setIntent }}>
+        <Outlet />
+      </ChatIntentContext.Provider>
     </div>
   );
 }

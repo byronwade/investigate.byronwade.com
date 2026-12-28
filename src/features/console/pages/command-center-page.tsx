@@ -2,6 +2,7 @@ import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
 import type * as React from 'react';
 
 import { Button } from '#/components/ui/button';
+import { DEFAULT_CASE_ID } from '#/features/console/data/case-id';
 import { getCommandCenter } from '#/features/console/data/command-center';
 import { ConsoleLink } from '#/features/console/shell/console-link';
 import { consoleActionClass } from '#/features/console/ui/console-action';
@@ -42,7 +43,7 @@ export function CommandCenterPage(): React.JSX.Element {
               <ConsoleLink to="/console/intake">My queue</ConsoleLink>
             </Button>
             <Button type="button" size="sm" className={`${consoleActionClass} gap-1.5`} asChild>
-              <ConsoleLink to="/console/intelligence">
+              <ConsoleLink to={`/console/cases/${DEFAULT_CASE_ID}/chat`}>
                 <Plus aria-hidden="true" weight="regular" className="size-4" />
                 Task an assistant
               </ConsoleLink>

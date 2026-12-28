@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "revision": "2f380e21565bc114a367beb8e77180a1376df0d2503bc3016db41882a216abb3",
+  "editions": [
+    {
+      "version": 1,
+      "issued": "2026-12-27T00:00:00Z",
+      "notice": "initial",
+      "sha256": "f2c2cdd58cafe8be2c20554d7fcd2388c7ba17f890f39841da1e9eba574ae016",
+      "report": {
+        "id": "INV-RES-0001",
+        "status": "proposed",
+        "question": "Can structured content-defined integrity verification preserve more verifiable links than flat block hashing under custody, timeline, and cross-reference perturbations?"
+      }
+    }
+  ]
+}

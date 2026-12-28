@@ -1,9 +1,23 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { open as openNativeDialog } from '@tauri-apps/plugin-dialog';
 
+import { evaluateCognitiveForcingGate } from '#/lib/shared/accuracy/conformal-calibration';
+import {
+  clusterCorrelationSafe,
+  type EntityMention,
+  scoreEntityPair,
+} from '#/lib/shared/accuracy/entity-linkage';
+import {
+  calibrateTimestamp,
+  evaluateAchMatrix,
+  evaluateIntervalAlibi,
+} from '#/lib/shared/accuracy/temporal-algebra';
 import type {
+  AchEvidenceItemDto,
+  AchMatrixResultDto,
   AiProviderConfigDto,
   AiProviderKind,
+  AlibiEvaluationDto,
   ArtifactAnnotationDto,
   ArtifactKind,
   AuditRecordDto,
@@ -13,9 +27,13 @@ import type {
   CustodyEventDto,
   DerivedArtifactDto,
   EnhancementRecipeDto,
+  EntityMentionDto,
+  EntityResolutionReportDto,
   EvidenceDetailResponseDto,
   EvidenceItemDto,
+  FindingRecordDto,
   HarnessRunResponseDto,
+  HumanReviewInputDto,
   ImageInspectionDto,
   IntegrityReportDto,
   NormRect,
@@ -26,8 +44,31 @@ import type {
   SensitivityLevel,
   SubjectRecordDto,
   SystemStatusDto,
+  TregConnectorConfigDto,
+  TregResearchRunResultDto,
+  UncertainTimestampDto,
   WorkspaceArtifactDto,
 } from '#/lib/shared/harness-types';
+import { type TregResearchRequest, tregResearchRequestSchema } from '#/lib/shared/treg-research';
+
+function toAccuracyMention(dto: EntityMentionDto): EntityMention {
+  const mention: EntityMention = {
+    mentionId: dto.mentionId,
+    name: dto.name,
+  };
+  if (dto.dob !== undefined && dto.dob !== null) mention.dob = dto.dob;
+  if (dto.city !== undefined && dto.city !== null) mention.city = dto.city;
+  if (dto.verifiedIdentifier !== undefined && dto.verifiedIdentifier !== null) {
+    mention.verifiedIdentifier = dto.verifiedIdentifier;
+  }
+  if (dto.identifierKind !== undefined && dto.identifierKind !== null) {
+    mention.identifierKind = dto.identifierKind;
+  }
+  if (dto.locationWindow !== undefined && dto.locationWindow !== null) {
+    mention.locationWindow = dto.locationWindow;
+  }
+  return mention;
+}
 
 /** Detect whether the UI is hosted inside the native Tauri v2 desktop runtime. */
 export function isTauriRuntime(): boolean {
@@ -51,7 +92,9 @@ const previewState: {
   annotations: ArtifactAnnotationDto[];
   custody: CustodyEventDto[];
   audit: AuditRecordDto[];
+  findings: FindingRecordDto[];
   providerConfig: AiProviderConfigDto;
+  tregConfig: TregConnectorConfigDto;
 } = {
   cases: [
     {
@@ -254,12 +297,20 @@ const previewState: {
       timestamp: NOW_ISO,
     },
   ],
+  findings: [],
   providerConfig: {
     providerKind: 'deterministicLocal',
     baseUrl: 'http://127.0.0.1:11434',
     model: 'deterministic-rust-v1',
     allowExternalForNonRestricted: false,
     hasApiKey: false,
+  },
+  tregConfig: {
+    enabled: false,
+    baseUrl: 'https://treg.to',
+    maxCostUsd: 0.05,
+    allowExternalForNonRestricted: false,
+    hasToken: false,
   },
 };
 
@@ -305,6 +356,7 @@ export const desktopBridge = {
         ffmpegVersion: null,
       },
       providerConfig: previewState.providerConfig,
+      tregConfig: previewState.tregConfig,
     };
   },
 
@@ -335,6 +387,146 @@ export const desktopBridge = {
       hasApiKey: Boolean(input.apiKey?.trim()) || previewState.providerConfig.hasApiKey,
     };
     return previewState.providerConfig;
+  },
+
+  async updateTregConfig(input: {
+    enabled: boolean;
+    baseUrl: string;
+    maxCostUsd: number;
+    allowExternalForNonRestricted: boolean;
+    token?: string;
+  }): Promise<TregConnectorConfigDto> {
+    if (isTauriRuntime()) {
+      return invoke<TregConnectorConfigDto>('update_treg_config', { input });
+    }
+    previewState.tregConfig = {
+      enabled: input.enabled,
+      baseUrl: input.baseUrl.trim() || 'https://treg.to',
+      maxCostUsd: Math.min(1, Math.max(0, input.maxCostUsd)),
+      allowExternalForNonRestricted: input.allowExternalForNonRestricted,
+      hasToken: Boolean(input.token?.trim()) || previewState.tregConfig.hasToken,
+    };
+    return previewState.tregConfig;
+  },
+
+  async runTregResearch(
+    caseId: string,
+    input: TregResearchRequest,
+  ): Promise<TregResearchRunResultDto> {
+    const validated = tregResearchRequestSchema.parse(input);
+    if (isTauriRuntime()) {
+      return invoke<TregResearchRunResultDto>('run_treg_research', {
+        caseId,
+        input: {
+          operation: validated.operation,
+          routeVariant: validated.routeVariant,
+          subjectId: validated.subjectId ?? null,
+          query: validated.query ?? null,
+          fullName: validated.fullName ?? null,
+          email: validated.email ?? null,
+          linkedinUrl: validated.linkedinUrl ?? null,
+          domain: validated.domain ?? null,
+          companyDomain: validated.companyDomain ?? null,
+          title: validated.title ?? null,
+          location: validated.location ?? null,
+          limit: validated.limit ?? null,
+          maxCostUsd: validated.maxCostUsd ?? null,
+        },
+      });
+    }
+
+    const activeCase = previewState.cases.find((c) => c.id === caseId);
+    const now = new Date().toISOString();
+    const caseHasBiometric = previewState.evidence.some(
+      (e) => e.caseId === caseId && e.sensitivity === 'biometricRestricted',
+    );
+    if (activeCase?.sensitivity === 'biometricRestricted' || caseHasBiometric) {
+      throw new Error('biometricRestricted cases or evidence block external OSINT connectors');
+    }
+    if (!previewState.tregConfig.enabled || !previewState.tregConfig.hasToken) {
+      throw new Error(
+        'Enable the treg OSINT connector and provide an in-memory token in Settings first.',
+      );
+    }
+    if (!previewState.tregConfig.allowExternalForNonRestricted) {
+      throw new Error('External OSINT queries require explicit opt-in in Settings.');
+    }
+    if (activeCase?.sensitivity === 'restricted') {
+      throw new Error(
+        `Restricted case '${caseId}' lacks explicit external transfer authorization.`,
+      );
+    }
+
+    const label =
+      validated.fullName ??
+      validated.query ??
+      validated.email ??
+      validated.domain ??
+      validated.operation;
+    const outcome = {
+      ok: true,
+      status: 'ok' as const,
+      operation: validated.operation,
+      endpointId: `preview.${validated.operation}`,
+      servedBy: 'browser-preview-synthetic',
+      callId: `preview-${makeId('call')}`,
+      costMicro: 0,
+      resultState: null,
+      optedOutRows: 0,
+      verificationVerdict: validated.operation === 'emailVerify' ? 'unknown' : null,
+      domainMatch: null,
+      epistemicStatus: 'reported' as const,
+      requiresHumanReview: true as const,
+      message: `Browser Preview synthetic OSINT result for "${label}". Launch the native Tauri desktop app for live Rust treg queries.`,
+      records: [
+        {
+          id: makeId('treg-rec'),
+          title: `${label} (Synthetic Preview)`,
+          subtitle: 'Browser Preview · not a live upstream record',
+          summary:
+            'Run this lookup in the native Tauri desktop app or via the web /console server routes to query live treg providers.',
+          url: null,
+          email: validated.email ?? null,
+          emailVerdict: validated.operation === 'emailVerify' ? 'unknown' : null,
+          domain: validated.domain ?? validated.companyDomain ?? null,
+          sourceLabel: 'browser-preview-synthetic',
+        },
+      ],
+      rawPreview: JSON.stringify(
+        { syntheticPreview: true, operation: validated.operation },
+        null,
+        2,
+      ),
+      fetchedAt: now,
+    };
+    const artifact: WorkspaceArtifactDto = {
+      id: `treg-${caseId}-${makeId('art')}`,
+      caseId,
+      kind: 'externalResearch',
+      title: `OSINT · ${validated.operation}`,
+      evidenceId: null,
+      payloadJson: outcome as unknown as Record<string, unknown>,
+      createdAt: now,
+      updatedAt: now,
+    };
+    previewState.artifacts = [artifact, ...previewState.artifacts];
+    previewState.audit = [
+      {
+        seq: previewState.audit.length + 1,
+        id: makeId('audit'),
+        caseId,
+        actor: 'Local Investigator',
+        action: 'treg_external_research',
+        resource: outcome.callId,
+        outcome: 'ok',
+        detailsJson: { syntheticPreview: true, operation: validated.operation },
+        prevHash: '0'.repeat(64),
+        recordHash: 'd'.repeat(64),
+        timestamp: now,
+      },
+      ...previewState.audit,
+    ];
+    return { outcome, artifact };
   },
 
   async listCases(): Promise<CaseRecordDto[]> {
@@ -570,7 +762,184 @@ export const desktopBridge = {
       exportedAt: new Date().toISOString(),
       evidence: previewState.evidence.filter((e) => e.caseId === caseId),
       custodyEvents: previewState.custody.filter((c) => c.caseId === caseId),
+      findings: previewState.findings.filter((f) => f.caseId === caseId),
     };
+  },
+
+  async exportCaseUcoJsonLd(caseId: string): Promise<Record<string, unknown>> {
+    if (isTauriRuntime()) {
+      return invoke<Record<string, unknown>>('export_case_uco_jsonld', { caseId });
+    }
+    const caseObj = previewState.cases.find((c) => c.id === caseId);
+    const items = previewState.evidence.filter((e) => e.caseId === caseId);
+    const events = previewState.custody.filter((c) => c.caseId === caseId);
+    const findings = previewState.findings.filter((f) => f.caseId === caseId);
+    return {
+      syntheticPreview: true,
+      '@context': {
+        'case-investigation': 'https://ontology.caseontology.org/case/investigation/',
+        'uco-core': 'https://ontology.unifiedcyberontology.org/uco/core/',
+        'uco-observable': 'https://ontology.unifiedcyberontology.org/uco/observable/',
+        'uco-action': 'https://ontology.unifiedcyberontology.org/uco/action/',
+        'uco-types': 'https://ontology.unifiedcyberontology.org/uco/types/',
+        xsd: 'http://www.w3.org/2001/XMLSchema#',
+      },
+      '@graph': [
+        {
+          '@id': `urn:investigate:case:${caseId}`,
+          '@type': 'case-investigation:Investigation',
+          'uco-core:name': caseObj?.title ?? caseId,
+          'case-investigation:exportedAt': new Date().toISOString(),
+          'case-investigation:fre902Certification': {
+            ruleBasis: 'FRE 902(13)/(14)',
+            isSyntheticDemo: true,
+          },
+        },
+        ...items.map((ev) => ({
+          '@id': `urn:investigate:evidence:${ev.id}`,
+          '@type': 'uco-observable:File',
+          'uco-core:name': ev.originalFilename,
+        })),
+        ...events.map((ev) => ({
+          '@id': `urn:investigate:custody:${ev.id}`,
+          '@type': 'case-investigation:InvestigativeAction',
+          'uco-core:name': ev.action,
+        })),
+        ...findings.map((f) => ({
+          '@id': `urn:investigate:finding:${f.id}`,
+          '@type': 'uco-core:Annotation',
+          'uco-core:description': f.summary,
+          'case-investigation:epistemicStatus': f.epistemicStatus,
+        })),
+      ],
+    };
+  },
+
+  async recordHumanReview(input: HumanReviewInputDto): Promise<FindingRecordDto> {
+    if (isTauriRuntime()) {
+      return invoke<FindingRecordDto>('record_human_review', { input });
+    }
+    const gate = evaluateCognitiveForcingGate({
+      requiredSpanIds: input.requiredEvidenceIds,
+      viewedSpanIds: input.viewedEvidenceIds,
+      writtenRationale: input.rationale,
+      aiSynthesisRevealed: true,
+    });
+    if (!gate.canSubmitDecision) {
+      throw new Error(
+        'Human review requires viewing all cited evidence and entering at least 24 characters.',
+      );
+    }
+    const now = new Date().toISOString();
+    const deterministicId = `review-${input.caseId}-${input.messageId}`;
+    const finding: FindingRecordDto = {
+      id: deterministicId,
+      caseId: input.caseId,
+      summary: input.rationale.trim(),
+      epistemicStatus: input.epistemicStatus,
+      evidenceIds: [...input.requiredEvidenceIds],
+      methodology: 'cognitive-forcing-human-review',
+      createdBy: 'Local Investigator',
+      requiresHumanReview: false,
+      createdAt: now,
+    };
+    const existingIdx = previewState.findings.findIndex((f) => f.id === deterministicId);
+    if (existingIdx >= 0) {
+      const next = [...previewState.findings];
+      next[existingIdx] = finding;
+      previewState.findings = next;
+    } else {
+      previewState.findings = [finding, ...previewState.findings];
+    }
+    previewState.audit = [
+      {
+        seq: previewState.audit.length + 1,
+        id: makeId('audit'),
+        caseId: input.caseId,
+        actor: 'Local Investigator',
+        action: 'record_human_review',
+        resource: input.messageId,
+        outcome: 'ok',
+        detailsJson: {
+          findingId: finding.id,
+          evidenceIds: finding.evidenceIds,
+          epistemicStatus: finding.epistemicStatus,
+        },
+        prevHash: previewState.audit[0]?.recordHash ?? '0'.repeat(64),
+        recordHash: 'a'.repeat(64),
+        timestamp: now,
+      },
+      ...previewState.audit,
+    ];
+    return finding;
+  },
+
+  async listCaseFindings(caseId: string): Promise<FindingRecordDto[]> {
+    if (isTauriRuntime()) {
+      return invoke<FindingRecordDto[]>('list_case_findings', { caseId });
+    }
+    return previewState.findings.filter((f) => f.caseId === caseId);
+  },
+
+  async evaluateTemporalAlibi(
+    caseId: string,
+    eventA: UncertainTimestampDto,
+    eventB: UncertainTimestampDto,
+    requiredTravelMs: number,
+  ): Promise<AlibiEvaluationDto> {
+    if (isTauriRuntime()) {
+      return invoke<AlibiEvaluationDto>('evaluate_temporal_alibi_cmd', {
+        caseId,
+        eventA,
+        eventB,
+        requiredTravelMs,
+      });
+    }
+    const intervalA = calibrateTimestamp(eventA);
+    const intervalB = calibrateTimestamp(eventB);
+    return evaluateIntervalAlibi(intervalA, intervalB, requiredTravelMs);
+  },
+
+  async evaluateAchMatrix(
+    caseId: string,
+    hypotheses: string[],
+    evidenceItems: AchEvidenceItemDto[],
+  ): Promise<AchMatrixResultDto> {
+    if (isTauriRuntime()) {
+      return invoke<AchMatrixResultDto>('evaluate_ach_matrix_cmd', {
+        caseId,
+        hypotheses,
+        evidenceItems,
+      });
+    }
+    return evaluateAchMatrix({ hypotheses, evidenceItems });
+  },
+
+  async resolveEntityMentions(
+    caseId: string,
+    mentions: EntityMentionDto[],
+    minLog2Weight?: number,
+  ): Promise<EntityResolutionReportDto> {
+    if (isTauriRuntime()) {
+      return invoke<EntityResolutionReportDto>('resolve_entity_mentions_cmd', {
+        caseId,
+        mentions,
+        minLog2Weight: minLog2Weight ?? null,
+      });
+    }
+    const accuracyMentions = mentions.map(toAccuracyMention);
+    const links = [];
+    for (let i = 0; i < accuracyMentions.length; i += 1) {
+      for (let j = i + 1; j < accuracyMentions.length; j += 1) {
+        const a = accuracyMentions[i];
+        const b = accuracyMentions[j];
+        if (a && b) {
+          links.push(scoreEntityPair(a, b));
+        }
+      }
+    }
+    const clusters = clusterCorrelationSafe(accuracyMentions, links, minLog2Weight ?? 4.0);
+    return { links, clusters };
   },
 
   async listAuditRecords(caseId?: string, limit = 100): Promise<AuditRecordDto[]> {
@@ -792,9 +1161,71 @@ export const desktopBridge = {
     const existing = previewState.artifacts.find(
       (a) => a.caseId === caseId && a.evidenceId === evidenceId && a.kind === kind,
     );
-    if (existing) return existing;
     const ev = previewState.evidence.find((e) => e.id === evidenceId);
     const now = new Date().toISOString();
+    const targetPayload = existing?.payloadJson ?? ev?.metadataJson ?? {};
+    let qualifyingReceipt = false;
+    if (kind === 'ocrInspector') {
+      const ocrObj =
+        typeof targetPayload.ocr === 'object' && targetPayload.ocr !== null
+          ? (targetPayload.ocr as Record<string, unknown>)
+          : targetPayload;
+      const ne = (v: unknown) =>
+        typeof v === 'string' &&
+        v.replace(/[\s\p{Cc}\uFEFF\u200B-\u200D\u2060\u00AD]/gu, '').length > 0;
+      const pagesOk =
+        Array.isArray(ocrObj.pages) &&
+        ocrObj.pages.some((p) => {
+          if (typeof p !== 'object' || p === null) return false;
+          const rec = p as Record<string, unknown>;
+          return (
+            ne(rec.fullText) ||
+            (Array.isArray(rec.lines) &&
+              rec.lines.some(
+                (l) =>
+                  typeof l === 'object' && l !== null && ne((l as Record<string, unknown>).text),
+              ))
+          );
+        });
+      const tablesOk =
+        Array.isArray(targetPayload.tables) &&
+        targetPayload.tables.some((t) => {
+          if (typeof t !== 'object' || t === null) return false;
+          const r = t as Record<string, unknown>;
+          return (
+            (Array.isArray(r.headers) && r.headers.some(ne)) ||
+            (Array.isArray(r.rows) && r.rows.some((row) => Array.isArray(row) && row.some(ne)))
+          );
+        });
+      qualifyingReceipt = pagesOk || tablesOk;
+    } else if (kind === 'photoLab') {
+      const insp = targetPayload.inspection;
+      if (typeof insp === 'object' && insp !== null) {
+        const rec = insp as Record<string, unknown>;
+        qualifyingReceipt = Number(rec.width) > 0 && Number(rec.height) > 0;
+      }
+    } else if (kind === 'mediaProbe') {
+      qualifyingReceipt =
+        (Array.isArray(targetPayload.streams) && targetPayload.streams.length > 0) ||
+        (Array.isArray(targetPayload.timestamps) && targetPayload.timestamps.length > 0);
+    }
+    previewState.audit = [
+      {
+        seq: previewState.audit.length + 1,
+        id: makeId('audit'),
+        caseId,
+        actor: 'Local Investigator',
+        action: 'open_artifact',
+        resource: evidenceId,
+        outcome: qualifyingReceipt ? 'ok' : 'empty_payload',
+        detailsJson: { kind, qualifyingReceipt },
+        prevHash: previewState.audit[0]?.recordHash ?? '0'.repeat(64),
+        recordHash: 'b'.repeat(64),
+        timestamp: now,
+      },
+      ...previewState.audit,
+    ];
+    if (existing) return existing;
     const art: WorkspaceArtifactDto = {
       id: `${kind}-${evidenceId}`,
       caseId,

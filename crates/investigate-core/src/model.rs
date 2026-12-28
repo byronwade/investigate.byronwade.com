@@ -35,6 +35,17 @@ impl SensitivityLevel {
             Self::BiometricRestricted => "biometricRestricted",
         }
     }
+
+    #[must_use]
+    pub const fn rank(self) -> u8 {
+        match self {
+            Self::Public => 0,
+            Self::Internal => 1,
+            Self::Confidential => 2,
+            Self::Restricted => 3,
+            Self::BiometricRestricted => 4,
+        }
+    }
 }
 
 /// Case lifecycle state.
@@ -118,6 +129,7 @@ impl MediaKind {
             return Self::Document;
         }
         if lower_name.ends_with(".xlsx")
+            || lower_name.ends_with(".xlsm")
             || lower_name.ends_with(".xls")
             || lower_name.ends_with(".ods")
             || lower_name.ends_with(".csv")
@@ -396,6 +408,7 @@ pub enum ArtifactKind {
     CustodyVault,
     MediaProbe,
     SearchResults,
+    ExternalResearch,
 }
 
 /// Persistent artifact tab record.
@@ -442,6 +455,49 @@ impl AiProviderKind {
     }
 }
 
+/// Return `true` only when `base_url` uses `http://` or `https://` targeting an explicit
+/// loopback host (`localhost`, `127.0.0.1`, or `[::1]`) with optional numeric port and no userinfo.
+#[must_use]
+pub fn is_loopback_base_url(base_url: &str) -> bool {
+    let trimmed = base_url.trim().to_ascii_lowercase();
+    let rest = if let Some(s) = trimmed.strip_prefix("http://") {
+        s
+    } else if let Some(s) = trimmed.strip_prefix("https://") {
+        s
+    } else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    if let Some(after_v6) = authority.strip_prefix("[::1]") {
+        if after_v6.is_empty() {
+            return true;
+        }
+        return after_v6.strip_prefix(':').is_some_and(|p| {
+            !p.is_empty()
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && p.parse::<u16>().is_ok_and(|n| n > 0)
+        });
+    }
+    let (host, port) = match authority.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (authority, None),
+    };
+    if host != "localhost" && host != "127.0.0.1" {
+        return false;
+    }
+    match port {
+        None => true,
+        Some(p) => {
+            !p.is_empty()
+                && p.bytes().all(|b| b.is_ascii_digit())
+                && p.parse::<u16>().is_ok_and(|n| n > 0)
+        }
+    }
+}
+
 /// Runtime AI provider settings (API keys are never logged or echoed back raw).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -454,6 +510,19 @@ pub struct AiProviderConfig {
     pub has_api_key: bool,
 }
 
+impl AiProviderConfig {
+    /// Return `true` only when this provider executes purely in-process or over an explicit
+    /// loopback URL (a remote Ollama URL is never treated as local).
+    #[must_use]
+    pub fn is_strictly_local(&self) -> bool {
+        match self.provider_kind {
+            AiProviderKind::DeterministicLocal => true,
+            AiProviderKind::Ollama => is_loopback_base_url(&self.base_url),
+            AiProviderKind::OpenAiCompatible | AiProviderKind::Anthropic => false,
+        }
+    }
+}
+
 impl Default for AiProviderConfig {
     fn default() -> Self {
         Self {
@@ -462,6 +531,31 @@ impl Default for AiProviderConfig {
             model: "deterministic-rust-v1".to_string(),
             allow_external_for_non_restricted: false,
             has_api_key: false,
+        }
+    }
+}
+
+/// Runtime settings for the policy-gated treg OSINT connector.
+/// The org-scoped token is held in memory only (or read from `TREG_TOKEN` env) and never persisted.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TregConnectorConfig {
+    pub enabled: bool,
+    pub base_url: String,
+    pub max_cost_usd: f64,
+    pub allow_external_for_non_restricted: bool,
+    #[serde(default)]
+    pub has_token: bool,
+}
+
+impl Default for TregConnectorConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            base_url: "https://treg.to".to_string(),
+            max_cost_usd: 0.05,
+            allow_external_for_non_restricted: false,
+            has_token: false,
         }
     }
 }
@@ -494,4 +588,34 @@ pub fn dual_hash_bytes(data: &[u8]) -> (String, String) {
     let b3 = blake3::hash(data).to_hex().to_string();
     let sha = hex::encode(Sha256::digest(data));
     (b3, sha)
+}
+
+fn merkle_tree_hash_sha256(leaves: &[&[u8]]) -> [u8; 32] {
+    match leaves {
+        [] => Sha256::digest(b"").into(),
+        [single] => {
+            let mut hasher = Sha256::new();
+            hasher.update([0x00]);
+            hasher.update(single);
+            hasher.finalize().into()
+        }
+        many => {
+            let n = many.len();
+            let k = 1_usize << (usize::BITS - 1 - (n - 1).leading_zeros());
+            let (left_slice, right_slice) = many.split_at(k);
+            let left = merkle_tree_hash_sha256(left_slice);
+            let right = merkle_tree_hash_sha256(right_slice);
+            let mut hasher = Sha256::new();
+            hasher.update([0x01]);
+            hasher.update(left);
+            hasher.update(right);
+            hasher.finalize().into()
+        }
+    }
+}
+
+/// Compute an RFC 9162 §2.1 domain-separated SHA-256 Merkle Tree Hash root.
+#[must_use]
+pub fn compute_merkle_root_sha256(leaves: &[&[u8]]) -> String {
+    hex::encode(merkle_tree_hash_sha256(leaves))
 }

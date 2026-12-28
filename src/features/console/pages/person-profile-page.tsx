@@ -13,6 +13,13 @@ import { EmptyState } from '#/features/console/ui/empty-state';
 import { PageHeader } from '#/features/console/ui/page-header';
 import { SectionHeader } from '#/features/console/ui/section-header';
 import { StatusDot, type StatusDotTone } from '#/features/console/ui/status-dot';
+import { TregResearchPanel } from '#/features/console/ui/treg-research-panel';
+import {
+  normalizePersonNameForLookup,
+  type TregConnectorStatus,
+  type TregResearchRequest,
+  type TregResearchResponse,
+} from '#/lib/shared/treg-research';
 
 const ROLE_LABEL: Record<PersonRecord['role'], string> = {
   subject: 'subject',
@@ -37,9 +44,13 @@ function roleTone(role: PersonRecord['role']): StatusDotTone {
 export function PersonProfilePage({
   caseId,
   personId,
+  tregStatus,
+  onRunResearch,
 }: {
   caseId: string;
   personId: string;
+  tregStatus?: TregConnectorStatus | undefined;
+  onRunResearch?: ((req: TregResearchRequest) => Promise<TregResearchResponse>) | undefined;
 }): React.JSX.Element | null {
   const person = getPerson(caseId, personId);
   if (!person) {
@@ -110,6 +121,9 @@ export function PersonProfilePage({
           <TabsTrigger value="notes" className="min-h-10 flex-none px-3 text-[13px]">
             Notes
           </TabsTrigger>
+          <TabsTrigger value="research" className="min-h-10 flex-none px-3 text-[13px]">
+            External research
+          </TabsTrigger>
         </TabsList>
         <TabsContent value="summary" className="space-y-3">
           <SectionHeader title="Working summary" />
@@ -172,6 +186,19 @@ export function PersonProfilePage({
               description="Add interview or analysis notes from those workspaces; they will surface here."
             />
           )}
+        </TabsContent>
+        <TabsContent value="research">
+          <TregResearchPanel
+            surface="console-person"
+            caseId={caseId}
+            subjectId={person.id}
+            defaultOperation="peopleEnrich"
+            allowedOperations={['peopleEnrich', 'peopleSearch', 'identityResolve', 'emailVerify']}
+            initialFullName={normalizePersonNameForLookup(person.name)}
+            status={tregStatus}
+            onRunResearch={onRunResearch}
+            title={`External research · ${normalizePersonNameForLookup(person.name)}`}
+          />
         </TabsContent>
       </Tabs>
     </ConsolePage>

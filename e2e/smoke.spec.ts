@@ -94,3 +94,39 @@ test('workspace conversational harness renders and opens dynamic artifact tabs',
   await page.getByRole('button', { name: /^Run$/i }).click();
   await expect(page.getByRole('tab', { name: /Custody & Integrity/i })).toBeVisible();
 });
+
+test('research portal routes, catalog endpoint, and missing manifest behave correctly', async ({
+  page,
+  request,
+}) => {
+  await page.goto('/');
+  await page
+    .getByRole('navigation', { name: 'Primary' })
+    .getByRole('link', { name: 'Research' })
+    .click();
+  await expect(page).toHaveURL(/\/research$/);
+  await expect(page.getByRole('heading', { level: 1 })).toContainText(/Evidence before claims/i);
+
+  const revision = await page
+    .locator('[data-research-revision]')
+    .first()
+    .getAttribute('data-research-revision');
+  expect(revision).toMatch(/^[a-f0-9]{64}$/);
+
+  const catalogRes = await request.get('/research/catalog.json');
+  expect(catalogRes.status()).toBe(200);
+  const catalogJson = (await catalogRes.json()) as { revision: string };
+  expect(catalogJson.revision).toBe(revision);
+
+  const manifestRes = await request.get('/research/INV-RES-0001/v/1/manifest.json');
+  expect(manifestRes.status()).toBe(404);
+
+  for (const sub of ['/findings', '/experiments', '/timeline', '/roadmap', '/INV-RES-0001']) {
+    await page.goto(`/research${sub}`);
+    await expect(page.locator('[data-research-revision]').first()).toHaveAttribute(
+      'data-research-revision',
+      revision ?? '',
+    );
+  }
+  await expect(page.getByRole('heading', { level: 1 })).toContainText(/Proposed question/i);
+});

@@ -105,6 +105,15 @@ export function OverviewPage({ caseId }: { caseId: string }): React.JSX.Element 
             <h2 id="assistant-heading" className="console-section-title">
               Investigative assistant
             </h2>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={consoleActionClass}
+              asChild
+            >
+              <ConsoleLink to={`/console/cases/${caseId}/chat`}>Ask the case</ConsoleLink>
+            </Button>
           </div>
           <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-[var(--console-muted)]">
             <span>{assistant.durationLabel}</span>

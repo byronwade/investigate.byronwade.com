@@ -53,6 +53,10 @@ Open [http://localhost:3000](http://localhost:3000).
 
 **Investigation Console:** [http://localhost:3000/console](http://localhost:3000/console) redirects to the command center. Agency/media/system routes live under `/console/…`; case pages under `/console/cases/$caseId/…`. Exact Paper dumps: `/console/reference`.
 
+Open [Northridge case chat](http://localhost:3000/console/cases/northridge/chat) to ask about the sample case. Start with “Why was invoice 8812 flagged?” and inspect a source, or use `@` to choose records and `/` for quick prompts. Case search works without an AI provider. [Case chat behavior and limits](docs/architecture/case-chat.md) covers optional on-device drafting, thread history and verification.
+
+**Research portal:** [http://localhost:3000/research](http://localhost:3000/research) publishes signed, hash-verified research editions from `src/lib/shared/research/catalog.json`. The offline research engine, assisted operator plane, and publication console live under `research/` (see [RESEARCH.md](./RESEARCH.md) and [docs/operations/research-engine/README.md](./docs/operations/research-engine/README.md)). Execution is disabled by default.
+
 ## Native desktop app (Tauri v2 + Rust)
 
 ```bash
@@ -88,6 +92,11 @@ See `.env.example`. Access only through `src/lib/shared/env.ts`.
 | `VITE_ENABLE_ANALYTICS` | Public | Feature flag placeholder (no vendor) |
 | `NODE_ENV` | Server | Runtime mode |
 | `SERVER_SESSION_SECRET` | Server | Optional future session signing |
+| `TREG_TOKEN` | Server | Optional org-scoped token for the policy-gated `treg` OSINT connector (people, company, WHOIS, web lookups) |
+| `TREG_BASE_URL` | Server | Optional `treg` gateway base URL (defaults to `https://treg.to`; HTTPS enforced except loopback) |
+| `TREG_MAX_COST_USD` | Server | Optional hard per-call USD spend cap enforced server-side (defaults to `0.05`, max `1.0`) |
+
+Both the web `/console` routes (People, Person Profile, Intelligence) and the desktop `/workspace` harness expose policy-gated `treg` OSINT research. All returned records are tagged `reported` (`requiresHumanReview: true`), attributed via `X-Treg-Meta`, capped via `X-Treg-Route-Max-Cost`, and logged with `X-Treg-Call-Id`. On desktop, tokens stay in memory only (or read from `TREG_TOKEN`), `BiometricRestricted` cases (and cases containing `BiometricRestricted` evidence) are always blocked, and `Restricted` cases require explicit per-case external transfer authorization.
 
 ## Testing
 

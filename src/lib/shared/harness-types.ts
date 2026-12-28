@@ -47,6 +47,7 @@ const artifactKindSchema = z.enum([
   'custodyVault',
   'mediaProbe',
   'searchResults',
+  'externalResearch',
 ]);
 export type ArtifactKind = z.infer<typeof artifactKindSchema>;
 
@@ -168,6 +169,158 @@ const ocrDocumentResultSchema = z.object({
 });
 export type OcrDocumentResultDto = z.infer<typeof ocrDocumentResultSchema>;
 
+const pdfPageWarningSchema = z.object({
+  pageNumber: z.number(),
+  chosenSource: z.string(),
+  flags: z.array(z.string()),
+  visualDivergence: z.number(),
+  embeddedNumericTokens: z.array(z.string()),
+  visualNumericTokens: z.array(z.string()),
+});
+export type PdfPageWarningDto = z.infer<typeof pdfPageWarningSchema>;
+
+export const structuredTableSchema = z.object({
+  title: z.string(),
+  pageNumber: z.number(),
+  headers: z.array(z.string()),
+  rows: z.array(z.array(z.string())),
+  truncated: z.boolean().optional(),
+});
+export type StructuredTableDto = z.infer<typeof structuredTableSchema>;
+
+const clockSkewModelSchema = z.object({
+  sourceClockId: z.string(),
+  offsetMs: z.number(),
+  uncertaintyMs: z.number().nonnegative(),
+  driftPpm: z.number().nonnegative(),
+  elapsedFromAnchorMs: z.number(),
+});
+export type ClockSkewModelDto = z.infer<typeof clockSkewModelSchema>;
+
+const tzCertaintySchema = z.enum([
+  'explicit_utc',
+  'explicit_offset',
+  'local_ambiguous_dst',
+  'unknown_tz',
+]);
+export type TzCertaintyDto = z.infer<typeof tzCertaintySchema>;
+
+export const uncertainTimestampSchema = z.object({
+  rawTimestampStr: z.string(),
+  nominalEpochMs: z.number(),
+  precisionWindowMs: z.number(),
+  tzCertainty: tzCertaintySchema,
+  skewModel: clockSkewModelSchema,
+});
+export type UncertainTimestampDto = z.infer<typeof uncertainTimestampSchema>;
+
+const allenRelationSchema = z.enum([
+  'before',
+  'meets',
+  'overlaps',
+  'finished_by',
+  'contains',
+  'starts',
+  'equals',
+  'started_by',
+  'during',
+  'finishes',
+  'overlapped_by',
+  'met_by',
+  'after',
+]);
+export type AllenRelationDto = z.infer<typeof allenRelationSchema>;
+
+const alibiStatusSchema = z.enum([
+  'provably_disjoint_contradiction',
+  'ambiguous_verify_clock',
+  'consistent_overlap',
+  'interval_separation_only',
+]);
+export type AlibiStatusDto = z.infer<typeof alibiStatusSchema>;
+
+export const alibiEvaluationSchema = z.object({
+  status: alibiStatusSchema,
+  relation: allenRelationSchema,
+  gapMs: z.number(),
+  requiredTravelMs: z.number(),
+});
+export type AlibiEvaluationDto = z.infer<typeof alibiEvaluationSchema>;
+
+const achCellSchema = z.enum(['strong_inconsistent', 'inconsistent', 'neutral', 'consistent']);
+export type AchCellDto = z.infer<typeof achCellSchema>;
+
+export const achEvidenceItemSchema = z.object({
+  id: z.string(),
+  ratings: z.record(z.string(), achCellSchema),
+});
+export type AchEvidenceItemDto = z.infer<typeof achEvidenceItemSchema>;
+
+const achMatrixResultSchema = z.object({
+  inconsistencyScores: z.record(z.string(), z.number()),
+  leastInconsistentHypothesis: z.string().nullable(),
+  diagnosticEvidenceIds: z.array(z.string()),
+});
+export type AchMatrixResultDto = z.infer<typeof achMatrixResultSchema>;
+
+const locationWindowSchema = z.object({
+  startMs: z.number(),
+  endMs: z.number(),
+  place: z.string(),
+});
+export type LocationWindowDto = z.infer<typeof locationWindowSchema>;
+
+const entityMentionSchema = z.object({
+  mentionId: z.string(),
+  name: z.string(),
+  dob: z.string().nullable().optional(),
+  city: z.string().nullable().optional(),
+  verifiedIdentifier: z.string().nullable().optional(),
+  identifierKind: z.string().nullable().optional(),
+  locationWindow: locationWindowSchema.nullable().optional(),
+});
+export type EntityMentionDto = z.infer<typeof entityMentionSchema>;
+
+const fieldWeightSchema = z.object({
+  field: z.string(),
+  similarity: z.number(),
+  log2Weight: z.number(),
+});
+export type FieldWeightDto = z.infer<typeof fieldWeightSchema>;
+
+const linkClassificationSchema = z.enum([
+  'exact_identity',
+  'candidate_link',
+  'non_match',
+  'must_not_link',
+]);
+export type LinkClassificationDto = z.infer<typeof linkClassificationSchema>;
+
+const candidateLinkSchema = z.object({
+  aId: z.string(),
+  bId: z.string(),
+  totalLog2Weight: z.number(),
+  posteriorProbability: z.number(),
+  classification: linkClassificationSchema,
+  requiresHumanApproval: z.boolean(),
+  mustNotLinkReasons: z.array(z.string()),
+  fieldWeights: z.array(fieldWeightSchema),
+});
+export type CandidateLinkDto = z.infer<typeof candidateLinkSchema>;
+
+const linkageClusterSchema = z.object({
+  clusterId: z.string(),
+  memberIds: z.array(z.string()),
+  mustNotLinkViolations: z.number(),
+});
+export type LinkageClusterDto = z.infer<typeof linkageClusterSchema>;
+
+export const entityResolutionReportSchema = z.object({
+  links: z.array(candidateLinkSchema),
+  clusters: z.array(linkageClusterSchema),
+});
+export type EntityResolutionReportDto = z.infer<typeof entityResolutionReportSchema>;
+
 const exifEntrySchema = z.object({
   tag: z.string(),
   value: z.string(),
@@ -258,6 +411,7 @@ const searchResponseSchema = z.object({
   totalHits: z.number(),
   latencyUs: z.number(),
   hits: z.array(searchHitSchema),
+  denseTruncated: z.boolean().optional(),
 });
 export type SearchResponseDto = z.infer<typeof searchResponseSchema>;
 
@@ -307,6 +461,46 @@ const chainVerificationSchema = z.object({
   brokenAtSeq: z.number().nullable(),
   detail: z.string(),
 });
+
+export const fre902CertificationSchema = z.object({
+  ruleBasis: z.string(),
+  hashAlgorithms: z.array(z.string()),
+  merkleAlgorithm: z.string(),
+  toolName: z.string(),
+  toolVersion: z.string(),
+  evidenceCount: z.number(),
+  custodyEventCount: z.number(),
+  custodyChainValid: z.boolean(),
+  auditChainValid: z.boolean(),
+  isSyntheticDemo: z.boolean(),
+});
+export type Fre902CertificationDto = z.infer<typeof fre902CertificationSchema>;
+
+export const findingRecordSchema = z.object({
+  id: z.string(),
+  caseId: z.string(),
+  summary: z.string(),
+  epistemicStatus: epistemicStatusSchema,
+  evidenceIds: z.array(z.string()),
+  methodology: z.string(),
+  createdBy: z.string(),
+  requiresHumanReview: z.boolean(),
+  createdAt: z.string(),
+});
+export type FindingRecordDto = z.infer<typeof findingRecordSchema>;
+
+const humanReviewStatusSchema = z.enum(['verified', 'corroborated', 'conflicting', 'unknown']);
+export type HumanReviewStatus = z.infer<typeof humanReviewStatusSchema>;
+
+export const humanReviewInputSchema = z.object({
+  caseId: z.string().min(1),
+  messageId: z.string().min(1),
+  requiredEvidenceIds: z.array(z.string().min(1)).min(1),
+  viewedEvidenceIds: z.array(z.string().min(1)),
+  rationale: z.string().trim().min(24),
+  epistemicStatus: humanReviewStatusSchema,
+});
+export type HumanReviewInputDto = z.infer<typeof humanReviewInputSchema>;
 
 const integrityReportSchema = z.object({
   caseId: z.string(),
@@ -380,6 +574,75 @@ export const aiProviderConfigSchema = z.object({
 });
 export type AiProviderConfigDto = z.infer<typeof aiProviderConfigSchema>;
 
+export const tregConnectorConfigSchema = z.object({
+  enabled: z.boolean(),
+  baseUrl: z.string(),
+  maxCostUsd: z.number().min(0).max(1),
+  allowExternalForNonRestricted: z.boolean(),
+  hasToken: z.boolean(),
+});
+export type TregConnectorConfigDto = z.infer<typeof tregConnectorConfigSchema>;
+
+const tregOperationSchema = z.enum([
+  'peopleSearch',
+  'peopleEnrich',
+  'identityResolve',
+  'emailVerify',
+  'companyEnrich',
+  'companyAutocompleteFree',
+  'domainWhois',
+  'webSearch',
+]);
+
+const tregResearchRecordSchema = z.object({
+  id: z.string(),
+  title: z.string(),
+  subtitle: z.string().nullable(),
+  summary: z.string().nullable(),
+  url: z.string().nullable(),
+  email: z.string().nullable(),
+  emailVerdict: z.string().nullable(),
+  domain: z.string().nullable(),
+  sourceLabel: z.string(),
+});
+
+const tregResearchStatusSchema = z.enum([
+  'ok',
+  'empty',
+  'unconfigured',
+  'invalidRequest',
+  'policyBlocked',
+  'optedOut',
+  'budgetExceeded',
+  'upstreamError',
+]);
+
+const tregResearchResponseSchema = z.object({
+  ok: z.boolean(),
+  status: tregResearchStatusSchema,
+  operation: tregOperationSchema,
+  endpointId: z.string(),
+  servedBy: z.string().nullable(),
+  callId: z.string().nullable(),
+  costMicro: z.number().int().nullable(),
+  resultState: z.string().nullable(),
+  optedOutRows: z.number().int().min(0),
+  verificationVerdict: z.string().nullable(),
+  domainMatch: z.boolean().nullable(),
+  epistemicStatus: z.literal('reported'),
+  requiresHumanReview: z.literal(true),
+  message: z.string(),
+  records: z.array(tregResearchRecordSchema),
+  rawPreview: z.string().nullable(),
+  fetchedAt: z.string(),
+});
+
+export const tregResearchRunResultSchema = z.object({
+  outcome: tregResearchResponseSchema,
+  artifact: workspaceArtifactSchema,
+});
+export type TregResearchRunResultDto = z.infer<typeof tregResearchRunResultSchema>;
+
 const ocrEngineStatusSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -405,6 +668,7 @@ const systemStatusSchema = z.object({
   ocrEngines: z.array(ocrEngineStatusSchema),
   mediaTools: mediaToolAvailabilitySchema,
   providerConfig: aiProviderConfigSchema,
+  tregConfig: tregConnectorConfigSchema,
 });
 export type SystemStatusDto = z.infer<typeof systemStatusSchema>;
 

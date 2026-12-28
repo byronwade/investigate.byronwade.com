@@ -60,11 +60,17 @@ Repository-local Markdown instructions override generic agent defaults.
 - Server-only helpers: `src/lib/server/`
 - Routes: `src/routes/` (file-based). `src/routeTree.gen.ts` is generated — do not edit
 - Env: only through `src/lib/shared/env.ts`
+- Research engine (standalone offline Python/Node tooling, disabled by default): `research/` and `RESEARCH.md`
+- Private loopback operator UI (built separately to `target/operator/`): `src/operator/`
 
 ## Command reference
 
 | Task | Command |
 | --- | --- |
+| Research tests | `pnpm research:test` |
+| Research evidence check | `pnpm research:verify` |
+| Research operator build | `pnpm research:operator:build` |
+| Research operator server | `pnpm research:operator` |
 | Development | `pnpm dev` |
 | Build | `pnpm build` |
 | Build for Node | `pnpm build:node` |

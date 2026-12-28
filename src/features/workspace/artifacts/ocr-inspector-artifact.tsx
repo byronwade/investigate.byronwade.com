@@ -3,6 +3,7 @@
 import { Copy } from '@phosphor-icons/react/dist/csr/Copy';
 import { MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
 import { Scan } from '@phosphor-icons/react/dist/csr/Scan';
+import { Warning } from '@phosphor-icons/react/dist/csr/Warning';
 import type * as React from 'react';
 import { useEffect, useMemo, useState } from 'react';
 
@@ -14,6 +15,8 @@ import { desktopBridge } from '#/lib/client/tauri-bridge';
 import type {
   EvidenceItemDto,
   OcrDocumentResultDto,
+  PdfPageWarningDto,
+  StructuredTableDto,
   WorkspaceArtifactDto,
 } from '#/lib/shared/harness-types';
 
@@ -41,6 +44,65 @@ function extractEntityHints(
   );
 }
 
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string');
+}
+
+function isPdfPageWarning(value: unknown): value is PdfPageWarningDto {
+  if (typeof value !== 'object' || value === null) return false;
+  const r = value as Record<string, unknown>;
+  return (
+    typeof r.pageNumber === 'number' &&
+    typeof r.chosenSource === 'string' &&
+    isStringArray(r.flags) &&
+    typeof r.visualDivergence === 'number' &&
+    isStringArray(r.embeddedNumericTokens) &&
+    isStringArray(r.visualNumericTokens)
+  );
+}
+
+function extractPdfWarnings(payload: Record<string, unknown>): PdfPageWarningDto[] {
+  const raw = payload.pdfWarnings;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(isPdfPageWarning);
+}
+
+function isStructuredTable(value: unknown): value is StructuredTableDto {
+  if (typeof value !== 'object' || value === null) return false;
+  const r = value as Record<string, unknown>;
+  return (
+    typeof r.title === 'string' &&
+    typeof r.pageNumber === 'number' &&
+    isStringArray(r.headers) &&
+    Array.isArray(r.rows) &&
+    r.rows.every(isStringArray) &&
+    (r.truncated === undefined || typeof r.truncated === 'boolean')
+  );
+}
+
+function extractStructuredTables(payload: Record<string, unknown>): StructuredTableDto[] {
+  const raw = payload.tables;
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(isStructuredTable);
+}
+
+function keyItems(
+  values: ReadonlyArray<string>,
+  prefix: string,
+): Array<{ key: string; value: string }> {
+  const counts = new Map<string, number>();
+  return values.map((value) => {
+    const seen = (counts.get(value) ?? 0) + 1;
+    counts.set(value, seen);
+    return { key: `${prefix}-${value}-${seen}`, value };
+  });
+}
+
+function tokensDiffer(a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean {
+  if (a.length !== b.length) return true;
+  return a.some((token, idx) => token !== b[idx]);
+}
+
 export function OcrInspectorArtifact({
   artifact,
   evidence,
@@ -55,6 +117,21 @@ export function OcrInspectorArtifact({
     () => extractEntityHints(artifact.payloadJson),
     [artifact.payloadJson],
   );
+  const pdfWarnings = useMemo(
+    () => extractPdfWarnings(artifact.payloadJson),
+    [artifact.payloadJson],
+  );
+  const structuredTables = useMemo(
+    () => extractStructuredTables(artifact.payloadJson),
+    [artifact.payloadJson],
+  );
+  const warningByPage = useMemo(() => {
+    const map = new Map<number, PdfPageWarningDto>();
+    for (const warning of pdfWarnings) {
+      map.set(warning.pageNumber, warning);
+    }
+    return map;
+  }, [pdfWarnings]);
   const [pageIdx, setPageIdx] = useState(0);
   const [filter, setFilter] = useState('');
   const [selectedWord, setSelectedWord] = useState<string | null>(null);
@@ -86,7 +163,85 @@ export function OcrInspectorArtifact({
     };
   }, [evidence]);
 
+  function renderTablesList(tables: StructuredTableDto[]): React.JSX.Element {
+    return (
+      <div className="space-y-3 border-t border-[var(--console-hairline)] pt-3">
+        <p className="text-[11px] font-semibold tracking-wide text-[var(--console-muted)] uppercase">
+          Structured tables ({tables.length})
+        </p>
+        {tables.map((table) => {
+          const headers = keyItems(table.headers, `${table.title}-h`);
+          const rowCounts = new Map<string, number>();
+          const keyedRows = table.rows.map((row) => {
+            const sig = row.join('\u001f');
+            const seen = (rowCounts.get(sig) ?? 0) + 1;
+            rowCounts.set(sig, seen);
+            const rowKey = `${table.title}-r-${sig}-${seen}`;
+            return {
+              key: rowKey,
+              cells: keyItems(row, rowKey),
+            };
+          });
+          return (
+            <div
+              key={`${table.title}-p${table.pageNumber}`}
+              className="space-y-1.5 rounded-md border border-[var(--console-hairline)] bg-[var(--console-ground)]"
+            >
+              <div className="border-b border-[var(--console-hairline)] bg-[var(--console-strip)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--console-ink)]">
+                {table.title}
+                {table.truncated ? (
+                  <span className="ml-1.5 text-[11px] font-normal text-[var(--console-muted)]">
+                    (truncated)
+                  </span>
+                ) : null}
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left font-[family-name:var(--console-font-mono)] text-[11px]">
+                  <thead>
+                    <tr className="border-b border-[var(--console-hairline)] bg-[var(--console-strip)]">
+                      {headers.map((header) => (
+                        <th
+                          key={header.key}
+                          scope="col"
+                          className="whitespace-nowrap px-2.5 py-1.5 font-semibold text-[var(--console-ink)]"
+                        >
+                          {header.value || 'Column'}
+                        </th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {keyedRows.map((row) => (
+                      <tr
+                        key={row.key}
+                        className="border-b border-[var(--console-hairline)] last:border-b-0"
+                      >
+                        {row.cells.map((cell) => (
+                          <td
+                            key={cell.key}
+                            className="whitespace-nowrap px-2.5 py-1.5 text-[var(--console-body)]"
+                          >
+                            {cell.value}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+
   if (!ocrDoc || ocrDoc.pages.length === 0) {
+    if (structuredTables.length > 0) {
+      return (
+        <ScrollArea className="h-full px-4 py-3">{renderTablesList(structuredTables)}</ScrollArea>
+      );
+    }
     return (
       <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
         <Scan aria-hidden="true" weight="duotone" className="size-8 text-[var(--console-muted)]" />
@@ -101,7 +256,31 @@ export function OcrInspectorArtifact({
   const page = ocrDoc.pages[Math.min(pageIdx, ocrDoc.pages.length - 1)];
   if (!page) return <div className="p-4 text-[13px]">Empty page</div>;
 
+  const pageWarning = warningByPage.get(page.pageNumber);
+  const isHighRiskWarning =
+    pageWarning !== undefined &&
+    (pageWarning.flags.includes('numeric_mismatch') ||
+      pageWarning.flags.includes('hidden_injection_signal'));
+  const showNumericDiff =
+    pageWarning !== undefined &&
+    tokensDiffer(pageWarning.embeddedNumericTokens, pageWarning.visualNumericTokens);
+  const pageTables = structuredTables.filter((t) => t.pageNumber === page.pageNumber);
+
   const query = filter.trim().toLowerCase();
+  const isMergedDualLayer = page.extractionMethod === 'merged_dual_layer';
+  const mergedTextEntries = isMergedDualLayer
+    ? (() => {
+        const entries: Array<{ id: string; text: string }> = [];
+        let offset = 0;
+        for (const rawLine of page.fullText.split(/\r?\n/)) {
+          if (rawLine.trim().length > 0 && (!query || rawLine.toLowerCase().includes(query))) {
+            entries.push({ id: `p${page.pageNumber}-o${offset}`, text: rawLine });
+          }
+          offset += rawLine.length + 1;
+        }
+        return entries;
+      })()
+    : [];
   const matchingLines = page.lines.filter(
     (line) => !query || line.text.toLowerCase().includes(query),
   );
@@ -144,17 +323,32 @@ export function OcrInspectorArtifact({
 
       {ocrDoc.pages.length > 1 ? (
         <div className="flex items-center gap-1.5 overflow-x-auto border-b border-[var(--console-hairline)] px-4 py-1.5">
-          {ocrDoc.pages.map((p, idx) => (
-            <button
-              key={p.pageNumber}
-              type="button"
-              onClick={() => setPageIdx(idx)}
-              aria-pressed={idx === pageIdx}
-              className="console-filter shrink-0"
-            >
-              p.{p.pageNumber}
-            </button>
-          ))}
+          {ocrDoc.pages.map((p, idx) => {
+            const tabWarning = warningByPage.get(p.pageNumber);
+            return (
+              <button
+                key={p.pageNumber}
+                type="button"
+                onClick={() => setPageIdx(idx)}
+                aria-pressed={idx === pageIdx}
+                aria-label={
+                  tabWarning
+                    ? `Page ${p.pageNumber}, warning: ${tabWarning.flags.join(', ')}`
+                    : `Page ${p.pageNumber}`
+                }
+                className="console-filter inline-flex shrink-0 items-center gap-1"
+              >
+                <span>p.{p.pageNumber}</span>
+                {tabWarning ? (
+                  <Warning
+                    aria-hidden="true"
+                    weight="duotone"
+                    className="size-3 text-[var(--console-sensor)]"
+                  />
+                ) : null}
+              </button>
+            );
+          })}
         </div>
       ) : null}
 
@@ -214,6 +408,71 @@ export function OcrInspectorArtifact({
         ) : null}
 
         <div className="flex min-h-0 flex-col">
+          {pageWarning ? (
+            <div
+              role={isHighRiskWarning ? 'alert' : 'status'}
+              className="space-y-2 border-b border-[var(--console-hairline)] bg-[var(--console-strip)] px-4 py-2.5"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  <Warning
+                    aria-hidden="true"
+                    weight="duotone"
+                    className="mt-0.5 size-4 shrink-0 text-[var(--console-sensor)]"
+                  />
+                  <div className="space-y-0.5">
+                    <p className="text-[12px] font-semibold text-[var(--console-ink)]">
+                      {isHighRiskWarning
+                        ? 'PDF dual-layer discrepancy — verify visual pixels'
+                        : 'PDF extraction guardrail active'}
+                    </p>
+                    <p className="console-meta">
+                      Selected source:{' '}
+                      <span className="font-[family-name:var(--console-font-mono)] text-[var(--console-ink)]">
+                        {pageWarning.chosenSource}
+                      </span>
+                      {pageWarning.visualDivergence > 0
+                        ? ` · ${Math.round(pageWarning.visualDivergence * 100)}% visual divergence`
+                        : ''}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {pageWarning.flags.map((flag) => (
+                    <Badge
+                      key={flag}
+                      variant="outline"
+                      className="rounded-md border-[var(--console-sensor)] font-[family-name:var(--console-font-mono)] text-[10px] text-[var(--console-sensor)]"
+                    >
+                      {flag}
+                    </Badge>
+                  ))}
+                </div>
+              </div>
+
+              {showNumericDiff ? (
+                <div className="grid gap-1.5 rounded-md border border-[var(--console-hairline)] bg-[var(--console-ground)] px-2.5 py-2 font-[family-name:var(--console-font-mono)] text-[11px] sm:grid-cols-2">
+                  <div className="min-w-0">
+                    <span className="text-[var(--console-muted)]">Embedded: </span>
+                    <span className="text-[var(--console-ink)]">
+                      {pageWarning.embeddedNumericTokens.length > 0
+                        ? pageWarning.embeddedNumericTokens.join(', ')
+                        : '(none)'}
+                    </span>
+                  </div>
+                  <div className="min-w-0">
+                    <span className="text-[var(--console-muted)]">Visual OCR: </span>
+                    <span className="text-[var(--console-ink)]">
+                      {pageWarning.visualNumericTokens.length > 0
+                        ? pageWarning.visualNumericTokens.join(', ')
+                        : '(none)'}
+                    </span>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
           <div className="flex items-center gap-2 border-b border-[var(--console-hairline)] px-4 py-2">
             <MagnifyingGlass aria-hidden="true" className="size-3.5 text-[var(--console-muted)]" />
             <Input
@@ -228,7 +487,24 @@ export function OcrInspectorArtifact({
 
           <ScrollArea className="min-h-0 flex-1 px-4 py-3">
             <div className="space-y-4">
-              {matchingLines.length > 0 ? (
+              {isMergedDualLayer && page.fullText.trim().length > 0 ? (
+                mergedTextEntries.length > 0 ? (
+                  <ul className="space-y-1.5 font-[family-name:var(--console-font-mono)] text-[12px] leading-5 text-[var(--console-ink)]">
+                    {mergedTextEntries.map((entry) => (
+                      <li
+                        key={entry.id}
+                        className="rounded px-1.5 py-0.5 hover:bg-[var(--console-strip)]"
+                      >
+                        {entry.text}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="font-[family-name:var(--console-font-mono)] text-[12px] text-[var(--console-muted)]">
+                    No matching lines on this page.
+                  </p>
+                )
+              ) : matchingLines.length > 0 ? (
                 <ul className="space-y-1.5 font-[family-name:var(--console-font-mono)] text-[12px] leading-5 text-[var(--console-ink)]">
                   {matchingLines.map((line) => (
                     <li
@@ -244,6 +520,8 @@ export function OcrInspectorArtifact({
                   {page.fullText || '(No text detected on this page)'}
                 </pre>
               )}
+
+              {pageTables.length > 0 ? renderTablesList(pageTables) : null}
 
               {entityHints.length > 0 ? (
                 <div className="space-y-2 border-t border-[var(--console-hairline)] pt-3">

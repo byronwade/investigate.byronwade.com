@@ -206,13 +206,16 @@ If a new value is needed, add a token and document it here.
 - Use direct Phosphor imports. Preload commands and creation menus on intent. Support Ctrl/Cmd K, Enter, arrow keys, Escape and focus return. Keep native links usable before hydration. JavaScript actions use `ActionButton` or its `Button` wrapper.
 - Use 120ms or 180ms transitions for focus, color and press feedback. Honor reduced motion. Avoid moving a target on hover.
 - Keep the 40 original Paper files and registry intact at `/console/reference` and `/console/reference/$slug`. The viewer hides one-sided accent borders while retaining the original spacing and timeline markers.
+- [Case chat](docs/architecture/case-chat.md) uses one 44rem reading column. Align the composer to the transcript and keep actions beside the object they affect. Reserve the filled button for Send and Stop. Use the same console actions, focus rings, menus and dialog controls for thread and source actions.
+- Keep questions right aligned and answers on the open canvas. Use Geist Mono for source identifiers. Keep source text readable in place and expose the underlying record on demand. Show version navigation only for questions with saved alternatives.
+- Enable JavaScript-dependent actions when their handlers are ready. Direct links remain usable in the server-rendered console.
 
 ### Dark mode console tokens & Conversational Harness (`/workspace`)
 
 - The console and workspace share the semantic tokens in [the theme palette](src/styles/tokens.css). The [console stylesheet](src/features/console/styles/console.css) maps the `--console-*` aliases to that palette. The Paper archive retains its original light theme.
 - Conversational AI Harness & Dynamic Artifact Runtime (`src/features/workspace/`, served at `/workspace` on web in honest Browser Preview mode and directly via `desktop.html` in Tauri v2):
   - Default sidebar strictly includes New chat, Search (`⌘K`), Activity, Cases, Subjects (case-scoped), Evidence, Sources, Library, Workspaces, Recent conversations, Connections, and Settings — no permanent nav items for specialized forensic tools.
-  - Persistent tabbed right-hand `ArtifactRuntime` opens contextual `OCR Inspector`, `Photo Lab` (non-destructive sliders, redaction boxes, undo/redo), `Custody & Integrity`, `Media Probe`, and `Search Results` panes with persistent annotations and fullscreen toggle.
+  - Persistent tabbed right-hand `ArtifactRuntime` opens contextual `OCR Inspector`, `Photo Lab` (non-destructive sliders, redaction boxes, undo/redo), `Custody & Integrity`, `Media Probe`, `Search Results`, and `ExternalResearch` (`treg` OSINT lookups tagged `reported` with cost/provider/call ID provenance) panes with persistent annotations and fullscreen toggle.
   - `role="tablist"` contains only `<button role="tab">` elements; the close button lives beside annotations/fullscreen in the artifact toolbar for strict ARIA compliance.
 
 ## Extending the design system

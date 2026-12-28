@@ -6,25 +6,60 @@ import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
 import { ShieldCheck } from '@phosphor-icons/react/dist/csr/ShieldCheck';
 import { UploadSimple } from '@phosphor-icons/react/dist/csr/UploadSimple';
 import type * as React from 'react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { Badge } from '#/components/ui/badge';
 import { Button } from '#/components/ui/button';
 import { Input } from '#/components/ui/input';
 import { ScrollArea } from '#/components/ui/scroll-area';
 import { desktopBridge } from '#/lib/client/tauri-bridge';
-import { formatBytes, shortHash } from '#/lib/shared/harness-display';
+import { epistemicLabel, formatBytes, shortHash } from '#/lib/shared/harness-display';
 import type {
   AiProviderKind,
   AuditRecordDto,
   CaseRecordDto,
+  EntityMentionDto,
+  EntityResolutionReportDto,
   EvidenceItemDto,
+  FindingRecordDto,
+  LinkClassificationDto,
   OcrBenchmarkResultDto,
   SensitivityLevel,
   SubjectRecordDto,
   SystemStatusDto,
   WorkspaceArtifactDto,
 } from '#/lib/shared/harness-types';
+import {
+  TREG_OPERATION_META,
+  type TregOperation,
+  type TregResearchRequest,
+  tregResearchRequestSchema,
+} from '#/lib/shared/treg-research';
+
+function subjectsToMentions(subjects: ReadonlyArray<SubjectRecordDto>): EntityMentionDto[] {
+  return subjects.map((subject) => {
+    const dobMatch = subject.notes.match(/dob\s*:\s*(\d{4}-\d{2}-\d{2})/i);
+    const mention: EntityMentionDto = {
+      mentionId: subject.id,
+      name: subject.displayName,
+    };
+    if (dobMatch?.[1]) mention.dob = dobMatch[1];
+    return mention;
+  });
+}
+
+function formatLinkClassification(classification: LinkClassificationDto): string {
+  switch (classification) {
+    case 'must_not_link':
+      return 'Must not link';
+    case 'candidate_link':
+      return 'Candidate link';
+    case 'exact_identity':
+      return 'Exact identity';
+    case 'non_match':
+      return 'Non-match';
+  }
+}
 
 import type { WorkspaceSection } from './workspace-sidebar';
 
@@ -36,6 +71,7 @@ export function SectionsPanel({
   evidence,
   artifacts,
   audit,
+  findings = [],
   systemStatus,
   onCreateCase,
   onCreateSubject,
@@ -44,6 +80,7 @@ export function SectionsPanel({
   onOpenArtifact,
   onOpenEvidenceArtifact,
   onVerifyIntegrity,
+  onRunTregResearch,
   onProviderUpdated,
   onStatus,
 }: {
@@ -54,6 +91,7 @@ export function SectionsPanel({
   evidence: EvidenceItemDto[];
   artifacts: WorkspaceArtifactDto[];
   audit: AuditRecordDto[];
+  findings?: FindingRecordDto[];
   systemStatus: SystemStatusDto | null;
   onCreateCase: (input: {
     number: string;
@@ -73,6 +111,7 @@ export function SectionsPanel({
   onOpenArtifact: (id: string) => void;
   onOpenEvidenceArtifact: (evidenceId: string) => void;
   onVerifyIntegrity: () => void;
+  onRunTregResearch: (input: TregResearchRequest) => Promise<void>;
   onProviderUpdated: () => Promise<void>;
   onStatus: (msg: string) => void;
 }): React.JSX.Element {
@@ -82,6 +121,43 @@ export function SectionsPanel({
 
   const [subjName, setSubjName] = useState('');
   const [subjRole, setSubjRole] = useState('');
+  const [linkageReport, setLinkageReport] = useState<EntityResolutionReportDto | null>(null);
+  const [checkingLinks, setCheckingLinks] = useState(false);
+  const linkageReqIdRef = useRef(0);
+  const linkageScopeKey = `${activeCase?.id ?? ''}:${subjects.map((s) => `${s.id}:${s.displayName}:${s.notes}`).join('|')}`;
+  const prevLinkageScopeRef = useRef(linkageScopeKey);
+
+  useEffect(() => {
+    if (prevLinkageScopeRef.current === linkageScopeKey) return;
+    prevLinkageScopeRef.current = linkageScopeKey;
+    linkageReqIdRef.current += 1;
+    setLinkageReport(null);
+    setCheckingLinks(false);
+  }, [linkageScopeKey]);
+
+  async function handleCheckEntityLinks() {
+    if (!activeCase || subjects.length < 2) return;
+    const reqId = ++linkageReqIdRef.current;
+    setCheckingLinks(true);
+    try {
+      const report = await desktopBridge.resolveEntityMentions(
+        activeCase.id,
+        subjectsToMentions(subjects),
+      );
+      if (reqId !== linkageReqIdRef.current) return;
+      setLinkageReport(report);
+      onStatus(
+        `Checked ${report.links.length} subject pair(s): ${report.clusters.length} cluster(s)`,
+      );
+    } catch (err) {
+      if (reqId !== linkageReqIdRef.current) return;
+      onStatus(err instanceof Error ? err.message : 'Entity linkage check failed');
+    } finally {
+      if (reqId === linkageReqIdRef.current) {
+        setCheckingLinks(false);
+      }
+    }
+  }
 
   const [benchResult, setBenchResult] = useState<OcrBenchmarkResultDto | null>(null);
   const [benching, setBenching] = useState(false);
@@ -99,6 +175,82 @@ export function SectionsPanel({
     systemStatus?.providerConfig.allowExternalForNonRestricted ?? false,
   );
   const [apiKey, setApiKey] = useState('');
+
+  const [tregEnabled, setTregEnabled] = useState(systemStatus?.tregConfig.enabled ?? false);
+  const [tregBaseUrl, setTregBaseUrl] = useState(
+    systemStatus?.tregConfig.baseUrl ?? 'https://treg.to',
+  );
+  const [tregMaxCost, setTregMaxCost] = useState(
+    String(systemStatus?.tregConfig.maxCostUsd ?? 0.05),
+  );
+  const [tregAllowExternal, setTregAllowExternal] = useState(
+    systemStatus?.tregConfig.allowExternalForNonRestricted ?? false,
+  );
+  const [tregToken, setTregToken] = useState('');
+
+  const [tregOp, setTregOp] = useState<TregOperation>('companyAutocompleteFree');
+  const [tregInputVal, setTregInputVal] = useState('');
+  const [tregRunning, setTregRunning] = useState(false);
+
+  useEffect(() => {
+    if (!systemStatus) return;
+    setTregEnabled(systemStatus.tregConfig.enabled);
+    setTregBaseUrl(systemStatus.tregConfig.baseUrl);
+    setTregMaxCost(String(systemStatus.tregConfig.maxCostUsd));
+    setTregAllowExternal(systemStatus.tregConfig.allowExternalForNonRestricted);
+  }, [systemStatus]);
+
+  async function handleSaveTreg(e: React.FormEvent) {
+    e.preventDefault();
+    const parsedCost = Number.parseFloat(tregMaxCost);
+    try {
+      await desktopBridge.updateTregConfig({
+        enabled: tregEnabled,
+        baseUrl: tregBaseUrl,
+        maxCostUsd: Number.isFinite(parsedCost) ? parsedCost : 0.05,
+        allowExternalForNonRestricted: tregAllowExternal,
+        ...(tregToken.trim() ? { token: tregToken.trim() } : {}),
+      });
+      setTregToken('');
+      await onProviderUpdated();
+      onStatus('treg OSINT connector policy updated');
+    } catch (err) {
+      onStatus(err instanceof Error ? err.message : 'Failed to update treg policy');
+    }
+  }
+
+  async function handleQuickTreg(e: React.FormEvent) {
+    e.preventDefault();
+    const raw = tregInputVal.trim();
+    const candidate = {
+      operation: tregOp,
+      surface: 'desktop-harness' as const,
+      routeVariant: 'pro' as const,
+      caseId: activeCase?.id,
+      query:
+        tregOp === 'companyAutocompleteFree' ||
+        tregOp === 'peopleSearch' ||
+        tregOp === 'webSearch' ||
+        tregOp === 'companyEnrich'
+          ? raw
+          : undefined,
+      email: tregOp === 'emailVerify' || tregOp === 'identityResolve' ? raw : undefined,
+      domain: tregOp === 'domainWhois' ? raw : undefined,
+      limit: 10,
+    };
+    const parsed = tregResearchRequestSchema.safeParse(candidate);
+    if (!parsed.success) {
+      onStatus(parsed.error.issues[0]?.message ?? 'Enter a valid lookup value.');
+      return;
+    }
+    setTregRunning(true);
+    try {
+      await onRunTregResearch(parsed.data);
+      setTregInputVal('');
+    } finally {
+      setTregRunning(false);
+    }
+  }
 
   async function handleRunBenchmark() {
     setBenching(true);
@@ -281,6 +433,93 @@ export function SectionsPanel({
                 </li>
               ))}
             </ul>
+
+            <section
+              aria-labelledby="entity-linkage-heading"
+              className="space-y-3 border-t border-[var(--console-hairline)] pt-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <h2
+                    id="entity-linkage-heading"
+                    className="text-[14px] font-semibold tracking-[-0.01em] text-[var(--console-ink)]"
+                  >
+                    Correlation-safe entity linkage check
+                  </h2>
+                  <p className="console-meta">
+                    Scores Fellegi-Sunter weights and hard must-not-link constraints (`DOB:` in
+                    notes) without treating free-text note IDs as verified identity or auto-merging.
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="console-action"
+                  disabled={!activeCase || subjects.length < 2 || checkingLinks}
+                  onClick={() => {
+                    void handleCheckEntityLinks();
+                  }}
+                >
+                  {checkingLinks ? 'Checking…' : 'Check candidate links'}
+                </Button>
+              </div>
+
+              {linkageReport ? (
+                <div role="status" className="space-y-2">
+                  <p className="console-meta">
+                    {linkageReport.clusters.length} cluster(s) ·{' '}
+                    {linkageReport.clusters.reduce((acc, c) => acc + c.mustNotLinkViolations, 0)}{' '}
+                    must-not-link violations
+                  </p>
+                  <ul className="console-list">
+                    {linkageReport.links.map((link) => {
+                      const aName =
+                        subjects.find((s) => s.id === link.aId)?.displayName ?? link.aId;
+                      const bName =
+                        subjects.find((s) => s.id === link.bId)?.displayName ?? link.bId;
+                      const isBlocked = link.classification === 'must_not_link';
+                      return (
+                        <li
+                          key={`${link.aId}-${link.bId}`}
+                          className="console-row flex-col items-stretch gap-1.5 py-2.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[13px] font-medium text-[var(--console-ink)]">
+                              {aName} ↔ {bName}
+                            </span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Badge
+                                variant="outline"
+                                className={
+                                  isBlocked
+                                    ? 'rounded-md border-[var(--console-sensor)] text-[10px] text-[var(--console-sensor)]'
+                                    : 'rounded-md text-[10px]'
+                                }
+                              >
+                                {formatLinkClassification(link.classification)}
+                              </Badge>
+                              {link.requiresHumanApproval ? (
+                                <Badge variant="secondary" className="rounded-md text-[10px]">
+                                  Human approval required
+                                </Badge>
+                              ) : null}
+                            </div>
+                          </div>
+                          <p className="console-meta">
+                            log2 weight: {link.totalLog2Weight.toFixed(1)} · posterior:{' '}
+                            {Math.round(link.posteriorProbability * 100)}%
+                            {link.mustNotLinkReasons.length > 0
+                              ? ` · blocked: ${link.mustNotLinkReasons.join(', ')}`
+                              : ''}
+                          </p>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              ) : null}
+            </section>
           </>
         ) : null}
 
@@ -364,25 +603,107 @@ export function SectionsPanel({
             <header className="space-y-1 border-b border-[var(--console-hairline)] pb-3">
               <h1 className="text-[20px] font-semibold tracking-[-0.02em]">Activity & audit log</h1>
               <p className="text-[13px] text-[var(--console-muted)]">
-                Hash-chained record of evidence access, OCR runs, integrity checks, and AI policy
-                decisions.
+                Adjudicated findings, conflict flags, and hash-chained record of evidence access,
+                OCR runs, integrity checks, and AI policy decisions.
               </p>
             </header>
-            <ul className="console-list">
-              {audit.map((a) => (
-                <li key={a.id} className="console-row flex-col items-stretch gap-1 py-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[13px] font-medium">{a.action}</span>
-                    <Badge variant="outline" className="rounded-md text-[10px]">
-                      {a.outcome}
-                    </Badge>
-                  </div>
-                  <p className="console-meta">
-                    #{a.seq} · {a.actor} · {a.resource} · {shortHash(a.recordHash)}
-                  </p>
-                </li>
-              ))}
-            </ul>
+
+            <section aria-labelledby="findings-heading" className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h2
+                  id="findings-heading"
+                  className="text-[14px] font-semibold tracking-[-0.01em] text-[var(--console-ink)]"
+                >
+                  Adjudicated & conflicting findings
+                </h2>
+                <span className="console-meta">{findings.length} recorded</span>
+              </div>
+              {findings.length === 0 ? (
+                <p className="console-meta py-2">
+                  No persisted findings yet. Record a cognitive-forcing human review from chat or
+                  run evidence analysis to surface conflicts.
+                </p>
+              ) : (
+                <ul className="console-list">
+                  {findings.map((finding) => {
+                    const isConflict = finding.epistemicStatus === 'conflicting';
+                    return (
+                      <li
+                        key={finding.id}
+                        className="console-row flex-col items-stretch gap-2 py-3"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge
+                              variant="outline"
+                              className={
+                                isConflict
+                                  ? 'rounded-md border-[var(--console-sensor)] text-[10px] text-[var(--console-sensor)]'
+                                  : finding.epistemicStatus === 'verified'
+                                    ? 'rounded-md border-[var(--console-activity)] text-[10px] text-[var(--console-activity)]'
+                                    : 'rounded-md text-[10px]'
+                              }
+                            >
+                              {epistemicLabel(finding.epistemicStatus)}
+                            </Badge>
+                            {finding.requiresHumanReview ? (
+                              <Badge
+                                variant="secondary"
+                                className="rounded-md text-[10px] text-[var(--console-sensor)]"
+                              >
+                                Needs review
+                              </Badge>
+                            ) : null}
+                          </div>
+                          <span className="console-meta">
+                            {finding.methodology} · {finding.createdBy}
+                          </span>
+                        </div>
+                        <p className="text-[13px] text-[var(--console-ink)]">{finding.summary}</p>
+                        {finding.evidenceIds.length > 0 ? (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {finding.evidenceIds.map((eid) => (
+                              <button
+                                key={eid}
+                                type="button"
+                                onClick={() => onOpenEvidenceArtifact(eid)}
+                                className="console-filter font-[family-name:var(--console-font-mono)] text-[11px]"
+                              >
+                                {eid}
+                              </button>
+                            ))}
+                          </div>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </section>
+
+            <section aria-labelledby="audit-log-heading" className="space-y-2">
+              <h2
+                id="audit-log-heading"
+                className="text-[14px] font-semibold tracking-[-0.01em] text-[var(--console-ink)]"
+              >
+                Hash-chained audit ledger
+              </h2>
+              <ul className="console-list">
+                {audit.map((a) => (
+                  <li key={a.id} className="console-row flex-col items-stretch gap-1 py-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[13px] font-medium">{a.action}</span>
+                      <Badge variant="outline" className="rounded-md text-[10px]">
+                        {a.outcome}
+                      </Badge>
+                    </div>
+                    <p className="console-meta">
+                      #{a.seq} · {a.actor} · {a.resource} · {shortHash(a.recordHash)}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            </section>
           </>
         ) : null}
 
@@ -426,8 +747,8 @@ export function SectionsPanel({
             <header className="space-y-1 border-b border-[var(--console-hairline)] pb-3">
               <h1 className="text-[20px] font-semibold tracking-[-0.02em]">Authorized sources</h1>
               <p className="text-[13px] text-[var(--console-muted)]">
-                External public-record connectors (NamUs, PACER, SEC EDGAR, GIS) are queued for
-                Phase 4. No fabricated endpoints are enabled.
+                Local vault and hash-chained storage are always available. The policy-gated treg
+                OSINT connector handles opt-in external people, company, WHOIS, and web lookups.
               </p>
             </header>
             <div className="console-panel console-panel-pad space-y-2 text-[13px] text-[var(--console-body)]">
@@ -437,6 +758,77 @@ export function SectionsPanel({
                 <li>SQLite WAL case database with SHA-256 hash-chained custody & audit tables</li>
                 <li>Tantivy full-text index scoped by case authorization</li>
               </ul>
+            </div>
+
+            <div className="console-panel console-panel-pad space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-[14px] font-semibold text-[var(--console-ink)]">
+                    treg OSINT connector
+                  </h2>
+                  <p className="console-meta">
+                    Case: {activeCase?.number ?? '—'} · Cap: $
+                    {(systemStatus?.tregConfig.maxCostUsd ?? 0.05).toFixed(2)}/call · Results tagged
+                    reported
+                  </p>
+                </div>
+                <Badge
+                  variant={systemStatus?.tregConfig.enabled ? 'secondary' : 'outline'}
+                  className="rounded-md text-[10px]"
+                >
+                  {systemStatus?.tregConfig.enabled && systemStatus.tregConfig.hasToken
+                    ? 'ready'
+                    : 'disabled'}
+                </Badge>
+              </div>
+              <form
+                onSubmit={handleQuickTreg}
+                className="grid gap-2.5 sm:grid-cols-[200px_1fr_auto]"
+              >
+                <select
+                  aria-label="OSINT lookup operation"
+                  value={tregOp}
+                  onChange={(e) => setTregOp(e.target.value as TregOperation)}
+                  className="console-field h-9 px-2 text-[12px]"
+                >
+                  {(
+                    [
+                      'companyAutocompleteFree',
+                      'peopleSearch',
+                      'emailVerify',
+                      'identityResolve',
+                      'companyEnrich',
+                      'domainWhois',
+                      'webSearch',
+                    ] as TregOperation[]
+                  ).map((op) => (
+                    <option key={op} value={op}>
+                      {TREG_OPERATION_META[op].label}
+                    </option>
+                  ))}
+                </select>
+                <Input
+                  value={tregInputVal}
+                  onChange={(e) => setTregInputVal(e.target.value)}
+                  aria-label="OSINT lookup input"
+                  placeholder={
+                    tregOp === 'emailVerify' || tregOp === 'identityResolve'
+                      ? 'person@example.com'
+                      : tregOp === 'domainWhois'
+                        ? 'example.com'
+                        : 'stripe'
+                  }
+                  className="console-field h-9"
+                />
+                <Button type="submit" size="sm" disabled={tregRunning} className="console-action">
+                  {tregRunning ? 'Running…' : 'Run OSINT'}
+                </Button>
+              </form>
+              <p className="text-[12px] text-[var(--console-muted)]">
+                Enable, opt in, and supply an in-memory token under Settings → External Research
+                (treg OSINT). Restricted cases require explicit case authorization;
+                biometricRestricted cases are always blocked.
+              </p>
             </div>
           </>
         ) : null}
@@ -628,6 +1020,96 @@ export function SectionsPanel({
 
               <Button type="submit" size="sm" className="console-action">
                 Save provider settings
+              </Button>
+            </form>
+
+            <form onSubmit={handleSaveTreg} className="console-panel console-panel-pad space-y-4">
+              <div className="space-y-1">
+                <h2 className="text-[14px] font-semibold text-[var(--console-ink)]">
+                  External research (treg OSINT)
+                </h2>
+                <p className="text-[12px] text-[var(--console-muted)]">
+                  Tokens stay in memory only (or read from the TREG_TOKEN environment variable) and
+                  are never written to SQLite.
+                </p>
+              </div>
+
+              <label className="flex items-start gap-2.5 text-[12px] text-[var(--console-body)]">
+                <input
+                  type="checkbox"
+                  checked={tregEnabled}
+                  onChange={(e) => setTregEnabled(e.target.checked)}
+                  className="mt-0.5 accent-[var(--console-offence)]"
+                />
+                <span>Enable treg OSINT connector</span>
+              </label>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1 text-[12px]">
+                  <label
+                    htmlFor="treg-base-url"
+                    className="block font-medium text-[var(--console-ink)]"
+                  >
+                    treg base URL
+                  </label>
+                  <Input
+                    id="treg-base-url"
+                    value={tregBaseUrl}
+                    onChange={(e) => setTregBaseUrl(e.target.value)}
+                    className="console-field h-9"
+                  />
+                </div>
+                <div className="space-y-1 text-[12px]">
+                  <label
+                    htmlFor="treg-max-cost"
+                    className="block font-medium text-[var(--console-ink)]"
+                  >
+                    Max cost per call (USD)
+                  </label>
+                  <Input
+                    id="treg-max-cost"
+                    type="number"
+                    min="0"
+                    max="1"
+                    step="0.01"
+                    value={tregMaxCost}
+                    onChange={(e) => setTregMaxCost(e.target.value)}
+                    className="console-field h-9"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1 text-[12px]">
+                <label htmlFor="treg-token" className="block font-medium text-[var(--console-ink)]">
+                  treg token (kept in memory only — never persisted)
+                </label>
+                <Input
+                  id="treg-token"
+                  type="password"
+                  value={tregToken}
+                  onChange={(e) => setTregToken(e.target.value)}
+                  placeholder={
+                    systemStatus?.tregConfig.hasToken ? 'Configured in session' : 'Optional'
+                  }
+                  className="console-field h-9"
+                />
+              </div>
+
+              <label className="flex items-start gap-2.5 text-[12px] text-[var(--console-body)]">
+                <input
+                  type="checkbox"
+                  checked={tregAllowExternal}
+                  onChange={(e) => setTregAllowExternal(e.target.checked)}
+                  className="mt-0.5 accent-[var(--console-offence)]"
+                />
+                <span>
+                  Allow external OSINT queries for non-restricted cases (Restricted requires
+                  explicit case authorization; BiometricRestricted is always blocked).
+                </span>
+              </label>
+
+              <Button type="submit" size="sm" className="console-action">
+                Save treg policy
               </Button>
             </form>
           </>
