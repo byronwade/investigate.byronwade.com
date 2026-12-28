@@ -54,6 +54,16 @@ pub struct EntityHint {
     pub epistemic_status: EpistemicStatus,
 }
 
+/// Structured table AST extracted from CSV, spreadsheet, or DOCX sources.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StructuredTable {
+    pub title: String,
+    pub page_number: u32,
+    pub headers: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+}
+
 /// Extracted document intelligence payload across PDF, DOCX, spreadsheets, and text files.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -65,6 +75,8 @@ pub struct DocumentExtraction {
     pub entity_hints: Vec<EntityHint>,
     #[serde(default)]
     pub pdf_warnings: Vec<PdfPageWarning>,
+    #[serde(default)]
+    pub tables: Vec<StructuredTable>,
 }
 
 /// Extract text, tables, scanned-page OCR fallback, and deterministic entity hints.
@@ -81,11 +93,20 @@ pub fn extract_document(
         )));
     }
     let kind = MediaKind::from_filename_and_mime(filename, mime_type);
-    let (pages, ocr_pages_run, pdf_warnings) = match kind {
-        MediaKind::Pdf => extract_pdf(bytes, ocr_router)?,
-        MediaKind::Document => (extract_docx(bytes)?, 0, Vec::new()),
-        MediaKind::Spreadsheet => (extract_spreadsheet(bytes, filename)?, 0, Vec::new()),
-        MediaKind::Text => (extract_plain_text(bytes), 0, Vec::new()),
+    let (pages, ocr_pages_run, pdf_warnings, tables) = match kind {
+        MediaKind::Pdf => {
+            let (pages, ocr_run, warnings) = extract_pdf(bytes, ocr_router)?;
+            (pages, ocr_run, warnings, Vec::new())
+        }
+        MediaKind::Document => {
+            let (pages, tables) = extract_docx(bytes)?;
+            (pages, 0, Vec::new(), tables)
+        }
+        MediaKind::Spreadsheet => {
+            let (pages, tables) = extract_spreadsheet(bytes, filename)?;
+            (pages, 0, Vec::new(), tables)
+        }
+        MediaKind::Text => (extract_plain_text(bytes), 0, Vec::new(), Vec::new()),
         _ => {
             return Err(CoreError::Validation(format!(
                 "unsupported document modality for '{filename}'"
@@ -102,6 +123,7 @@ pub fn extract_document(
         ocr_pages_run,
         entity_hints,
         pdf_warnings,
+        tables,
     })
 }
 
@@ -429,7 +451,112 @@ fn extract_pdf(
     Ok((pages, ocr_pages_run, warnings))
 }
 
-fn extract_docx(bytes: &[u8]) -> CoreResult<Vec<OcrPageResult>> {
+const MAX_TABLE_ROWS: usize = 501;
+
+/// Parse RFC 4180 CSV content handling quoted fields, escaped quotes (`""`), and CRLF/LF.
+/// Caps output at 501 rows (1 header row + 500 data rows).
+#[must_use]
+pub fn parse_csv_rows(input: &str) -> Vec<Vec<String>> {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut row: Vec<String> = Vec::new();
+    let mut cell = String::new();
+    let mut in_quotes = false;
+    let mut chars = input.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        if in_quotes {
+            if ch == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                    cell.push('"');
+                } else {
+                    in_quotes = false;
+                }
+            } else {
+                cell.push(ch);
+            }
+            continue;
+        }
+        match ch {
+            '"' => {
+                in_quotes = true;
+            }
+            ',' => {
+                row.push(cell.trim().to_string());
+                cell.clear();
+            }
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                row.push(cell.trim().to_string());
+                cell.clear();
+                if row.iter().any(|c| !c.is_empty()) {
+                    rows.push(std::mem::take(&mut row));
+                    if rows.len() >= MAX_TABLE_ROWS {
+                        return rows;
+                    }
+                } else {
+                    row.clear();
+                }
+            }
+            '\n' => {
+                row.push(cell.trim().to_string());
+                cell.clear();
+                if row.iter().any(|c| !c.is_empty()) {
+                    rows.push(std::mem::take(&mut row));
+                    if rows.len() >= MAX_TABLE_ROWS {
+                        return rows;
+                    }
+                } else {
+                    row.clear();
+                }
+            }
+            _ => {
+                cell.push(ch);
+            }
+        }
+    }
+
+    if !cell.is_empty() || !row.is_empty() {
+        row.push(cell.trim().to_string());
+        if row.iter().any(|c| !c.is_empty()) && rows.len() < MAX_TABLE_ROWS {
+            rows.push(row);
+        }
+    }
+
+    rows
+}
+
+fn build_structured_table(
+    title: String,
+    page_number: u32,
+    raw_rows: Vec<Vec<String>>,
+) -> Option<StructuredTable> {
+    let mut non_empty: Vec<Vec<String>> = raw_rows
+        .into_iter()
+        .filter(|r| r.iter().any(|c| !c.trim().is_empty()))
+        .take(MAX_TABLE_ROWS)
+        .collect();
+    if non_empty.is_empty() {
+        return None;
+    }
+    let width = non_empty.iter().map(Vec::len).max().unwrap_or(0);
+    for r in &mut non_empty {
+        if r.len() < width {
+            r.resize(width, String::new());
+        }
+    }
+    let headers = non_empty.remove(0);
+    Some(StructuredTable {
+        title,
+        page_number,
+        headers,
+        rows: non_empty,
+    })
+}
+
+fn extract_docx(bytes: &[u8]) -> CoreResult<(Vec<OcrPageResult>, Vec<StructuredTable>)> {
     let mut archive = ZipArchive::new(Cursor::new(bytes))
         .map_err(|e| CoreError::Validation(format!("invalid DOCX archive: {e}")))?;
     if archive.len() > MAX_DOCX_ENTRIES {
@@ -457,26 +584,94 @@ fn extract_docx(bytes: &[u8]) -> CoreResult<Vec<OcrPageResult>> {
     reader.config_mut().trim_text(false);
     let mut out = String::new();
     let mut in_text = false;
+    let mut table_depth = 0_usize;
+    let mut in_cell = false;
+    let mut current_table: Vec<Vec<String>> = Vec::new();
+    let mut current_row: Vec<String> = Vec::new();
+    let mut current_cell = String::new();
+    let mut tables: Vec<StructuredTable> = Vec::new();
 
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) => match e.name().as_ref() {
                 "w:t" => in_text = true,
-                "w:tab" => out.push('\t'),
+                "w:tab" => {
+                    out.push('\t');
+                    if in_cell {
+                        current_cell.push(' ');
+                    }
+                }
+                "w:tbl" => {
+                    table_depth += 1;
+                    if table_depth == 1 {
+                        current_table.clear();
+                    }
+                }
+                "w:tr" if table_depth == 1 => {
+                    current_row.clear();
+                }
+                "w:tc" if table_depth == 1 => {
+                    in_cell = true;
+                    current_cell.clear();
+                }
                 _ => {}
             },
             Ok(Event::Empty(e)) => match e.name().as_ref() {
-                "w:tab" => out.push('\t'),
-                "w:br" => out.push('\n'),
+                "w:tab" => {
+                    out.push('\t');
+                    if in_cell {
+                        current_cell.push(' ');
+                    }
+                }
+                "w:br" => {
+                    out.push('\n');
+                    if in_cell {
+                        current_cell.push(' ');
+                    }
+                }
                 _ => {}
             },
             Ok(Event::Text(t)) if in_text => {
                 out.push_str(t.as_ref());
+                if in_cell {
+                    current_cell.push_str(t.as_ref());
+                }
             }
             Ok(Event::End(e)) => match e.name().as_ref() {
                 "w:t" => in_text = false,
-                "w:p" | "w:tr" => out.push('\n'),
-                "w:tc" => out.push_str(" | "),
+                "w:p" => {
+                    out.push('\n');
+                    if in_cell && !current_cell.is_empty() && !current_cell.ends_with(' ') {
+                        current_cell.push(' ');
+                    }
+                }
+                "w:tc" => {
+                    out.push_str(" | ");
+                    if table_depth == 1 && in_cell {
+                        current_row.push(current_cell.trim().to_string());
+                        current_cell.clear();
+                        in_cell = false;
+                    }
+                }
+                "w:tr" => {
+                    out.push('\n');
+                    if table_depth == 1 && current_row.iter().any(|c| !c.is_empty()) {
+                        current_table.push(std::mem::take(&mut current_row));
+                    } else {
+                        current_row.clear();
+                    }
+                }
+                "w:tbl" => {
+                    if table_depth == 1 {
+                        let title = format!("Table {}", tables.len() + 1);
+                        if let Some(table) =
+                            build_structured_table(title, 1, std::mem::take(&mut current_table))
+                        {
+                            tables.push(table);
+                        }
+                    }
+                    table_depth = table_depth.saturating_sub(1);
+                }
                 _ => {}
             },
             Ok(Event::Eof) => break,
@@ -489,37 +684,80 @@ fn extract_docx(bytes: &[u8]) -> CoreResult<Vec<OcrPageResult>> {
         }
     }
 
-    Ok(vec![OcrPageResult {
-        page_number: 1,
-        width: 0,
-        height: 0,
-        engine: "quick-xml-docx".to_string(),
-        extraction_method: "embedded_xml".to_string(),
-        duration_ms: 0,
-        text_angle_deg: None,
-        full_text: out.trim().to_string(),
-        lines: Vec::new(),
-    }])
+    Ok((
+        vec![OcrPageResult {
+            page_number: 1,
+            width: 0,
+            height: 0,
+            engine: "quick-xml-docx".to_string(),
+            extraction_method: "embedded_xml".to_string(),
+            duration_ms: 0,
+            text_angle_deg: None,
+            full_text: out.trim().to_string(),
+            lines: Vec::new(),
+        }],
+        tables,
+    ))
 }
 
-fn extract_spreadsheet(bytes: &[u8], filename: &str) -> CoreResult<Vec<OcrPageResult>> {
+fn extract_spreadsheet(
+    bytes: &[u8],
+    filename: &str,
+) -> CoreResult<(Vec<OcrPageResult>, Vec<StructuredTable>)> {
     if filename.to_ascii_lowercase().ends_with(".csv") {
-        return Ok(extract_plain_text(bytes));
+        let slice = if bytes.len() > MAX_TEXT_PREVIEW_BYTES {
+            &bytes[..MAX_TEXT_PREVIEW_BYTES]
+        } else {
+            bytes
+        };
+        let raw = String::from_utf8_lossy(slice);
+        let parsed_rows = parse_csv_rows(&raw);
+        let text = parsed_rows
+            .iter()
+            .map(|r| r.join(" | "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let tables = build_structured_table(filename.to_string(), 1, parsed_rows)
+            .into_iter()
+            .collect();
+        return Ok((
+            vec![OcrPageResult {
+                page_number: 1,
+                width: 0,
+                height: 0,
+                engine: "csv-rfc4180".to_string(),
+                extraction_method: "structured_table".to_string(),
+                duration_ms: 0,
+                text_angle_deg: None,
+                full_text: text.trim().to_string(),
+                lines: Vec::new(),
+            }],
+            tables,
+        ));
     }
     let mut workbook = open_workbook_auto_from_rs(Cursor::new(bytes))
         .map_err(|e| CoreError::Validation(format!("spreadsheet decode failed: {e}")))?;
     let sheet_names = workbook.sheet_names().to_vec();
     let mut pages = Vec::new();
+    let mut tables = Vec::new();
     for (idx, name) in sheet_names.into_iter().enumerate() {
+        let page_number = (idx as u32) + 1;
         if let Ok(range) = workbook.worksheet_range(&name) {
             let mut text = format!("# Sheet: {name}\n");
+            let mut sheet_rows: Vec<Vec<String>> = Vec::new();
             for row in range.rows().take(1000) {
                 let cells: Vec<String> = row.iter().map(|c| c.to_string()).collect();
                 text.push_str(&cells.join("\t"));
                 text.push('\n');
+                if sheet_rows.len() < MAX_TABLE_ROWS {
+                    sheet_rows.push(cells);
+                }
+            }
+            if let Some(table) = build_structured_table(name, page_number, sheet_rows) {
+                tables.push(table);
             }
             pages.push(OcrPageResult {
-                page_number: (idx as u32) + 1,
+                page_number,
                 width: 0,
                 height: 0,
                 engine: "calamine".to_string(),
@@ -531,7 +769,7 @@ fn extract_spreadsheet(bytes: &[u8], filename: &str) -> CoreResult<Vec<OcrPageRe
             });
         }
     }
-    Ok(pages)
+    Ok((pages, tables))
 }
 
 fn extract_plain_text(bytes: &[u8]) -> Vec<OcrPageResult> {

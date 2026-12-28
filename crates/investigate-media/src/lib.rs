@@ -4,8 +4,8 @@ pub mod video_audio;
 
 pub use document_intel::{
     compute_pdf_stream_quality, compute_token_jaccard_divergence, evaluate_pdf_dual_layer,
-    extract_document, extract_numeric_date_tokens, DocumentExtraction, EntityHint, PdfPageWarning,
-    PdfStreamQuality,
+    extract_document, extract_numeric_date_tokens, parse_csv_rows, DocumentExtraction, EntityHint,
+    PdfPageWarning, PdfStreamQuality, StructuredTable,
 };
 pub use image_intel::{
     apply_enhancement_recipe, compute_dhash, decode_image_bounded, dhash_hamming_distance,
@@ -198,5 +198,48 @@ mod tests {
         assert_eq!(clean_method, "embedded_text");
         assert_eq!(clean_text, clean);
         assert!(clean_warning.is_none());
+    }
+
+    #[test]
+    fn document_intel_should_extract_csv_and_docx_structured_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let router = OcrRouter::new(dir.path());
+
+        let csv_bytes = b"Item,Amount,Notes\r\n\"Dock Fee\",\"$1,000.00\",\"Pier \"\"4\"\"\"\r\nFuel,$250.50,Receipt verified\n";
+        let csv_ext = extract_document(csv_bytes, "ledger.csv", "text/csv", &router).unwrap();
+        assert_eq!(csv_ext.tables.len(), 1);
+        assert_eq!(csv_ext.tables[0].headers, vec!["Item", "Amount", "Notes"]);
+        assert_eq!(
+            csv_ext.tables[0].rows[0],
+            vec!["Dock Fee", "$1,000.00", "Pier \"4\""]
+        );
+        assert_eq!(
+            csv_ext.tables[0].rows[1],
+            vec!["Fuel", "$250.50", "Receipt verified"]
+        );
+
+        let mut buf = Vec::new();
+        {
+            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let opts = zip::write::SimpleFileOptions::default();
+            zip.start_file("word/document.xml", opts).unwrap();
+            zip.write_all(
+                br#"<?xml version="1.0"?><w:document><w:body><w:p><w:r><w:t>Exhibit Summary</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>ID</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Amount</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:p><w:r><w:t>DE-1183</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>$1,000.00</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>"#,
+            )
+            .unwrap();
+            zip.finish().unwrap();
+        }
+        let docx_ext = extract_document(
+            &buf,
+            "summary.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            &router,
+        )
+        .unwrap();
+        assert_eq!(docx_ext.tables.len(), 1);
+        assert_eq!(docx_ext.tables[0].title, "Table 1");
+        assert_eq!(docx_ext.tables[0].headers, vec!["ID", "Amount"]);
+        assert_eq!(docx_ext.tables[0].rows, vec![vec!["DE-1183", "$1,000.00"]]);
+        assert!(docx_ext.pages[0].full_text.contains("Exhibit Summary"));
     }
 }

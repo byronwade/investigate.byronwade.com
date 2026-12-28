@@ -475,6 +475,7 @@ impl HarnessOrchestrator {
                                 "ocr": ocr_doc,
                                 "entityHints": doc.entity_hints,
                                 "pdfWarnings": doc.pdf_warnings,
+                                "tables": doc.tables,
                             }),
                             created_at: now,
                             updated_at: now,
