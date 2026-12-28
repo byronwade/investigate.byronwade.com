@@ -53,6 +53,8 @@ Open [http://localhost:3000](http://localhost:3000).
 
 **Investigation Console:** [http://localhost:3000/console](http://localhost:3000/console) redirects to the command center. Agency/media/system routes live under `/console/…`; case pages under `/console/cases/$caseId/…`. Exact Paper dumps: `/console/reference`.
 
+**Research portal:** [http://localhost:3000/research](http://localhost:3000/research) publishes signed, hash-verified research editions from `src/lib/shared/research/catalog.json`. The offline research engine, assisted operator plane, and publication console live under `research/` (see [RESEARCH.md](./RESEARCH.md) and [docs/operations/research-engine/README.md](./docs/operations/research-engine/README.md)). Execution is disabled by default.
+
 ## Native desktop app (Tauri v2 + Rust)
 
 ```bash

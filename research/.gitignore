@@ -1,0 +1,14 @@
+/.state/
+/.venv/
+__pycache__/
+
+# Private inputs and unreviewed exports belong outside the evidence tree.
+/private/
+/datasets/
+/outputs/
+/artifacts/
+/.cache/
+/local.json
+/release/approval*.json
+/release/.state/
+*.py[cod]

@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "question": "For this Investigate synthetic control corpus does structured integrity verification recover more verified links after a single-record perturbation than flat record hashing?",
+  "hypothesis": "Mean paired verified-link recovery difference is positive.",
+  "alternative": "Mean paired verified-link recovery difference is zero or negative.",
+  "equation": "delta = (structured_verified_links - flat_verified_links) / total_links",
+  "assumptions": "Each uncorrupted independent segment whose exact canonical digest matches the baseline counts in full. Excludes storage and index overhead.",
+  "precision": "integer link counts, exact rational ratios",
+  "conditions": ["custody", "timeline", "cross-ref"],
+  "segment_links": 16,
+  "record_count": 128,
+  "seeds": [305419896, 1, 2, 3, 4, 5, 6, 7],
+  "limits": "Synthetic LCG control panel and one checked-in fixture. No operational accuracy or forensic validity claim.",
+  "criteria": "Exact agreement of direct and incremental verification traces, golden vector, link conservation and identity accounting. Require same sign class after every single omission. Otherwise inconclusive.",
+  "max_attempts_per_step": 2,
+  "timeout_seconds": 10
+}

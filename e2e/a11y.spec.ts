@@ -52,3 +52,13 @@ test('workspace route has no serious or critical axe violations', async ({ page 
   );
   expect(serious, JSON.stringify(serious, null, 2)).toEqual([]);
 });
+
+test('research overview has no serious or critical axe violations', async ({ page }) => {
+  await page.goto('/research');
+  await checkPage(page);
+});
+
+test('research findings has no serious or critical axe violations', async ({ page }) => {
+  await page.goto('/research/findings');
+  await checkPage(page);
+});

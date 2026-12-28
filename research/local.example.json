@@ -1,0 +1,13 @@
+{
+  "enabled": true,
+  "month": 80,
+  "day": 60,
+  "investigation": 18,
+  "planner": 10,
+  "solver": 48,
+  "reviewer": 20,
+  "models": {
+    "planner": "mock-small",
+    "reviewer": "mock-large"
+  }
+}

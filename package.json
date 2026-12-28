@@ -54,6 +54,10 @@
     "ci:local": "pnpm verify",
     "release:check": "node scripts/ci/release-check.mjs",
     "runner:check": "node scripts/runners/check-toolchain.mjs",
+    "research:operator:build": "node scripts/build-operator.mjs",
+    "research:operator": "pnpm run research:operator:build && python -B -E -m research.assisted serve",
+    "research:verify": "node research/verify-evidence.mjs",
+    "research:test": "python -B -E -m unittest discover -s research -v && python -B -I -m unittest discover -s research/release -v && node research/verify-evidence.mjs",
     "prepare": "lefthook install || true"
   },
   "dependencies": {

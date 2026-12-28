@@ -6,6 +6,7 @@ const navItems = [
   { to: '/', label: 'Home' },
   { to: '/foundation', label: 'Foundation' },
   { to: '/console', label: 'Console' },
+  { to: '/research', label: 'Research' },
 ] as const;
 
 export function SiteHeader() {

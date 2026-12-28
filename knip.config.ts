@@ -5,6 +5,7 @@ const config: KnipConfig = {
     'src/router.tsx',
     'src/routes/**/*.{ts,tsx}',
     'src/desktop/main.tsx',
+    'src/operator/index.tsx',
     'scripts/**/*.{mjs,ts}',
     'e2e/**/*.ts',
     'src/styles.css',

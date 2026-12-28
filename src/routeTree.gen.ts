@@ -12,10 +12,16 @@ import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as ConsoleRouteRouteImport } from './routes/console/route'
 import { Route as FoundationRouteImport } from './routes/foundation'
+import { Route as ResearchRouteRouteImport } from './routes/research/route'
 import { Route as WorkspaceRouteImport } from './routes/workspace'
 import { Route as ConsoleIndexRouteImport } from './routes/console/index'
 import { Route as ConsoleScreenRouteImport } from './routes/console/$screen'
 import { Route as ConsoleWorkspaceRouteRouteImport } from './routes/console/_workspace/route'
+import { Route as ResearchIndexRouteImport } from './routes/research/index'
+import { Route as ResearchExperimentsRouteImport } from './routes/research/experiments'
+import { Route as ResearchFindingsRouteImport } from './routes/research/findings'
+import { Route as ResearchRoadmapRouteImport } from './routes/research/roadmap'
+import { Route as ResearchTimelineRouteImport } from './routes/research/timeline'
 import { Route as ConsoleWorkspaceAdministrationRouteImport } from './routes/console/_workspace/administration'
 import { Route as ConsoleWorkspaceCasesRouteImport } from './routes/console/_workspace/cases'
 import { Route as ConsoleWorkspaceCommandCenterRouteImport } from './routes/console/_workspace/command-center'
@@ -39,6 +45,7 @@ import { Route as ConsoleWorkspaceSearchRouteImport } from './routes/console/_wo
 import { Route as ConsoleCasesCaseIdRouteRouteImport } from './routes/console/cases/$caseId/route'
 import { Route as ConsoleReferenceIndexRouteImport } from './routes/console/reference/index'
 import { Route as ConsoleReferenceSlugRouteImport } from './routes/console/reference/$slug'
+import { Route as ResearchIdIndexRouteImport } from './routes/research/$id/index'
 import { Route as ConsoleWorkspaceMediaAudioExaminationRouteImport } from './routes/console/_workspace/media/audio-examination'
 import { Route as ConsoleWorkspaceMediaFieldCaptureRouteImport } from './routes/console/_workspace/media/field-capture'
 import { Route as ConsoleWorkspaceMediaPhotoCanvasRouteImport } from './routes/console/_workspace/media/photo-canvas'
@@ -59,6 +66,7 @@ import { Route as ConsoleCasesCaseIdPlanRouteImport } from './routes/console/cas
 import { Route as ConsoleCasesCaseIdSceneRouteImport } from './routes/console/cases/$caseId/scene'
 import { Route as ConsoleCasesCaseIdTimelineRouteImport } from './routes/console/cases/$caseId/timeline'
 import { Route as ConsoleCasesCaseIdPeoplePersonIdRouteImport } from './routes/console/cases/$caseId/people.$personId'
+import { Route as ResearchIdVVersionIndexRouteImport } from './routes/research/$id/v/$version/index'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -73,6 +81,11 @@ const ConsoleRouteRoute = ConsoleRouteRouteImport.update({
 const FoundationRoute = FoundationRouteImport.update({
   id: '/foundation',
   path: '/foundation',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ResearchRouteRoute = ResearchRouteRouteImport.update({
+  id: '/research',
+  path: '/research',
   getParentRoute: () => rootRouteImport,
 } as any)
 const WorkspaceRoute = WorkspaceRouteImport.update({
@@ -93,6 +106,31 @@ const ConsoleScreenRoute = ConsoleScreenRouteImport.update({
 const ConsoleWorkspaceRouteRoute = ConsoleWorkspaceRouteRouteImport.update({
   id: '/_workspace',
   getParentRoute: () => ConsoleRouteRoute,
+} as any)
+const ResearchIndexRoute = ResearchIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => ResearchRouteRoute,
+} as any)
+const ResearchExperimentsRoute = ResearchExperimentsRouteImport.update({
+  id: '/experiments',
+  path: '/experiments',
+  getParentRoute: () => ResearchRouteRoute,
+} as any)
+const ResearchFindingsRoute = ResearchFindingsRouteImport.update({
+  id: '/findings',
+  path: '/findings',
+  getParentRoute: () => ResearchRouteRoute,
+} as any)
+const ResearchRoadmapRoute = ResearchRoadmapRouteImport.update({
+  id: '/roadmap',
+  path: '/roadmap',
+  getParentRoute: () => ResearchRouteRoute,
+} as any)
+const ResearchTimelineRoute = ResearchTimelineRouteImport.update({
+  id: '/timeline',
+  path: '/timeline',
+  getParentRoute: () => ResearchRouteRoute,
 } as any)
 const ConsoleWorkspaceAdministrationRoute =
   ConsoleWorkspaceAdministrationRouteImport.update({
@@ -221,6 +259,11 @@ const ConsoleReferenceSlugRoute = ConsoleReferenceSlugRouteImport.update({
   path: '/reference/$slug',
   getParentRoute: () => ConsoleRouteRoute,
 } as any)
+const ResearchIdIndexRoute = ResearchIdIndexRouteImport.update({
+  id: '/$id/',
+  path: '/$id/',
+  getParentRoute: () => ResearchRouteRoute,
+} as any)
 const ConsoleWorkspaceMediaAudioExaminationRoute =
   ConsoleWorkspaceMediaAudioExaminationRouteImport.update({
     id: '/media/audio-examination',
@@ -337,14 +380,25 @@ const ConsoleCasesCaseIdPeoplePersonIdRoute =
     path: '/$personId',
     getParentRoute: () => ConsoleCasesCaseIdPeopleRoute,
   } as any)
+const ResearchIdVVersionIndexRoute = ResearchIdVVersionIndexRouteImport.update({
+  id: '/$id/v/$version/',
+  path: '/$id/v/$version/',
+  getParentRoute: () => ResearchRouteRoute,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/console': typeof ConsoleRouteRouteWithChildren
+  '/research': typeof ResearchRouteRouteWithChildren
   '/foundation': typeof FoundationRoute
   '/workspace': typeof WorkspaceRoute
   '/console/$screen': typeof ConsoleScreenRoute
+  '/research/experiments': typeof ResearchExperimentsRoute
+  '/research/findings': typeof ResearchFindingsRoute
+  '/research/roadmap': typeof ResearchRoadmapRoute
+  '/research/timeline': typeof ResearchTimelineRoute
   '/console/': typeof ConsoleIndexRoute
+  '/research/': typeof ResearchIndexRoute
   '/console/cases/$caseId': typeof ConsoleCasesCaseIdRouteRouteWithChildren
   '/console/administration': typeof ConsoleWorkspaceAdministrationRoute
   '/console/cases': typeof ConsoleWorkspaceCasesRoute
@@ -368,6 +422,7 @@ export interface FileRoutesByFullPath {
   '/console/search': typeof ConsoleWorkspaceSearchRoute
   '/console/reference/$slug': typeof ConsoleReferenceSlugRoute
   '/console/reference/': typeof ConsoleReferenceIndexRoute
+  '/research/$id/': typeof ResearchIdIndexRoute
   '/console/media/audio-examination': typeof ConsoleWorkspaceMediaAudioExaminationRoute
   '/console/media/field-capture': typeof ConsoleWorkspaceMediaFieldCaptureRoute
   '/console/media/photo-canvas': typeof ConsoleWorkspaceMediaPhotoCanvasRoute
@@ -388,6 +443,7 @@ export interface FileRoutesByFullPath {
   '/console/cases/$caseId/scene': typeof ConsoleCasesCaseIdSceneRoute
   '/console/cases/$caseId/timeline': typeof ConsoleCasesCaseIdTimelineRoute
   '/console/cases/$caseId/people/$personId': typeof ConsoleCasesCaseIdPeoplePersonIdRoute
+  '/research/$id/v/$version/': typeof ResearchIdVVersionIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -395,6 +451,11 @@ export interface FileRoutesByTo {
   '/workspace': typeof WorkspaceRoute
   '/console': typeof ConsoleIndexRoute
   '/console/$screen': typeof ConsoleScreenRoute
+  '/research/experiments': typeof ResearchExperimentsRoute
+  '/research/findings': typeof ResearchFindingsRoute
+  '/research/roadmap': typeof ResearchRoadmapRoute
+  '/research/timeline': typeof ResearchTimelineRoute
+  '/research': typeof ResearchIndexRoute
   '/console/cases/$caseId': typeof ConsoleCasesCaseIdRouteRouteWithChildren
   '/console/administration': typeof ConsoleWorkspaceAdministrationRoute
   '/console/cases': typeof ConsoleWorkspaceCasesRoute
@@ -418,6 +479,7 @@ export interface FileRoutesByTo {
   '/console/search': typeof ConsoleWorkspaceSearchRoute
   '/console/reference/$slug': typeof ConsoleReferenceSlugRoute
   '/console/reference': typeof ConsoleReferenceIndexRoute
+  '/research/$id': typeof ResearchIdIndexRoute
   '/console/media/audio-examination': typeof ConsoleWorkspaceMediaAudioExaminationRoute
   '/console/media/field-capture': typeof ConsoleWorkspaceMediaFieldCaptureRoute
   '/console/media/photo-canvas': typeof ConsoleWorkspaceMediaPhotoCanvasRoute
@@ -438,16 +500,23 @@ export interface FileRoutesByTo {
   '/console/cases/$caseId/scene': typeof ConsoleCasesCaseIdSceneRoute
   '/console/cases/$caseId/timeline': typeof ConsoleCasesCaseIdTimelineRoute
   '/console/cases/$caseId/people/$personId': typeof ConsoleCasesCaseIdPeoplePersonIdRoute
+  '/research/$id/v/$version': typeof ResearchIdVVersionIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/console': typeof ConsoleRouteRouteWithChildren
+  '/research': typeof ResearchRouteRouteWithChildren
   '/foundation': typeof FoundationRoute
   '/workspace': typeof WorkspaceRoute
   '/console/_workspace': typeof ConsoleWorkspaceRouteRouteWithChildren
   '/console/$screen': typeof ConsoleScreenRoute
+  '/research/experiments': typeof ResearchExperimentsRoute
+  '/research/findings': typeof ResearchFindingsRoute
+  '/research/roadmap': typeof ResearchRoadmapRoute
+  '/research/timeline': typeof ResearchTimelineRoute
   '/console/': typeof ConsoleIndexRoute
+  '/research/': typeof ResearchIndexRoute
   '/console/cases/$caseId': typeof ConsoleCasesCaseIdRouteRouteWithChildren
   '/console/_workspace/administration': typeof ConsoleWorkspaceAdministrationRoute
   '/console/_workspace/cases': typeof ConsoleWorkspaceCasesRoute
@@ -471,6 +540,7 @@ export interface FileRoutesById {
   '/console/_workspace/search': typeof ConsoleWorkspaceSearchRoute
   '/console/reference/$slug': typeof ConsoleReferenceSlugRoute
   '/console/reference/': typeof ConsoleReferenceIndexRoute
+  '/research/$id/': typeof ResearchIdIndexRoute
   '/console/_workspace/media/audio-examination': typeof ConsoleWorkspaceMediaAudioExaminationRoute
   '/console/_workspace/media/field-capture': typeof ConsoleWorkspaceMediaFieldCaptureRoute
   '/console/_workspace/media/photo-canvas': typeof ConsoleWorkspaceMediaPhotoCanvasRoute
@@ -491,16 +561,23 @@ export interface FileRoutesById {
   '/console/cases/$caseId/scene': typeof ConsoleCasesCaseIdSceneRoute
   '/console/cases/$caseId/timeline': typeof ConsoleCasesCaseIdTimelineRoute
   '/console/cases/$caseId/people/$personId': typeof ConsoleCasesCaseIdPeoplePersonIdRoute
+  '/research/$id/v/$version/': typeof ResearchIdVVersionIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
     | '/console'
+    | '/research'
     | '/foundation'
     | '/workspace'
     | '/console/$screen'
+    | '/research/experiments'
+    | '/research/findings'
+    | '/research/roadmap'
+    | '/research/timeline'
     | '/console/'
+    | '/research/'
     | '/console/cases/$caseId'
     | '/console/administration'
     | '/console/cases'
@@ -524,6 +601,7 @@ export interface FileRouteTypes {
     | '/console/search'
     | '/console/reference/$slug'
     | '/console/reference/'
+    | '/research/$id/'
     | '/console/media/audio-examination'
     | '/console/media/field-capture'
     | '/console/media/photo-canvas'
@@ -544,6 +622,7 @@ export interface FileRouteTypes {
     | '/console/cases/$caseId/scene'
     | '/console/cases/$caseId/timeline'
     | '/console/cases/$caseId/people/$personId'
+    | '/research/$id/v/$version/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -551,6 +630,11 @@ export interface FileRouteTypes {
     | '/workspace'
     | '/console'
     | '/console/$screen'
+    | '/research/experiments'
+    | '/research/findings'
+    | '/research/roadmap'
+    | '/research/timeline'
+    | '/research'
     | '/console/cases/$caseId'
     | '/console/administration'
     | '/console/cases'
@@ -574,6 +658,7 @@ export interface FileRouteTypes {
     | '/console/search'
     | '/console/reference/$slug'
     | '/console/reference'
+    | '/research/$id'
     | '/console/media/audio-examination'
     | '/console/media/field-capture'
     | '/console/media/photo-canvas'
@@ -594,15 +679,22 @@ export interface FileRouteTypes {
     | '/console/cases/$caseId/scene'
     | '/console/cases/$caseId/timeline'
     | '/console/cases/$caseId/people/$personId'
+    | '/research/$id/v/$version'
   id:
     | '__root__'
     | '/'
     | '/console'
+    | '/research'
     | '/foundation'
     | '/workspace'
     | '/console/_workspace'
     | '/console/$screen'
+    | '/research/experiments'
+    | '/research/findings'
+    | '/research/roadmap'
+    | '/research/timeline'
     | '/console/'
+    | '/research/'
     | '/console/cases/$caseId'
     | '/console/_workspace/administration'
     | '/console/_workspace/cases'
@@ -626,6 +718,7 @@ export interface FileRouteTypes {
     | '/console/_workspace/search'
     | '/console/reference/$slug'
     | '/console/reference/'
+    | '/research/$id/'
     | '/console/_workspace/media/audio-examination'
     | '/console/_workspace/media/field-capture'
     | '/console/_workspace/media/photo-canvas'
@@ -646,11 +739,13 @@ export interface FileRouteTypes {
     | '/console/cases/$caseId/scene'
     | '/console/cases/$caseId/timeline'
     | '/console/cases/$caseId/people/$personId'
+    | '/research/$id/v/$version/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   ConsoleRouteRoute: typeof ConsoleRouteRouteWithChildren
+  ResearchRouteRoute: typeof ResearchRouteRouteWithChildren
   FoundationRoute: typeof FoundationRoute
   WorkspaceRoute: typeof WorkspaceRoute
 }
@@ -676,6 +771,13 @@ declare module '@tanstack/react-router' {
       path: '/foundation'
       fullPath: '/foundation'
       preLoaderRoute: typeof FoundationRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/research': {
+      id: '/research'
+      path: '/research'
+      fullPath: '/research'
+      preLoaderRoute: typeof ResearchRouteRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/workspace': {
@@ -705,6 +807,41 @@ declare module '@tanstack/react-router' {
       fullPath: '/console'
       preLoaderRoute: typeof ConsoleWorkspaceRouteRouteImport
       parentRoute: typeof ConsoleRouteRoute
+    }
+    '/research/': {
+      id: '/research/'
+      path: '/'
+      fullPath: '/research/'
+      preLoaderRoute: typeof ResearchIndexRouteImport
+      parentRoute: typeof ResearchRouteRoute
+    }
+    '/research/experiments': {
+      id: '/research/experiments'
+      path: '/experiments'
+      fullPath: '/research/experiments'
+      preLoaderRoute: typeof ResearchExperimentsRouteImport
+      parentRoute: typeof ResearchRouteRoute
+    }
+    '/research/findings': {
+      id: '/research/findings'
+      path: '/findings'
+      fullPath: '/research/findings'
+      preLoaderRoute: typeof ResearchFindingsRouteImport
+      parentRoute: typeof ResearchRouteRoute
+    }
+    '/research/roadmap': {
+      id: '/research/roadmap'
+      path: '/roadmap'
+      fullPath: '/research/roadmap'
+      preLoaderRoute: typeof ResearchRoadmapRouteImport
+      parentRoute: typeof ResearchRouteRoute
+    }
+    '/research/timeline': {
+      id: '/research/timeline'
+      path: '/timeline'
+      fullPath: '/research/timeline'
+      preLoaderRoute: typeof ResearchTimelineRouteImport
+      parentRoute: typeof ResearchRouteRoute
     }
     '/console/_workspace/administration': {
       id: '/console/_workspace/administration'
@@ -867,6 +1004,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ConsoleReferenceSlugRouteImport
       parentRoute: typeof ConsoleRouteRoute
     }
+    '/research/$id/': {
+      id: '/research/$id/'
+      path: '/$id'
+      fullPath: '/research/$id/'
+      preLoaderRoute: typeof ResearchIdIndexRouteImport
+      parentRoute: typeof ResearchRouteRoute
+    }
     '/console/_workspace/media/audio-examination': {
       id: '/console/_workspace/media/audio-examination'
       path: '/media/audio-examination'
@@ -1006,6 +1150,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/console/cases/$caseId/people/$personId'
       preLoaderRoute: typeof ConsoleCasesCaseIdPeoplePersonIdRouteImport
       parentRoute: typeof ConsoleCasesCaseIdPeopleRoute
+    }
+    '/research/$id/v/$version/': {
+      id: '/research/$id/v/$version/'
+      path: '/$id/v/$version'
+      fullPath: '/research/$id/v/$version/'
+      preLoaderRoute: typeof ResearchIdVVersionIndexRouteImport
+      parentRoute: typeof ResearchRouteRoute
     }
   }
 }
@@ -1150,21 +1301,37 @@ const ConsoleRouteRouteWithChildren = ConsoleRouteRoute._addFileChildren(
   ConsoleRouteRouteChildren,
 )
 
+interface ResearchRouteRouteChildren {
+  ResearchExperimentsRoute: typeof ResearchExperimentsRoute
+  ResearchFindingsRoute: typeof ResearchFindingsRoute
+  ResearchRoadmapRoute: typeof ResearchRoadmapRoute
+  ResearchTimelineRoute: typeof ResearchTimelineRoute
+  ResearchIndexRoute: typeof ResearchIndexRoute
+  ResearchIdIndexRoute: typeof ResearchIdIndexRoute
+  ResearchIdVVersionIndexRoute: typeof ResearchIdVVersionIndexRoute
+}
+
+const ResearchRouteRouteChildren: ResearchRouteRouteChildren = {
+  ResearchExperimentsRoute: ResearchExperimentsRoute,
+  ResearchFindingsRoute: ResearchFindingsRoute,
+  ResearchRoadmapRoute: ResearchRoadmapRoute,
+  ResearchTimelineRoute: ResearchTimelineRoute,
+  ResearchIndexRoute: ResearchIndexRoute,
+  ResearchIdIndexRoute: ResearchIdIndexRoute,
+  ResearchIdVVersionIndexRoute: ResearchIdVVersionIndexRoute,
+}
+
+const ResearchRouteRouteWithChildren = ResearchRouteRoute._addFileChildren(
+  ResearchRouteRouteChildren,
+)
+
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   ConsoleRouteRoute: ConsoleRouteRouteWithChildren,
+  ResearchRouteRoute: ResearchRouteRouteWithChildren,
   FoundationRoute: FoundationRoute,
   WorkspaceRoute: WorkspaceRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
   ._addFileTypes<FileRouteTypes>()
-
-import type { getRouter } from './router.tsx'
-import type { createStart } from '@tanstack/react-start'
-declare module '@tanstack/react-start' {
-  interface Register {
-    ssr: true
-    router: Awaited<ReturnType<typeof getRouter>>
-  }
-}
