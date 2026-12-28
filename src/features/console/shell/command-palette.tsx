@@ -1,5 +1,5 @@
 import { useNavigate } from '@tanstack/react-router';
-import { type RefObject, useRef } from 'react';
+import { type RefObject, useContext, useRef, useState } from 'react';
 import {
   CommandDialog,
   CommandEmpty,
@@ -8,6 +8,7 @@ import {
   CommandItem,
   CommandList,
 } from '#/components/ui/command';
+import { ChatIntentContext, questionLimit } from '#/features/console/chat/chat-intent';
 import type { CaseId } from '#/features/console/data/types';
 import { agencyCommandDestinations, caseTabs, resolveCaseNavTo } from './nav';
 
@@ -22,6 +23,12 @@ export default function CommandPalette({
 }) {
   const navigate = useNavigate();
   const navigating = useRef(false);
+  const chat = useContext(ChatIntentContext);
+  const [query, setQuery] = useState('');
+  const question = query.trim();
+  const exactPage = [...agencyCommandDestinations, ...caseTabs].some(
+    (item) => item.label.toLowerCase() === question.toLowerCase(),
+  );
   const groups = [
     { heading: 'Workspace', prefix: 'workspace', items: agencyCommandDestinations },
     { heading: 'Case pages', prefix: 'case', items: caseTabs },
@@ -31,7 +38,7 @@ export default function CommandPalette({
       open
       onOpenChange={onOpenChange}
       title="Command palette"
-      description="Jump to a workspace page or case page"
+      description="Open a page or draft a question in case chat."
       onCloseAutoFocus={(event) => {
         event.preventDefault();
         if (!navigating.current) trigger.current?.focus();
@@ -40,9 +47,11 @@ export default function CommandPalette({
       <CommandInput
         aria-label="Find a destination"
         placeholder="Ask the case, or jump to a page…"
+        value={query}
+        onValueChange={setQuery}
+        maxLength={questionLimit}
       />
       <CommandList>
-        <CommandEmpty>No matching commands.</CommandEmpty>
         {groups.map(({ heading, prefix, items }) => (
           <CommandGroup key={prefix} heading={heading}>
             {items.map((item) => (
@@ -61,6 +70,25 @@ export default function CommandPalette({
             ))}
           </CommandGroup>
         ))}
+        {question && chat && !exactPage ? (
+          <CommandGroup heading="Assistant" forceMount>
+            <CommandItem
+              value="draft case question"
+              forceMount
+              onSelect={() => {
+                chat.setIntent({ caseId, question });
+                const to = `/console/cases/${caseId}/chat`;
+                navigating.current = to !== window.location.pathname;
+                void navigate({ to: '/console/cases/$caseId/chat', params: { caseId } });
+                onOpenChange(false);
+              }}
+            >
+              Draft in case chat
+            </CommandItem>
+          </CommandGroup>
+        ) : (
+          <CommandEmpty>No matching commands.</CommandEmpty>
+        )}
       </CommandList>
     </CommandDialog>
   );

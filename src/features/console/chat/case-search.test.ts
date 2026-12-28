@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_CASE_ID, getOverview } from '#/features/console/data';
+import { DEFAULT_CASE_ID } from '#/features/console/data/case-id';
+import { getOverview } from '#/features/console/data/getters';
 import { caseSources, searchCase } from './case-search';
 
 const sources = caseSources(DEFAULT_CASE_ID);

@@ -18,6 +18,7 @@ import { Route as ConsoleIndexRouteImport } from './routes/console/index'
 import { Route as ConsoleScreenRouteImport } from './routes/console/$screen'
 import { Route as ConsoleWorkspaceRouteRouteImport } from './routes/console/_workspace/route'
 import { Route as ResearchIndexRouteImport } from './routes/research/index'
+import { Route as ResearchCatalogDotjsonRouteImport } from './routes/research/catalog[.]json'
 import { Route as ResearchExperimentsRouteImport } from './routes/research/experiments'
 import { Route as ResearchFindingsRouteImport } from './routes/research/findings'
 import { Route as ResearchRoadmapRouteImport } from './routes/research/roadmap'
@@ -52,6 +53,7 @@ import { Route as ConsoleWorkspaceMediaPhotoCanvasRouteImport } from './routes/c
 import { Route as ConsoleWorkspaceMediaVideoReviewRouteImport } from './routes/console/_workspace/media/video-review'
 import { Route as ConsoleCasesCaseIdAnalysisRouteImport } from './routes/console/cases/$caseId/analysis'
 import { Route as ConsoleCasesCaseIdApprovalsRouteImport } from './routes/console/cases/$caseId/approvals'
+import { Route as ConsoleCasesCaseIdChatRouteImport } from './routes/console/cases/$caseId/chat'
 import { Route as ConsoleCasesCaseIdClosureRouteImport } from './routes/console/cases/$caseId/closure'
 import { Route as ConsoleCasesCaseIdDigitalRouteImport } from './routes/console/cases/$caseId/digital'
 import { Route as ConsoleCasesCaseIdDiscoveryRouteImport } from './routes/console/cases/$caseId/discovery'
@@ -67,6 +69,7 @@ import { Route as ConsoleCasesCaseIdSceneRouteImport } from './routes/console/ca
 import { Route as ConsoleCasesCaseIdTimelineRouteImport } from './routes/console/cases/$caseId/timeline'
 import { Route as ConsoleCasesCaseIdPeoplePersonIdRouteImport } from './routes/console/cases/$caseId/people.$personId'
 import { Route as ResearchIdVVersionIndexRouteImport } from './routes/research/$id/v/$version/index'
+import { Route as ResearchIdVVersionManifestDotjsonRouteImport } from './routes/research/$id/v/$version/manifest[.]json'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -110,6 +113,11 @@ const ConsoleWorkspaceRouteRoute = ConsoleWorkspaceRouteRouteImport.update({
 const ResearchIndexRoute = ResearchIndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => ResearchRouteRoute,
+} as any)
+const ResearchCatalogDotjsonRoute = ResearchCatalogDotjsonRouteImport.update({
+  id: '/catalog.json',
+  path: '/catalog.json',
   getParentRoute: () => ResearchRouteRoute,
 } as any)
 const ResearchExperimentsRoute = ResearchExperimentsRouteImport.update({
@@ -300,6 +308,11 @@ const ConsoleCasesCaseIdApprovalsRoute =
     path: '/approvals',
     getParentRoute: () => ConsoleCasesCaseIdRouteRoute,
   } as any)
+const ConsoleCasesCaseIdChatRoute = ConsoleCasesCaseIdChatRouteImport.update({
+  id: '/chat',
+  path: '/chat',
+  getParentRoute: () => ConsoleCasesCaseIdRouteRoute,
+} as any)
 const ConsoleCasesCaseIdClosureRoute =
   ConsoleCasesCaseIdClosureRouteImport.update({
     id: '/closure',
@@ -385,6 +398,12 @@ const ResearchIdVVersionIndexRoute = ResearchIdVVersionIndexRouteImport.update({
   path: '/$id/v/$version/',
   getParentRoute: () => ResearchRouteRoute,
 } as any)
+const ResearchIdVVersionManifestDotjsonRoute =
+  ResearchIdVVersionManifestDotjsonRouteImport.update({
+    id: '/$id/v/$version/manifest.json',
+    path: '/$id/v/$version/manifest.json',
+    getParentRoute: () => ResearchRouteRoute,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -393,6 +412,7 @@ export interface FileRoutesByFullPath {
   '/foundation': typeof FoundationRoute
   '/workspace': typeof WorkspaceRoute
   '/console/$screen': typeof ConsoleScreenRoute
+  '/research/catalog.json': typeof ResearchCatalogDotjsonRoute
   '/research/experiments': typeof ResearchExperimentsRoute
   '/research/findings': typeof ResearchFindingsRoute
   '/research/roadmap': typeof ResearchRoadmapRoute
@@ -429,6 +449,7 @@ export interface FileRoutesByFullPath {
   '/console/media/video-review': typeof ConsoleWorkspaceMediaVideoReviewRoute
   '/console/cases/$caseId/analysis': typeof ConsoleCasesCaseIdAnalysisRoute
   '/console/cases/$caseId/approvals': typeof ConsoleCasesCaseIdApprovalsRoute
+  '/console/cases/$caseId/chat': typeof ConsoleCasesCaseIdChatRoute
   '/console/cases/$caseId/closure': typeof ConsoleCasesCaseIdClosureRoute
   '/console/cases/$caseId/digital': typeof ConsoleCasesCaseIdDigitalRoute
   '/console/cases/$caseId/discovery': typeof ConsoleCasesCaseIdDiscoveryRoute
@@ -443,6 +464,7 @@ export interface FileRoutesByFullPath {
   '/console/cases/$caseId/scene': typeof ConsoleCasesCaseIdSceneRoute
   '/console/cases/$caseId/timeline': typeof ConsoleCasesCaseIdTimelineRoute
   '/console/cases/$caseId/people/$personId': typeof ConsoleCasesCaseIdPeoplePersonIdRoute
+  '/research/$id/v/$version/manifest.json': typeof ResearchIdVVersionManifestDotjsonRoute
   '/research/$id/v/$version/': typeof ResearchIdVVersionIndexRoute
 }
 export interface FileRoutesByTo {
@@ -451,6 +473,7 @@ export interface FileRoutesByTo {
   '/workspace': typeof WorkspaceRoute
   '/console': typeof ConsoleIndexRoute
   '/console/$screen': typeof ConsoleScreenRoute
+  '/research/catalog.json': typeof ResearchCatalogDotjsonRoute
   '/research/experiments': typeof ResearchExperimentsRoute
   '/research/findings': typeof ResearchFindingsRoute
   '/research/roadmap': typeof ResearchRoadmapRoute
@@ -486,6 +509,7 @@ export interface FileRoutesByTo {
   '/console/media/video-review': typeof ConsoleWorkspaceMediaVideoReviewRoute
   '/console/cases/$caseId/analysis': typeof ConsoleCasesCaseIdAnalysisRoute
   '/console/cases/$caseId/approvals': typeof ConsoleCasesCaseIdApprovalsRoute
+  '/console/cases/$caseId/chat': typeof ConsoleCasesCaseIdChatRoute
   '/console/cases/$caseId/closure': typeof ConsoleCasesCaseIdClosureRoute
   '/console/cases/$caseId/digital': typeof ConsoleCasesCaseIdDigitalRoute
   '/console/cases/$caseId/discovery': typeof ConsoleCasesCaseIdDiscoveryRoute
@@ -500,6 +524,7 @@ export interface FileRoutesByTo {
   '/console/cases/$caseId/scene': typeof ConsoleCasesCaseIdSceneRoute
   '/console/cases/$caseId/timeline': typeof ConsoleCasesCaseIdTimelineRoute
   '/console/cases/$caseId/people/$personId': typeof ConsoleCasesCaseIdPeoplePersonIdRoute
+  '/research/$id/v/$version/manifest.json': typeof ResearchIdVVersionManifestDotjsonRoute
   '/research/$id/v/$version': typeof ResearchIdVVersionIndexRoute
 }
 export interface FileRoutesById {
@@ -511,6 +536,7 @@ export interface FileRoutesById {
   '/workspace': typeof WorkspaceRoute
   '/console/_workspace': typeof ConsoleWorkspaceRouteRouteWithChildren
   '/console/$screen': typeof ConsoleScreenRoute
+  '/research/catalog.json': typeof ResearchCatalogDotjsonRoute
   '/research/experiments': typeof ResearchExperimentsRoute
   '/research/findings': typeof ResearchFindingsRoute
   '/research/roadmap': typeof ResearchRoadmapRoute
@@ -547,6 +573,7 @@ export interface FileRoutesById {
   '/console/_workspace/media/video-review': typeof ConsoleWorkspaceMediaVideoReviewRoute
   '/console/cases/$caseId/analysis': typeof ConsoleCasesCaseIdAnalysisRoute
   '/console/cases/$caseId/approvals': typeof ConsoleCasesCaseIdApprovalsRoute
+  '/console/cases/$caseId/chat': typeof ConsoleCasesCaseIdChatRoute
   '/console/cases/$caseId/closure': typeof ConsoleCasesCaseIdClosureRoute
   '/console/cases/$caseId/digital': typeof ConsoleCasesCaseIdDigitalRoute
   '/console/cases/$caseId/discovery': typeof ConsoleCasesCaseIdDiscoveryRoute
@@ -561,6 +588,7 @@ export interface FileRoutesById {
   '/console/cases/$caseId/scene': typeof ConsoleCasesCaseIdSceneRoute
   '/console/cases/$caseId/timeline': typeof ConsoleCasesCaseIdTimelineRoute
   '/console/cases/$caseId/people/$personId': typeof ConsoleCasesCaseIdPeoplePersonIdRoute
+  '/research/$id/v/$version/manifest.json': typeof ResearchIdVVersionManifestDotjsonRoute
   '/research/$id/v/$version/': typeof ResearchIdVVersionIndexRoute
 }
 export interface FileRouteTypes {
@@ -572,6 +600,7 @@ export interface FileRouteTypes {
     | '/foundation'
     | '/workspace'
     | '/console/$screen'
+    | '/research/catalog.json'
     | '/research/experiments'
     | '/research/findings'
     | '/research/roadmap'
@@ -608,6 +637,7 @@ export interface FileRouteTypes {
     | '/console/media/video-review'
     | '/console/cases/$caseId/analysis'
     | '/console/cases/$caseId/approvals'
+    | '/console/cases/$caseId/chat'
     | '/console/cases/$caseId/closure'
     | '/console/cases/$caseId/digital'
     | '/console/cases/$caseId/discovery'
@@ -622,6 +652,7 @@ export interface FileRouteTypes {
     | '/console/cases/$caseId/scene'
     | '/console/cases/$caseId/timeline'
     | '/console/cases/$caseId/people/$personId'
+    | '/research/$id/v/$version/manifest.json'
     | '/research/$id/v/$version/'
   fileRoutesByTo: FileRoutesByTo
   to:
@@ -630,6 +661,7 @@ export interface FileRouteTypes {
     | '/workspace'
     | '/console'
     | '/console/$screen'
+    | '/research/catalog.json'
     | '/research/experiments'
     | '/research/findings'
     | '/research/roadmap'
@@ -665,6 +697,7 @@ export interface FileRouteTypes {
     | '/console/media/video-review'
     | '/console/cases/$caseId/analysis'
     | '/console/cases/$caseId/approvals'
+    | '/console/cases/$caseId/chat'
     | '/console/cases/$caseId/closure'
     | '/console/cases/$caseId/digital'
     | '/console/cases/$caseId/discovery'
@@ -679,6 +712,7 @@ export interface FileRouteTypes {
     | '/console/cases/$caseId/scene'
     | '/console/cases/$caseId/timeline'
     | '/console/cases/$caseId/people/$personId'
+    | '/research/$id/v/$version/manifest.json'
     | '/research/$id/v/$version'
   id:
     | '__root__'
@@ -689,6 +723,7 @@ export interface FileRouteTypes {
     | '/workspace'
     | '/console/_workspace'
     | '/console/$screen'
+    | '/research/catalog.json'
     | '/research/experiments'
     | '/research/findings'
     | '/research/roadmap'
@@ -725,6 +760,7 @@ export interface FileRouteTypes {
     | '/console/_workspace/media/video-review'
     | '/console/cases/$caseId/analysis'
     | '/console/cases/$caseId/approvals'
+    | '/console/cases/$caseId/chat'
     | '/console/cases/$caseId/closure'
     | '/console/cases/$caseId/digital'
     | '/console/cases/$caseId/discovery'
@@ -739,6 +775,7 @@ export interface FileRouteTypes {
     | '/console/cases/$caseId/scene'
     | '/console/cases/$caseId/timeline'
     | '/console/cases/$caseId/people/$personId'
+    | '/research/$id/v/$version/manifest.json'
     | '/research/$id/v/$version/'
   fileRoutesById: FileRoutesById
 }
@@ -813,6 +850,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/research/'
       preLoaderRoute: typeof ResearchIndexRouteImport
+      parentRoute: typeof ResearchRouteRoute
+    }
+    '/research/catalog.json': {
+      id: '/research/catalog.json'
+      path: '/catalog.json'
+      fullPath: '/research/catalog.json'
+      preLoaderRoute: typeof ResearchCatalogDotjsonRouteImport
       parentRoute: typeof ResearchRouteRoute
     }
     '/research/experiments': {
@@ -1053,6 +1097,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ConsoleCasesCaseIdApprovalsRouteImport
       parentRoute: typeof ConsoleCasesCaseIdRouteRoute
     }
+    '/console/cases/$caseId/chat': {
+      id: '/console/cases/$caseId/chat'
+      path: '/chat'
+      fullPath: '/console/cases/$caseId/chat'
+      preLoaderRoute: typeof ConsoleCasesCaseIdChatRouteImport
+      parentRoute: typeof ConsoleCasesCaseIdRouteRoute
+    }
     '/console/cases/$caseId/closure': {
       id: '/console/cases/$caseId/closure'
       path: '/closure'
@@ -1158,6 +1209,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ResearchIdVVersionIndexRouteImport
       parentRoute: typeof ResearchRouteRoute
     }
+    '/research/$id/v/$version/manifest.json': {
+      id: '/research/$id/v/$version/manifest.json'
+      path: '/$id/v/$version/manifest.json'
+      fullPath: '/research/$id/v/$version/manifest.json'
+      preLoaderRoute: typeof ResearchIdVVersionManifestDotjsonRouteImport
+      parentRoute: typeof ResearchRouteRoute
+    }
   }
 }
 
@@ -1240,6 +1298,7 @@ const ConsoleCasesCaseIdPeopleRouteWithChildren =
 interface ConsoleCasesCaseIdRouteRouteChildren {
   ConsoleCasesCaseIdAnalysisRoute: typeof ConsoleCasesCaseIdAnalysisRoute
   ConsoleCasesCaseIdApprovalsRoute: typeof ConsoleCasesCaseIdApprovalsRoute
+  ConsoleCasesCaseIdChatRoute: typeof ConsoleCasesCaseIdChatRoute
   ConsoleCasesCaseIdClosureRoute: typeof ConsoleCasesCaseIdClosureRoute
   ConsoleCasesCaseIdDigitalRoute: typeof ConsoleCasesCaseIdDigitalRoute
   ConsoleCasesCaseIdDiscoveryRoute: typeof ConsoleCasesCaseIdDiscoveryRoute
@@ -1259,6 +1318,7 @@ const ConsoleCasesCaseIdRouteRouteChildren: ConsoleCasesCaseIdRouteRouteChildren
   {
     ConsoleCasesCaseIdAnalysisRoute: ConsoleCasesCaseIdAnalysisRoute,
     ConsoleCasesCaseIdApprovalsRoute: ConsoleCasesCaseIdApprovalsRoute,
+    ConsoleCasesCaseIdChatRoute: ConsoleCasesCaseIdChatRoute,
     ConsoleCasesCaseIdClosureRoute: ConsoleCasesCaseIdClosureRoute,
     ConsoleCasesCaseIdDigitalRoute: ConsoleCasesCaseIdDigitalRoute,
     ConsoleCasesCaseIdDiscoveryRoute: ConsoleCasesCaseIdDiscoveryRoute,
@@ -1302,22 +1362,27 @@ const ConsoleRouteRouteWithChildren = ConsoleRouteRoute._addFileChildren(
 )
 
 interface ResearchRouteRouteChildren {
+  ResearchCatalogDotjsonRoute: typeof ResearchCatalogDotjsonRoute
   ResearchExperimentsRoute: typeof ResearchExperimentsRoute
   ResearchFindingsRoute: typeof ResearchFindingsRoute
   ResearchRoadmapRoute: typeof ResearchRoadmapRoute
   ResearchTimelineRoute: typeof ResearchTimelineRoute
   ResearchIndexRoute: typeof ResearchIndexRoute
   ResearchIdIndexRoute: typeof ResearchIdIndexRoute
+  ResearchIdVVersionManifestDotjsonRoute: typeof ResearchIdVVersionManifestDotjsonRoute
   ResearchIdVVersionIndexRoute: typeof ResearchIdVVersionIndexRoute
 }
 
 const ResearchRouteRouteChildren: ResearchRouteRouteChildren = {
+  ResearchCatalogDotjsonRoute: ResearchCatalogDotjsonRoute,
   ResearchExperimentsRoute: ResearchExperimentsRoute,
   ResearchFindingsRoute: ResearchFindingsRoute,
   ResearchRoadmapRoute: ResearchRoadmapRoute,
   ResearchTimelineRoute: ResearchTimelineRoute,
   ResearchIndexRoute: ResearchIndexRoute,
   ResearchIdIndexRoute: ResearchIdIndexRoute,
+  ResearchIdVVersionManifestDotjsonRoute:
+    ResearchIdVVersionManifestDotjsonRoute,
   ResearchIdVVersionIndexRoute: ResearchIdVVersionIndexRoute,
 }
 

@@ -2,12 +2,13 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import type * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getCase } from '#/features/console/data';
+import { getCase } from '#/features/console/data/getters';
 import { ConsoleToastProvider } from '#/features/console/ui/console-toast';
 import { ChatPage } from './chat-page';
 import { emptyThread } from './threads';
 
 vi.mock('@tanstack/react-router', () => ({
+  useHydrated: () => true,
   Link: ({ to, children }: { to: string; children: React.ReactNode }) => (
     <a href={to}>{children}</a>
   ),

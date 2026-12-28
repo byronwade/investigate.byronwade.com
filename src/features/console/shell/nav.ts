@@ -2,6 +2,7 @@ import type { Icon } from '@phosphor-icons/react';
 import { Books } from '@phosphor-icons/react/dist/csr/Books';
 import { Buildings } from '@phosphor-icons/react/dist/csr/Buildings';
 import { ChartBar } from '@phosphor-icons/react/dist/csr/ChartBar';
+import { ChatsTeardrop } from '@phosphor-icons/react/dist/csr/ChatsTeardrop';
 import { Clock } from '@phosphor-icons/react/dist/csr/Clock';
 import { DownloadSimple } from '@phosphor-icons/react/dist/csr/DownloadSimple';
 import { Flask } from '@phosphor-icons/react/dist/csr/Flask';
@@ -39,12 +40,19 @@ export type CaseNavGroup = {
 };
 
 /** Case tabs — destinations under `/console/cases/$caseId/...`. */
+const chatDestination: CaseNavItem = {
+  to: '/console/cases/$caseId/chat',
+  label: 'Case chat',
+  icon: ChatsTeardrop,
+};
+
 export const caseTabs: CaseNavItem[] = [
   {
     to: '/console/cases/$caseId/overview',
     label: 'Overview',
     icon: SquaresFour,
   },
+  chatDestination,
   {
     to: '/console/cases/$caseId/timeline',
     label: 'Timeline',
@@ -235,6 +243,7 @@ export const sidebarGroups: CaseNavGroup[] = [
         label: 'This case',
         icon: Folder,
       },
+      chatDestination,
       {
         to: '/console/cases',
         label: 'All cases',

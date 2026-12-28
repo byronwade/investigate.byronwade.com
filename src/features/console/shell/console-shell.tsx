@@ -2,6 +2,7 @@ import { type ReactNode, Suspense, useRef, useState } from 'react';
 import { DEFAULT_CASE_ID } from '#/features/console/data/case-id';
 import type { CaseRecord } from '#/features/console/data/types';
 import { ConsoleToastProvider } from '#/features/console/ui/console-toast';
+import { cn } from '#/lib/utils';
 import { CaseTabs } from './case-tabs';
 import { ClassificationStrip } from './classification-strip';
 import { lazyControl } from './lazy-control';
@@ -32,7 +33,7 @@ function ShellLayout(props: ShellProps) {
   const caseId = record?.id ?? DEFAULT_CASE_ID;
 
   return (
-    <div className="console-frame">
+    <div className={cn('console-frame', variant === 'case' && 'console-case-shell')}>
       <ClassificationStrip />
       <TopBar
         {...(props.variant === 'case' ? { caseRecord: props.caseRecord } : { crumb: props.crumb })}

@@ -60,9 +60,17 @@ describe('CaseShell', () => {
 
     const peopleTab = within(caseNav).getByRole('link', { name: /^People$/i });
     expect(peopleTab).not.toHaveAttribute('aria-current');
+    expect(within(caseNav).getByRole('link', { name: 'Case chat' })).toHaveAttribute(
+      'href',
+      '/console/cases/northridge/chat',
+    );
 
     const dialog = await openMobileNav();
     const thisCaseNav = within(dialog).getByRole('link', { name: /^This case$/i });
+    expect(within(dialog).getByRole('link', { name: 'Case chat' })).toHaveAttribute(
+      'href',
+      '/console/cases/northridge/chat',
+    );
     expect(thisCaseNav).toHaveAttribute('aria-current', 'page');
     expect(thisCaseNav).toHaveClass('console-destination');
     expect(thisCaseNav).toHaveAttribute('href', '/console/cases/northridge/overview');

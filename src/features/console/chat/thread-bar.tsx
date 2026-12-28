@@ -1,7 +1,9 @@
+import { ArrowBendUpLeft } from '@phosphor-icons/react/dist/csr/ArrowBendUpLeft';
 import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
 import { Clock } from '@phosphor-icons/react/dist/csr/Clock';
+import { PencilSimple } from '@phosphor-icons/react/dist/csr/PencilSimple';
 import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
-import { CornerUpLeft, Pencil, Trash2 } from 'lucide-react';
+import { Trash } from '@phosphor-icons/react/dist/csr/Trash';
 import { useState } from 'react';
 import { Button } from '#/components/ui/button';
 import {
@@ -104,10 +106,10 @@ export function ThreadBar({ chat, focus }: { chat: Chat; focus: () => void }) {
                 {thread.id === active.id && (
                   <>
                     <ChatAction label="Rename thread" onClick={() => setEditing('rename')}>
-                      <Pencil aria-hidden="true" />
+                      <PencilSimple aria-hidden="true" />
                     </ChatAction>
                     <ChatAction label="Delete thread" onClick={() => setEditing('delete')}>
-                      <Trash2 aria-hidden="true" />
+                      <Trash aria-hidden="true" />
                     </ChatAction>
                   </>
                 )}
@@ -189,7 +191,7 @@ export function ThreadBar({ chat, focus }: { chat: Chat; focus: () => void }) {
             focus();
           }}
         >
-          <CornerUpLeft aria-hidden="true" />
+          <ArrowBendUpLeft aria-hidden="true" />
         </ChatAction>
       )}
       <Button

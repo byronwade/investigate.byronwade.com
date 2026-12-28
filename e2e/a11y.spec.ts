@@ -62,3 +62,18 @@ test('research findings has no serious or critical axe violations', async ({ pag
   await page.goto('/research/findings');
   await checkPage(page);
 });
+
+test('case chat, search results and the source inspector are accessible', async ({ page }) => {
+  await page.goto('/console/cases/northridge/chat');
+  const field = page.getByRole('textbox', { name: 'Ask the case' });
+  await expect(field).toBeEnabled();
+  await checkPage(page);
+  await field.fill('Invoice 8812');
+  await field.press('Enter');
+  const citation = page.getByRole('button', { name: /Inspect DE-1183/ });
+  await expect(citation).toBeVisible();
+  await checkPage(page);
+  await citation.click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await checkPage(page);
+});

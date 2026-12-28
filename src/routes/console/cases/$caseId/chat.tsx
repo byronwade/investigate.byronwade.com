@@ -1,6 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { ChatPage } from '#/features/console/chat/chat-page';
-import { getCase } from '#/features/console/data';
+import { getCase } from '#/features/console/data/getters';
 import chatCss from '#/features/console/styles/chat.css?url';
 
 export const Route = createFileRoute('/console/cases/$caseId/chat')({

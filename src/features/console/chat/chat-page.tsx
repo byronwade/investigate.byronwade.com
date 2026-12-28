@@ -1,10 +1,11 @@
+import { ArrowDown } from '@phosphor-icons/react/dist/csr/ArrowDown';
+import { ArrowUpRight } from '@phosphor-icons/react/dist/csr/ArrowUpRight';
 import { Clock } from '@phosphor-icons/react/dist/csr/Clock';
 import { Package } from '@phosphor-icons/react/dist/csr/Package';
 import { Sparkle } from '@phosphor-icons/react/dist/csr/Sparkle';
 import { Users } from '@phosphor-icons/react/dist/csr/Users';
-import { ArrowDown, ArrowUpRight } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { CaseRecord } from '#/features/console/data';
+import type { CaseRecord } from '#/features/console/data/types';
 import { shortCaseTitle } from '#/features/console/shell/nav';
 import { ChatAction } from './chat-action';
 import { questionLimit } from './chat-intent';

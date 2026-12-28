@@ -1,7 +1,11 @@
+import { ArrowUp } from '@phosphor-icons/react/dist/csr/ArrowUp';
+import { At } from '@phosphor-icons/react/dist/csr/At';
 import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
+import { LineSegment } from '@phosphor-icons/react/dist/csr/LineSegment';
 import { MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
 import { Sparkle } from '@phosphor-icons/react/dist/csr/Sparkle';
-import { ArrowUp, AtSign, Slash, Square, X } from 'lucide-react';
+import { Stop } from '@phosphor-icons/react/dist/csr/Stop';
+import { X } from '@phosphor-icons/react/dist/csr/X';
 import { type KeyboardEvent, type RefObject, useEffect, useId, useRef, useState } from 'react';
 import { Button } from '#/components/ui/button';
 import {
@@ -211,14 +215,14 @@ export function Composer({
           disabled={!!running || !chat.ready}
           onClick={() => openPicker('@')}
         >
-          <AtSign aria-hidden="true" />
+          <At aria-hidden="true" />
         </ChatAction>
         <ChatAction
           label="Quick prompts"
           disabled={!!running || !chat.ready}
           onClick={() => openPicker('/')}
         >
-          <Slash aria-hidden="true" />
+          <LineSegment aria-hidden="true" />
         </ChatAction>
         <div className="flex-1" />
         <DropdownMenu>
@@ -300,7 +304,7 @@ export function Composer({
         </Dialog>
         {running ? (
           <ChatAction className="chat-send" label="Stop drafting" onClick={chat.stop}>
-            <Square fill="currentColor" aria-hidden="true" />
+            <Stop weight="fill" aria-hidden="true" />
           </ChatAction>
         ) : (
           <ChatAction

@@ -1,5 +1,10 @@
+import { ArrowBendUpLeft } from '@phosphor-icons/react/dist/csr/ArrowBendUpLeft';
+import { ArrowCounterClockwise } from '@phosphor-icons/react/dist/csr/ArrowCounterClockwise';
+import { CaretLeft } from '@phosphor-icons/react/dist/csr/CaretLeft';
+import { CaretRight } from '@phosphor-icons/react/dist/csr/CaretRight';
+import { Copy } from '@phosphor-icons/react/dist/csr/Copy';
+import { GitBranch } from '@phosphor-icons/react/dist/csr/GitBranch';
 import { Sparkle } from '@phosphor-icons/react/dist/csr/Sparkle';
-import { ChevronLeft, ChevronRight, Copy, GitBranch, Reply, RotateCcw } from 'lucide-react';
 import { memo, type ReactNode, useRef } from 'react';
 import { Button } from '#/components/ui/button';
 import {
@@ -62,7 +67,7 @@ function Citation({
                 {detail}
               </span>
               <span>{source.text}</span>
-              <ChevronRight aria-hidden="true" />
+              <CaretRight aria-hidden="true" />
             </>
           ) : inline ? (
             `[${number}]`
@@ -210,7 +215,7 @@ export const Exchange = memo(function Exchange({
                 disabled={busy || !versions.previous}
                 onClick={() => versions.previous && openVersion?.(versions.previous, index)}
               >
-                <ChevronLeft aria-hidden="true" />
+                <CaretLeft aria-hidden="true" />
               </ChatAction>
               <span>{versions.label}</span>
               <ChatAction
@@ -218,7 +223,7 @@ export const Exchange = memo(function Exchange({
                 disabled={busy || !versions.next}
                 onClick={() => versions.next && openVersion?.(versions.next, index)}
               >
-                <ChevronRight aria-hidden="true" />
+                <CaretRight aria-hidden="true" />
               </ChatAction>
             </div>
           )}
@@ -306,7 +311,7 @@ export const Exchange = memo(function Exchange({
                 disabled={busy}
                 onClick={() => followUp(answer.ids)}
               >
-                <Reply aria-hidden="true" />
+                <ArrowBendUpLeft aria-hidden="true" />
               </ChatAction>
             )}
             {(device || failure) && (
@@ -319,7 +324,7 @@ export const Exchange = memo(function Exchange({
                   focus();
                 }}
               >
-                <RotateCcw aria-hidden="true" />
+                <ArrowCounterClockwise aria-hidden="true" />
               </ChatAction>
             )}
             {failure && (

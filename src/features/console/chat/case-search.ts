@@ -4,7 +4,7 @@ import {
   listLeads,
   listPeople,
   listTimeline,
-} from '#/features/console/data';
+} from '#/features/console/data/getters';
 
 export type CaseSource = {
   id: string;
