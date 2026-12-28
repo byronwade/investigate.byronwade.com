@@ -13,6 +13,7 @@ import type {
   ChatMessageDto,
   ConversationRecordDto,
   EvidenceItemDto,
+  HumanReviewInputDto,
   ProgressEventDto,
   SearchHitDto,
   SensitivityLevel,
@@ -369,6 +370,14 @@ export function WorkspaceShell(): React.JSX.Element {
     await handleOpenEvidenceArtifact(hit.evidenceId);
   };
 
+  const handleRecordHumanReview = async (input: HumanReviewInputDto) => {
+    const finding = await desktopBridge.recordHumanReview(input);
+    const aud = await desktopBridge.listAuditRecords(input.caseId, 100);
+    setAudit(aud);
+    showStatus(`Recorded human review finding (${finding.epistemicStatus})`);
+    return finding;
+  };
+
   const sidebarNode = (
     <WorkspaceSidebar
       activeSection={section}
@@ -485,6 +494,7 @@ export function WorkspaceShell(): React.JSX.Element {
                 onOpenEvidenceCitation={(id) => {
                   void handleOpenEvidenceArtifact(id);
                 }}
+                onRecordHumanReview={handleRecordHumanReview}
               />
             ) : (
               <SectionsPanel

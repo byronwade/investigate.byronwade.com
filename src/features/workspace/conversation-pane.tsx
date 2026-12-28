@@ -20,6 +20,9 @@ import {
   type ChatMessageDto,
   type EvidenceItemDto,
   epistemicLabel,
+  type FindingRecordDto,
+  type HumanReviewInputDto,
+  type HumanReviewStatus,
   type ProgressEventDto,
 } from '#/lib/shared/harness-types';
 
@@ -43,6 +46,7 @@ export function ConversationPane({
   onSend,
   onCancel,
   onOpenEvidenceCitation,
+  onRecordHumanReview,
 }: {
   activeCase: CaseRecordDto | undefined;
   messages: ChatMessageDto[];
@@ -55,13 +59,17 @@ export function ConversationPane({
   onSend: (prompt: string) => Promise<void>;
   onCancel: () => void;
   onOpenEvidenceCitation: (evidenceId: string) => void;
+  onRecordHumanReview?: (input: HumanReviewInputDto) => Promise<FindingRecordDto | undefined>;
 }): React.JSX.Element {
   const [draft, setDraft] = useState('');
   const [viewedByMsg, setViewedByMsg] = useState<Record<string, string[]>>({});
   const [openReviewMsgId, setOpenReviewMsgId] = useState<string | null>(null);
   const [rationalesByMsg, setRationalesByMsg] = useState<Record<string, string>>({});
+  const [statusByMsg, setStatusByMsg] = useState<Record<string, HumanReviewStatus>>({});
+  const [submittingMsgId, setSubmittingMsgId] = useState<string | null>(null);
+  const [errorByMsg, setErrorByMsg] = useState<Record<string, string | null>>({});
   const [submittedByMsg, setSubmittedByMsg] = useState<
-    Record<string, { at: string; citationCount: number }>
+    Record<string, { at: string; citationCount: number; epistemicStatus: HumanReviewStatus }>
   >({});
 
   function markCitationViewed(msgId: string, citationId: string) {
@@ -114,6 +122,9 @@ export function ConversationPane({
             const viewedSet = new Set(viewedForMsg);
             const isReviewOpen = openReviewMsgId === msg.id;
             const rationale = rationalesByMsg[msg.id] ?? '';
+            const selectedStatus: HumanReviewStatus = statusByMsg[msg.id] ?? 'verified';
+            const reviewError = errorByMsg[msg.id] ?? null;
+            const isSubmitting = submittingMsgId === msg.id;
             const submitted = submittedByMsg[msg.id];
             const reviewGate = !isUser
               ? evaluateCognitiveForcingGate(
@@ -249,7 +260,8 @@ export function ConversationPane({
                       >
                         <CheckCircle aria-hidden="true" weight="duotone" className="size-3.5" />
                         <span>
-                          Human review recorded ({submitted.citationCount} citation
+                          Human review recorded ({epistemicLabel(submitted.epistemicStatus)} ·{' '}
+                          {submitted.citationCount} citation
                           {submitted.citationCount === 1 ? '' : 's'} inspected · {submitted.at}).
                         </span>
                       </p>
@@ -321,6 +333,37 @@ export function ConversationPane({
                           />
                         </div>
 
+                        <div className="space-y-1.5">
+                          <label
+                            htmlFor={`review-status-${msg.id}`}
+                            className="block text-[12px] font-medium text-[var(--console-ink)]"
+                          >
+                            Adjudication status
+                          </label>
+                          <select
+                            id={`review-status-${msg.id}`}
+                            value={selectedStatus}
+                            onChange={(e) =>
+                              setStatusByMsg((prev) => ({
+                                ...prev,
+                                [msg.id]: e.target.value as HumanReviewStatus,
+                              }))
+                            }
+                            className="console-field h-8 w-full rounded-md border border-[var(--console-hairline)] bg-[var(--console-ground)] px-2 text-[12px] text-[var(--console-ink)] sm:w-52"
+                          >
+                            <option value="verified">Verified</option>
+                            <option value="corroborated">Corroborated</option>
+                            <option value="conflicting">Conflicting</option>
+                            <option value="unknown">Unknown</option>
+                          </select>
+                        </div>
+
+                        {reviewError ? (
+                          <p role="alert" className="text-[12px] text-[var(--console-danger)]">
+                            {reviewError}
+                          </p>
+                        ) : null}
+
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <span className="console-meta">
                             {reviewGate.canSubmitDecision
@@ -331,21 +374,49 @@ export function ConversationPane({
                             type="button"
                             size="sm"
                             className="console-action"
-                            disabled={!reviewGate.canSubmitDecision}
+                            disabled={!reviewGate.canSubmitDecision || isSubmitting}
                             onClick={() => {
-                              setSubmittedByMsg((prev) => ({
-                                ...prev,
-                                [msg.id]: {
-                                  at: new Date().toLocaleTimeString([], {
-                                    hour: '2-digit',
-                                    minute: '2-digit',
-                                  }),
-                                  citationCount: msg.citations.length,
-                                },
-                              }));
+                              void (async () => {
+                                setErrorByMsg((prev) => ({ ...prev, [msg.id]: null }));
+                                if (onRecordHumanReview && activeCase) {
+                                  setSubmittingMsgId(msg.id);
+                                  try {
+                                    await onRecordHumanReview({
+                                      caseId: activeCase.id,
+                                      messageId: msg.id,
+                                      requiredEvidenceIds: msg.citations,
+                                      viewedEvidenceIds: viewedForMsg,
+                                      rationale: rationale.trim(),
+                                      epistemicStatus: selectedStatus,
+                                    });
+                                  } catch (err) {
+                                    setErrorByMsg((prev) => ({
+                                      ...prev,
+                                      [msg.id]:
+                                        err instanceof Error
+                                          ? err.message
+                                          : 'Failed to record human review',
+                                    }));
+                                    return;
+                                  } finally {
+                                    setSubmittingMsgId(null);
+                                  }
+                                }
+                                setSubmittedByMsg((prev) => ({
+                                  ...prev,
+                                  [msg.id]: {
+                                    at: new Date().toLocaleTimeString([], {
+                                      hour: '2-digit',
+                                      minute: '2-digit',
+                                    }),
+                                    citationCount: msg.citations.length,
+                                    epistemicStatus: selectedStatus,
+                                  },
+                                }));
+                              })();
                             }}
                           >
-                            Record human review
+                            {isSubmitting ? 'Recording…' : 'Record human review'}
                           </Button>
                         </div>
                       </div>

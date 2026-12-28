@@ -83,6 +83,36 @@ describe('tauri-bridge', () => {
     const manifest = await desktopBridge.exportCustodyManifest(caseId);
     expect(manifest.syntheticPreview).toBe(true);
 
+    const reviewInput = {
+      caseId,
+      messageId: 'msg-demo-1',
+      requiredEvidenceIds: ['ev-demo-photo-1'],
+      viewedEvidenceIds: ['ev-demo-photo-1'],
+      rationale: 'Verified synthetic manifest identifiers match the preview fixture.',
+      epistemicStatus: 'verified' as const,
+    };
+    await expect(
+      desktopBridge.recordHumanReview({
+        ...reviewInput,
+        viewedEvidenceIds: [],
+      }),
+    ).rejects.toThrow(/24 characters/);
+    const finding = await desktopBridge.recordHumanReview(reviewInput);
+    expect(finding.methodology).toBe('cognitive-forcing-human-review');
+    expect((await desktopBridge.listCaseFindings(caseId)).some((f) => f.id === finding.id)).toBe(
+      true,
+    );
+
+    const jsonld = await desktopBridge.exportCaseUcoJsonLd(caseId);
+    expect(jsonld.syntheticPreview).toBe(true);
+    expect(jsonld['@context']).toBeDefined();
+    expect(Array.isArray(jsonld['@graph'])).toBe(true);
+    expect(
+      (jsonld['@graph'] as Array<Record<string, unknown>>).some(
+        (node) => node['@type'] === 'uco-core:Annotation',
+      ),
+    ).toBe(true);
+
     expect((await desktopBridge.listAuditRecords(caseId, 10)).length).toBeGreaterThanOrEqual(1);
     expect((await desktopBridge.listCustodyEvents(caseId)).length).toBeGreaterThanOrEqual(1);
     expect((await desktopBridge.listEvidence(caseId)).length).toBeGreaterThanOrEqual(1);
@@ -241,6 +271,24 @@ describe('tauri-bridge', () => {
     await desktopBridge.applyImageEnhancement('ev-1', 'enh', DEFAULT_ENHANCEMENT_RECIPE);
     await desktopBridge.verifyCaseIntegrity('case-1');
     await desktopBridge.exportCustodyManifest('case-1');
+    await desktopBridge.exportCaseUcoJsonLd('case-1');
+    expect(invokeMock).toHaveBeenCalledWith('export_case_uco_jsonld', { caseId: 'case-1' });
+    await desktopBridge.recordHumanReview({
+      caseId: 'case-1',
+      messageId: 'msg-1',
+      requiredEvidenceIds: ['ev-1'],
+      viewedEvidenceIds: ['ev-1'],
+      rationale: 'Verified primary evidence bytes match the cited statement.',
+      epistemicStatus: 'conflicting',
+    });
+    expect(invokeMock).toHaveBeenCalledWith(
+      'record_human_review',
+      expect.objectContaining({
+        input: expect.objectContaining({ caseId: 'case-1', epistemicStatus: 'conflicting' }),
+      }),
+    );
+    await desktopBridge.listCaseFindings('case-1');
+    expect(invokeMock).toHaveBeenCalledWith('list_case_findings', { caseId: 'case-1' });
     await desktopBridge.listAuditRecords('case-1', 50);
     await desktopBridge.listCustodyEvents('case-1', 'ev-1');
     await desktopBridge.searchCaseIndex('case-1', 'pier', 10);

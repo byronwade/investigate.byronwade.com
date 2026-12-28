@@ -80,6 +80,7 @@ describe('ConversationPane', () => {
   it('surfaces warning alerts and enforces cognitive-forcing human review gating', async () => {
     const user = userEvent.setup();
     const onOpenEvidenceCitation = vi.fn();
+    const onRecordHumanReview = vi.fn().mockResolvedValue(undefined);
     const evidenceMap = new Map<string, EvidenceItemDto>([
       [ev1.id, ev1],
       [ev2.id, ev2],
@@ -98,6 +99,7 @@ describe('ConversationPane', () => {
         onSend={vi.fn().mockResolvedValue(undefined)}
         onCancel={vi.fn()}
         onOpenEvidenceCitation={onOpenEvidenceCitation}
+        onRecordHumanReview={onRecordHumanReview}
       />,
     );
 
@@ -126,11 +128,20 @@ describe('ConversationPane', () => {
     await user.clear(rationaleInput);
     await user.click(rationaleInput);
     await user.paste('Verified invoice amount and manifest totals match primary scan pixels.');
+    await user.selectOptions(screen.getByLabelText(/Adjudication status/i), 'conflicting');
     expect(submitBtn).toBeEnabled();
 
     await user.click(submitBtn);
+    expect(onRecordHumanReview).toHaveBeenCalledWith({
+      caseId: 'case-1',
+      messageId: 'msg-asst-1',
+      requiredEvidenceIds: ['ev-1', 'ev-2'],
+      viewedEvidenceIds: ['ev-1', 'ev-2'],
+      rationale: 'Verified invoice amount and manifest totals match primary scan pixels.',
+      epistemicStatus: 'conflicting',
+    });
     expect(screen.getByRole('status')).toHaveTextContent(
-      /Human review recorded \(2 citations inspected/i,
+      /Human review recorded \(Conflicting · 2 citations inspected/i,
     );
   });
 });

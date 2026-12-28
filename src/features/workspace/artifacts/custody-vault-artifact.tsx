@@ -79,6 +79,22 @@ export function CustodyVaultArtifact({
     }
   }
 
+  async function exportCaseUco() {
+    try {
+      const bundle = await desktopBridge.exportCaseUcoJsonLd(caseId);
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/ld+json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `case-uco-${caseId}.jsonld`;
+      a.click();
+      URL.revokeObjectURL(url);
+      onStatus('Exported CASE/UCO JSON-LD bundle');
+    } catch (err) {
+      onStatus(err instanceof Error ? err.message : 'CASE/UCO export failed');
+    }
+  }
+
   const allOk =
     report !== null && report.verifiedFiles === report.totalFiles && report.chainVerification.valid;
 
@@ -106,7 +122,17 @@ export function CustodyVaultArtifact({
                 : 'Ready to verify sealed vault'}
             </span>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="console-action gap-1.5"
+              onClick={exportCaseUco}
+            >
+              <DownloadSimple aria-hidden="true" className="size-3.5" />
+              Export CASE/UCO
+            </Button>
             <Button
               type="button"
               variant="outline"

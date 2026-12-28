@@ -6,7 +6,10 @@ import {
   enhancementRecipeSchema,
   epistemicLabel,
   evidenceItemSchema,
+  findingRecordSchema,
   formatBytes,
+  fre902CertificationSchema,
+  humanReviewInputSchema,
   normRectSchema,
   shortHash,
 } from './harness-types';
@@ -76,6 +79,68 @@ describe('harness-types', () => {
         ocrStatus: 'completed',
         isSyntheticDemo: true,
         createdAt: '2026-12-27T00:00:00.000Z',
+      }).success,
+    ).toBe(true);
+  });
+
+  it('validates finding records, human review inputs, and FRE 902 certification metadata', () => {
+    expect(
+      findingRecordSchema.safeParse({
+        id: 'find-1',
+        caseId: 'case-1',
+        summary: 'Verified primary invoice totals match vault evidence pixels.',
+        epistemicStatus: 'verified',
+        evidenceIds: ['ev-1'],
+        methodology: 'cognitive-forcing-human-review',
+        createdBy: 'det-1',
+        requiresHumanReview: false,
+        createdAt: '2026-12-27T00:00:00.000Z',
+      }).success,
+    ).toBe(true);
+
+    expect(
+      humanReviewInputSchema.safeParse({
+        caseId: 'case-1',
+        messageId: 'msg-1',
+        requiredEvidenceIds: ['ev-1'],
+        viewedEvidenceIds: ['ev-1'],
+        rationale: 'Verified invoice total directly against primary scanned pixels.',
+        epistemicStatus: 'conflicting',
+      }).success,
+    ).toBe(true);
+    expect(
+      humanReviewInputSchema.safeParse({
+        caseId: 'case-1',
+        messageId: 'msg-1',
+        requiredEvidenceIds: ['ev-1'],
+        viewedEvidenceIds: ['ev-1'],
+        rationale: 'too short',
+        epistemicStatus: 'verified',
+      }).success,
+    ).toBe(false);
+    expect(
+      humanReviewInputSchema.safeParse({
+        caseId: 'case-1',
+        messageId: 'msg-1',
+        requiredEvidenceIds: ['ev-1'],
+        viewedEvidenceIds: ['ev-1'],
+        rationale: 'Long enough rationale text for schema validation checks.',
+        epistemicStatus: 'inferred',
+      }).success,
+    ).toBe(false);
+
+    expect(
+      fre902CertificationSchema.safeParse({
+        ruleBasis: 'FRE 902(13)/(14)',
+        hashAlgorithms: ['BLAKE3-256', 'SHA-256'],
+        merkleAlgorithm: 'RFC 9162 SHA-256 MTH',
+        toolName: 'investigate-desktop',
+        toolVersion: '0.1.0',
+        evidenceCount: 1,
+        custodyEventCount: 2,
+        custodyChainValid: true,
+        auditChainValid: true,
+        isSyntheticDemo: true,
       }).success,
     ).toBe(true);
   });

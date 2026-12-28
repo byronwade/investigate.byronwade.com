@@ -349,6 +349,51 @@ export const chainVerificationSchema = z.object({
   detail: z.string(),
 });
 
+export const fre902CertificationSchema = z.object({
+  ruleBasis: z.string(),
+  hashAlgorithms: z.array(z.string()),
+  merkleAlgorithm: z.string(),
+  toolName: z.string(),
+  toolVersion: z.string(),
+  evidenceCount: z.number(),
+  custodyEventCount: z.number(),
+  custodyChainValid: z.boolean(),
+  auditChainValid: z.boolean(),
+  isSyntheticDemo: z.boolean(),
+});
+export type Fre902CertificationDto = z.infer<typeof fre902CertificationSchema>;
+
+export const findingRecordSchema = z.object({
+  id: z.string(),
+  caseId: z.string(),
+  summary: z.string(),
+  epistemicStatus: epistemicStatusSchema,
+  evidenceIds: z.array(z.string()),
+  methodology: z.string(),
+  createdBy: z.string(),
+  requiresHumanReview: z.boolean(),
+  createdAt: z.string(),
+});
+export type FindingRecordDto = z.infer<typeof findingRecordSchema>;
+
+export const humanReviewStatusSchema = z.enum([
+  'verified',
+  'corroborated',
+  'conflicting',
+  'unknown',
+]);
+export type HumanReviewStatus = z.infer<typeof humanReviewStatusSchema>;
+
+export const humanReviewInputSchema = z.object({
+  caseId: z.string().min(1),
+  messageId: z.string().min(1),
+  requiredEvidenceIds: z.array(z.string().min(1)).min(1),
+  viewedEvidenceIds: z.array(z.string().min(1)),
+  rationale: z.string().trim().min(24),
+  epistemicStatus: humanReviewStatusSchema,
+});
+export type HumanReviewInputDto = z.infer<typeof humanReviewInputSchema>;
+
 export const integrityReportSchema = z.object({
   caseId: z.string(),
   checkedAt: z.string(),

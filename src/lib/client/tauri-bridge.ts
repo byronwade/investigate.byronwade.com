@@ -1,6 +1,7 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { open as openNativeDialog } from '@tauri-apps/plugin-dialog';
 
+import { evaluateCognitiveForcingGate } from '#/lib/shared/accuracy/conformal-calibration';
 import type {
   AiProviderConfigDto,
   AiProviderKind,
@@ -15,7 +16,9 @@ import type {
   EnhancementRecipeDto,
   EvidenceDetailResponseDto,
   EvidenceItemDto,
+  FindingRecordDto,
   HarnessRunResponseDto,
+  HumanReviewInputDto,
   ImageInspectionDto,
   IntegrityReportDto,
   NormRect,
@@ -51,6 +54,7 @@ const previewState: {
   annotations: ArtifactAnnotationDto[];
   custody: CustodyEventDto[];
   audit: AuditRecordDto[];
+  findings: FindingRecordDto[];
   providerConfig: AiProviderConfigDto;
 } = {
   cases: [
@@ -254,6 +258,7 @@ const previewState: {
       timestamp: NOW_ISO,
     },
   ],
+  findings: [],
   providerConfig: {
     providerKind: 'deterministicLocal',
     baseUrl: 'http://127.0.0.1:11434',
@@ -570,7 +575,115 @@ export const desktopBridge = {
       exportedAt: new Date().toISOString(),
       evidence: previewState.evidence.filter((e) => e.caseId === caseId),
       custodyEvents: previewState.custody.filter((c) => c.caseId === caseId),
+      findings: previewState.findings.filter((f) => f.caseId === caseId),
     };
+  },
+
+  async exportCaseUcoJsonLd(caseId: string): Promise<Record<string, unknown>> {
+    if (isTauriRuntime()) {
+      return invoke<Record<string, unknown>>('export_case_uco_jsonld', { caseId });
+    }
+    const caseObj = previewState.cases.find((c) => c.id === caseId);
+    const items = previewState.evidence.filter((e) => e.caseId === caseId);
+    const events = previewState.custody.filter((c) => c.caseId === caseId);
+    const findings = previewState.findings.filter((f) => f.caseId === caseId);
+    return {
+      syntheticPreview: true,
+      '@context': {
+        'case-investigation': 'https://ontology.caseontology.org/case/investigation/',
+        'uco-core': 'https://ontology.unifiedcyberontology.org/uco/core/',
+        'uco-observable': 'https://ontology.unifiedcyberontology.org/uco/observable/',
+        'uco-action': 'https://ontology.unifiedcyberontology.org/uco/action/',
+        'uco-types': 'https://ontology.unifiedcyberontology.org/uco/types/',
+        xsd: 'http://www.w3.org/2001/XMLSchema#',
+      },
+      '@graph': [
+        {
+          '@id': `urn:investigate:case:${caseId}`,
+          '@type': 'case-investigation:Investigation',
+          'uco-core:name': caseObj?.title ?? caseId,
+          'case-investigation:exportedAt': new Date().toISOString(),
+          'case-investigation:fre902Certification': {
+            ruleBasis: 'FRE 902(13)/(14)',
+            isSyntheticDemo: true,
+          },
+        },
+        ...items.map((ev) => ({
+          '@id': `urn:investigate:evidence:${ev.id}`,
+          '@type': 'uco-observable:File',
+          'uco-core:name': ev.originalFilename,
+        })),
+        ...events.map((ev) => ({
+          '@id': `urn:investigate:custody:${ev.id}`,
+          '@type': 'case-investigation:InvestigativeAction',
+          'uco-core:name': ev.action,
+        })),
+        ...findings.map((f) => ({
+          '@id': `urn:investigate:finding:${f.id}`,
+          '@type': 'uco-core:Annotation',
+          'uco-core:description': f.summary,
+          'case-investigation:epistemicStatus': f.epistemicStatus,
+        })),
+      ],
+    };
+  },
+
+  async recordHumanReview(input: HumanReviewInputDto): Promise<FindingRecordDto> {
+    if (isTauriRuntime()) {
+      return invoke<FindingRecordDto>('record_human_review', { input });
+    }
+    const gate = evaluateCognitiveForcingGate({
+      requiredSpanIds: input.requiredEvidenceIds,
+      viewedSpanIds: input.viewedEvidenceIds,
+      writtenRationale: input.rationale,
+      aiSynthesisRevealed: true,
+    });
+    if (!gate.canSubmitDecision) {
+      throw new Error(
+        'Human review requires viewing all cited evidence and entering at least 24 characters.',
+      );
+    }
+    const now = new Date().toISOString();
+    const finding: FindingRecordDto = {
+      id: makeId('finding'),
+      caseId: input.caseId,
+      summary: input.rationale.trim(),
+      epistemicStatus: input.epistemicStatus,
+      evidenceIds: [...input.requiredEvidenceIds],
+      methodology: 'cognitive-forcing-human-review',
+      createdBy: 'Local Investigator',
+      requiresHumanReview: false,
+      createdAt: now,
+    };
+    previewState.findings = [finding, ...previewState.findings];
+    previewState.audit = [
+      {
+        seq: previewState.audit.length + 1,
+        id: makeId('audit'),
+        caseId: input.caseId,
+        actor: 'Local Investigator',
+        action: 'record_human_review',
+        resource: input.messageId,
+        outcome: 'ok',
+        detailsJson: {
+          findingId: finding.id,
+          evidenceIds: finding.evidenceIds,
+          epistemicStatus: finding.epistemicStatus,
+        },
+        prevHash: previewState.audit[0]?.recordHash ?? '0'.repeat(64),
+        recordHash: 'a'.repeat(64),
+        timestamp: now,
+      },
+      ...previewState.audit,
+    ];
+    return finding;
+  },
+
+  async listCaseFindings(caseId: string): Promise<FindingRecordDto[]> {
+    if (isTauriRuntime()) {
+      return invoke<FindingRecordDto[]>('list_case_findings', { caseId });
+    }
+    return previewState.findings.filter((f) => f.caseId === caseId);
   },
 
   async listAuditRecords(caseId?: string, limit = 100): Promise<AuditRecordDto[]> {
