@@ -19,6 +19,216 @@ use tantivy::{
 
 const RRF_K: f32 = 60.0;
 const EXACT_ID_RRF_BOOST: f32 = 0.25;
+const DENSE_MIN_COSINE: f32 = 0.22;
+const RERANK_TERM_BONUS: f32 = 0.05;
+const EMBED_DIM: usize = 128;
+const DEFAULT_CHUNK_MAX_CHARS: usize = 1200;
+
+const CONCEPT_CLUSTERS: &[(&str, &[&str])] = &[
+    (
+        "maritime_site",
+        &[
+            "harbor", "pier", "dock", "berth", "vessel", "maritime", "port", "ship",
+        ],
+    ),
+    (
+        "finance_transfer",
+        &[
+            "wire",
+            "transfer",
+            "payment",
+            "remittance",
+            "disbursement",
+            "payout",
+            "settlement",
+        ],
+    ),
+    (
+        "finance_record",
+        &[
+            "invoice",
+            "receipt",
+            "ledger",
+            "voucher",
+            "statement",
+            "record",
+            "billing",
+        ],
+    ),
+    (
+        "access_log",
+        &[
+            "badge",
+            "keycard",
+            "swipe",
+            "gate",
+            "entry",
+            "turnstile",
+            "access",
+        ],
+    ),
+    (
+        "legal_authority",
+        &[
+            "warrant",
+            "subpoena",
+            "affidavit",
+            "court",
+            "order",
+            "seizure",
+        ],
+    ),
+    (
+        "conflict_alibi",
+        &[
+            "alibi",
+            "contradiction",
+            "conflict",
+            "discrepancy",
+            "mismatch",
+            "absent",
+        ],
+    ),
+];
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3_u64);
+    }
+    hash
+}
+
+fn hash_feature_into(vec: &mut [f32; EMBED_DIM], feature: &str, weight: f32) {
+    let h1 = fnv1a_64(feature.as_bytes());
+    let h2 = fnv1a_64(&h1.to_le_bytes());
+    let bucket = (h1 as usize) % EMBED_DIM;
+    let sign = if (h2 & 1) == 0 { 1.0_f32 } else { -1.0_f32 };
+    if let Some(slot) = vec.get_mut(bucket) {
+        *slot += sign * weight;
+    }
+}
+
+/// Build an air-gapped 128-dim L2-normalized signed-hash semantic vector over word tokens,
+/// character 3-grams, and canonical investigative concept clusters.
+#[must_use]
+pub fn build_deterministic_embedding(text: &str) -> [f32; EMBED_DIM] {
+    let mut vec = [0.0_f32; EMBED_DIM];
+    for raw in text.split(|c: char| !c.is_alphanumeric()) {
+        let word = raw.to_ascii_lowercase();
+        if word.len() < 2 {
+            continue;
+        }
+        hash_feature_into(&mut vec, &format!("w:{word}"), 1.0);
+        let chars: Vec<char> = word.chars().collect();
+        if chars.len() >= 4 {
+            for win in chars.windows(3) {
+                let tri: String = win.iter().collect();
+                hash_feature_into(&mut vec, &format!("g:{tri}"), 0.35);
+            }
+        }
+        for &(cluster, terms) in CONCEPT_CLUSTERS {
+            if terms.contains(&word.as_str()) {
+                hash_feature_into(&mut vec, &format!("concept:{cluster}"), 2.5);
+            }
+        }
+    }
+
+    let norm_sq: f32 = vec.iter().map(|v| v * v).sum();
+    if norm_sq > 0.0 {
+        let norm = norm_sq.sqrt();
+        for slot in &mut vec {
+            *slot /= norm;
+        }
+    }
+    vec
+}
+
+/// Compute cosine similarity between two 128-dim normalized vectors.
+#[must_use]
+pub fn cosine_similarity(a: &[f32; EMBED_DIM], b: &[f32; EMBED_DIM]) -> f32 {
+    let dot: f32 = a.iter().zip(b.iter()).map(|(x, y)| x * y).sum();
+    let na: f32 = a.iter().map(|x| x * x).sum::<f32>().sqrt();
+    let nb: f32 = b.iter().map(|y| y * y).sum::<f32>().sqrt();
+    if na == 0.0 || nb == 0.0 {
+        0.0
+    } else {
+        dot / (na * nb)
+    }
+}
+
+/// Split long pages along paragraph/line boundaries with deterministic contextual breadcrumbs.
+/// Short pages (`<= max_chars`) are preserved unchanged as a single chunk.
+#[must_use]
+pub fn chunk_page_with_breadcrumbs(
+    title: &str,
+    page_number: u32,
+    text: &str,
+    max_chars: usize,
+) -> Vec<String> {
+    if max_chars == 0 || text.chars().count() <= max_chars {
+        return vec![text.to_string()];
+    }
+
+    let mut segments: Vec<String> = Vec::new();
+    for para in text.split("\n\n") {
+        let trimmed = para.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.chars().count() <= max_chars {
+            segments.push(trimmed.to_string());
+            continue;
+        }
+        for line in trimmed.lines() {
+            let ltrim = line.trim();
+            if ltrim.is_empty() {
+                continue;
+            }
+            if ltrim.chars().count() <= max_chars {
+                segments.push(ltrim.to_string());
+            } else {
+                let chars: Vec<char> = ltrim.chars().collect();
+                for slice in chars.chunks(max_chars) {
+                    segments.push(slice.iter().collect());
+                }
+            }
+        }
+    }
+
+    if segments.is_empty() {
+        return vec![text.to_string()];
+    }
+
+    let mut raw_chunks: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for seg in segments {
+        let sep_len = if current.is_empty() { 0 } else { 2 };
+        if !current.is_empty()
+            && current.chars().count() + sep_len + seg.chars().count() > max_chars
+        {
+            raw_chunks.push(std::mem::take(&mut current));
+        }
+        if !current.is_empty() {
+            current.push_str("\n\n");
+        }
+        current.push_str(&seg);
+    }
+    if !current.is_empty() {
+        raw_chunks.push(current);
+    }
+
+    if raw_chunks.len() <= 1 {
+        return raw_chunks;
+    }
+
+    raw_chunks
+        .into_iter()
+        .enumerate()
+        .map(|(idx, chunk)| format!("[{title} · p.{page_number} · c{}] {chunk}", idx + 1))
+        .collect()
+}
 
 /// Borrowed document payload for indexing a single text item into Tantivy.
 #[derive(Debug, Clone, Copy)]
@@ -351,26 +561,39 @@ impl SearchIndex {
             .map_err(|_| CoreError::Internal("search writer mutex poisoned".to_string()))?;
         writer.delete_term(Term::from_field_text(self.f_evidence_id, evidence_id));
         for page in pages {
-            let doc_id = format!("{evidence_id}:p{}", page.page_number);
-            let mut tdoc = doc!(
-                self.f_doc_id => doc_id,
-                self.f_case_id => case_id,
-                self.f_evidence_id => evidence_id,
-                self.f_kind => "ocr_page",
-                self.f_title => title,
-                self.f_body => page.full_text.as_str(),
-                self.f_page_number => u64::from(page.page_number),
-                self.f_source_label => source_label,
-                self.f_sensitivity_rank => u64::from(sensitivity.rank()),
-                self.f_court_sealed => u64::from(u8::from(court_sealed)),
+            let chunks = chunk_page_with_breadcrumbs(
+                title,
+                page.page_number,
+                &page.full_text,
+                DEFAULT_CHUNK_MAX_CHARS,
             );
-            let combined = format!("{title} {}", page.full_text);
-            for id_tok in extract_exact_identifiers(&combined) {
-                tdoc.add_text(self.f_exact_ids, &id_tok);
+            let multi_chunk = chunks.len() > 1;
+            for (chunk_idx, chunk_text) in chunks.iter().enumerate() {
+                let doc_id = if multi_chunk {
+                    format!("{evidence_id}:p{}:c{}", page.page_number, chunk_idx + 1)
+                } else {
+                    format!("{evidence_id}:p{}", page.page_number)
+                };
+                let mut tdoc = doc!(
+                    self.f_doc_id => doc_id,
+                    self.f_case_id => case_id,
+                    self.f_evidence_id => evidence_id,
+                    self.f_kind => "ocr_page",
+                    self.f_title => title,
+                    self.f_body => chunk_text.as_str(),
+                    self.f_page_number => u64::from(page.page_number),
+                    self.f_source_label => source_label,
+                    self.f_sensitivity_rank => u64::from(sensitivity.rank()),
+                    self.f_court_sealed => u64::from(u8::from(court_sealed)),
+                );
+                let combined = format!("{title} {chunk_text}");
+                for id_tok in extract_exact_identifiers(&combined) {
+                    tdoc.add_text(self.f_exact_ids, &id_tok);
+                }
+                writer
+                    .add_document(tdoc)
+                    .map_err(|e| CoreError::Internal(format!("tantivy add ocr page: {e}")))?;
             }
-            writer
-                .add_document(tdoc)
-                .map_err(|e| CoreError::Internal(format!("tantivy add ocr page: {e}")))?;
         }
         writer
             .commit()
@@ -493,7 +716,10 @@ impl SearchIndex {
         // Lane 2: BM25 title + body (pre-filtered)
         let parser = QueryParser::for_index(&self.index, vec![self.f_title, self.f_body]);
         let (parsed, _) = parser.parse_query_lenient(trimmed);
-        let bm25_query = BooleanQuery::new(vec![(Occur::Must, acl_clause), (Occur::Must, parsed)]);
+        let bm25_query = BooleanQuery::new(vec![
+            (Occur::Must, acl_clause.box_clone()),
+            (Occur::Must, parsed),
+        ]);
         let bm25_docs: Vec<(f32, DocAddress)> = searcher
             .search(
                 &bm25_query,
@@ -501,7 +727,60 @@ impl SearchIndex {
             )
             .map_err(|e| CoreError::Internal(format!("tantivy search: {e}")))?;
 
-        // Fuse pre-filtered lanes with Reciprocal Rank Fusion (k = 60) + exact-ID boost
+        // Lane 3: Local signed-hash dense semantic retrieval strictly inside authorized ACL pool
+        let acl_pool_docs: Vec<(f32, DocAddress)> = searcher
+            .search(
+                &acl_clause,
+                &TopDocs::with_limit(pool_limit).order_by_score(),
+            )
+            .map_err(|e| CoreError::Internal(format!("tantivy acl pool scan: {e}")))?;
+        let mut candidate_addrs: BTreeSet<(u32, u32)> = BTreeSet::new();
+        for (_, addr) in exact_docs
+            .iter()
+            .chain(bm25_docs.iter())
+            .chain(acl_pool_docs.iter())
+        {
+            candidate_addrs.insert((addr.segment_ord, addr.doc_id));
+        }
+
+        let terms: Vec<String> = trimmed
+            .split_whitespace()
+            .map(|t| t.to_ascii_lowercase())
+            .filter(|t| t.len() >= 2)
+            .collect();
+        let query_vec = build_deterministic_embedding(trimmed);
+        let mut dense_scored: Vec<((u32, u32), f32)> = Vec::new();
+        let mut term_coverage: BTreeMap<(u32, u32), f32> = BTreeMap::new();
+        for &(segment_ord, doc_id) in &candidate_addrs {
+            let addr = DocAddress::new(segment_ord, doc_id);
+            let retrieved: TantivyDocument = searcher
+                .doc(addr)
+                .map_err(|e| CoreError::Internal(format!("tantivy dense doc fetch: {e}")))?;
+            let title = retrieved
+                .get_first(self.f_title)
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let body = retrieved
+                .get_first(self.f_body)
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let combined = format!("{title} {body}");
+            let sim = cosine_similarity(&query_vec, &build_deterministic_embedding(&combined));
+            if sim >= DENSE_MIN_COSINE {
+                dense_scored.push(((segment_ord, doc_id), sim));
+            }
+            if !terms.is_empty() {
+                let lower = combined.to_ascii_lowercase();
+                let matched = terms
+                    .iter()
+                    .filter(|t| lower.contains(String::as_str(t)))
+                    .count();
+                term_coverage.insert((segment_ord, doc_id), matched as f32 / terms.len() as f32);
+            }
+        }
+        dense_scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+        // Fuse all 3 pre-filtered lanes with Reciprocal Rank Fusion (k = 60) + rerank bonus
         let mut fused: BTreeMap<(u32, u32), f32> = BTreeMap::new();
         for (rank_idx, (_, addr)) in exact_docs.iter().enumerate() {
             let key = (addr.segment_ord, addr.doc_id);
@@ -513,18 +792,21 @@ impl SearchIndex {
             let entry = fused.entry(key).or_insert(0.0);
             *entry += 1.0 / (RRF_K + (rank_idx as f32) + 1.0);
         }
+        for (rank_idx, (key, _)) in dense_scored.iter().enumerate() {
+            let entry = fused.entry(*key).or_insert(0.0);
+            *entry += 1.0 / (RRF_K + (rank_idx as f32) + 1.0);
+        }
+        for (key, score) in &mut fused {
+            if let Some(&cov) = term_coverage.get(key) {
+                *score += RERANK_TERM_BONUS * cov;
+            }
+        }
 
         let mut ranked: Vec<((u32, u32), f32)> = fused.into_iter().collect();
         ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
         let total_hits = ranked.len();
         ranked.truncate(clamped_limit);
-
-        let terms: Vec<String> = trimmed
-            .split_whitespace()
-            .map(|t| t.to_ascii_lowercase())
-            .filter(|t| t.len() >= 2)
-            .collect();
 
         let mut hits = Vec::with_capacity(ranked.len());
         for ((segment_ord, doc_id), score) in ranked {

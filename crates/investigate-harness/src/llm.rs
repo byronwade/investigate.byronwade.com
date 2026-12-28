@@ -5,7 +5,30 @@ use investigate_core::{
     strip_invisible_controls, AiProviderConfig, AiProviderKind, CaseAuthContext, CoreResult,
     SensitivityLevel,
 };
+use investigate_storage::extract_exact_identifiers;
 use serde::{Deserialize, Serialize};
+
+/// Deterministic warning emitted when a user prompt assumes a fact contradicted by evidence.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PremiseConflict {
+    pub evidence_id: String,
+    pub prompt_claim: String,
+    pub record_excerpt: String,
+    pub reason: String,
+}
+
+/// Deterministic conflict detected when two evidence items disagree on amounts for a shared ID.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrossDocumentConflict {
+    pub shared_identifier: String,
+    pub evidence_a_id: String,
+    pub evidence_b_id: String,
+    pub values_a: Vec<String>,
+    pub values_b: Vec<String>,
+    pub detail: String,
+}
 
 /// Deterministic verification report for bracketed `[evidence-id]` citations,
 /// verbatim double-quoted spans, and formatted numeric/date tokens in LLM prose.
@@ -228,6 +251,217 @@ pub fn verify_citations_against_excerpts(
         && summary.unverified_quotes.is_empty()
         && summary.unverified_numbers.is_empty();
     summary
+}
+
+fn extract_typed_tokens(text: &str) -> (BTreeSet<String>, BTreeSet<String>) {
+    let cleaned = strip_bracket_sections(text);
+    let mut currency = BTreeSet::new();
+    let mut dates = BTreeSet::new();
+    for raw_word in cleaned.split_whitespace() {
+        let word = raw_word
+            .trim_matches(|c: char| {
+                !c.is_ascii_alphanumeric() && c != '$' && c != '-' && c != '.' && c != ','
+            })
+            .trim_end_matches(['.', ',']);
+        if word.is_empty() {
+            continue;
+        }
+        if is_iso_date(word) {
+            dates.insert(word.to_string());
+        } else if word.starts_with('$') && word.chars().any(|c| c.is_ascii_digit()) {
+            let norm = normalize_numeric_token(word);
+            if !norm.is_empty() {
+                currency.insert(norm);
+            }
+        }
+    }
+    (currency, dates)
+}
+
+fn excerpt_snippet(text: &str, max_chars: usize) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= max_chars {
+        flat
+    } else {
+        let prefix: String = flat.chars().take(max_chars).collect();
+        format!("{prefix}…")
+    }
+}
+
+/// Detect contra-factual premises in user prompts relative to retrieved evidence excerpts.
+#[must_use]
+pub fn detect_contra_factual_premise(
+    user_prompt: &str,
+    excerpts: &[EvidenceExcerpt],
+) -> Option<PremiseConflict> {
+    let prompt_ids: BTreeSet<String> = extract_exact_identifiers(user_prompt).into_iter().collect();
+    let (prompt_currency, prompt_dates) = extract_typed_tokens(user_prompt);
+
+    if !prompt_ids.is_empty() && (!prompt_currency.is_empty() || !prompt_dates.is_empty()) {
+        for ex in excerpts {
+            let ex_ids: BTreeSet<String> =
+                extract_exact_identifiers(&ex.content).into_iter().collect();
+            let shared: Vec<&String> = prompt_ids.intersection(&ex_ids).collect();
+            if shared.is_empty() {
+                continue;
+            }
+            let (ex_currency, ex_dates) = extract_typed_tokens(&ex.content);
+            if !prompt_currency.is_empty()
+                && !ex_currency.is_empty()
+                && prompt_currency.is_disjoint(&ex_currency)
+            {
+                let claimed: Vec<String> = prompt_currency.iter().cloned().collect();
+                let recorded: Vec<String> = ex_currency.iter().cloned().collect();
+                return Some(PremiseConflict {
+                    evidence_id: ex.evidence_id.clone(),
+                    prompt_claim: format!("{} amount(s) {}", shared[0], claimed.join(", ")),
+                    record_excerpt: excerpt_snippet(&ex.content, 160),
+                    reason: format!(
+                        "Prompt assumes amount(s) {} for {}, but {} records {}",
+                        claimed.join(", "),
+                        shared[0],
+                        ex.evidence_id,
+                        recorded.join(", ")
+                    ),
+                });
+            }
+            if !prompt_dates.is_empty()
+                && !ex_dates.is_empty()
+                && prompt_dates.is_disjoint(&ex_dates)
+            {
+                let claimed: Vec<String> = prompt_dates.iter().cloned().collect();
+                let recorded: Vec<String> = ex_dates.iter().cloned().collect();
+                return Some(PremiseConflict {
+                    evidence_id: ex.evidence_id.clone(),
+                    prompt_claim: format!("{} date(s) {}", shared[0], claimed.join(", ")),
+                    record_excerpt: excerpt_snippet(&ex.content, 160),
+                    reason: format!(
+                        "Prompt assumes date(s) {} for {}, but {} records {}",
+                        claimed.join(", "),
+                        shared[0],
+                        ex.evidence_id,
+                        recorded.join(", ")
+                    ),
+                });
+            }
+        }
+    }
+
+    let prompt_lower = user_prompt.to_ascii_lowercase();
+    let asks_presence = ["why did", "when did", "confirm", "attend", "present"]
+        .iter()
+        .any(|cue| prompt_lower.contains(cue));
+    if asks_presence {
+        let stopwords = [
+            "why", "when", "what", "where", "confirm", "did", "does", "attend", "present", "the",
+            "that", "this", "from", "with", "about", "after", "before",
+        ];
+        let prompt_entities: Vec<String> = user_prompt
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|tok| {
+                tok.len() >= 4
+                    && tok.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                    && !stopwords.contains(&tok.to_ascii_lowercase().as_str())
+            })
+            .map(|tok| tok.to_ascii_lowercase())
+            .collect();
+        let absence_cues = [
+            "did not attend",
+            "not present",
+            "was absent",
+            "no record of",
+            "never entered",
+        ];
+        for ex in excerpts {
+            let ex_lower = ex.content.to_ascii_lowercase();
+            let shares_entity = prompt_entities.iter().any(|ent| ex_lower.contains(ent))
+                || prompt_dates.iter().any(|d| ex.content.contains(d));
+            if !shares_entity {
+                continue;
+            }
+            if let Some(cue) = absence_cues.iter().find(|c| ex_lower.contains(**c)) {
+                return Some(PremiseConflict {
+                    evidence_id: ex.evidence_id.clone(),
+                    prompt_claim: excerpt_snippet(user_prompt, 120),
+                    record_excerpt: excerpt_snippet(&ex.content, 160),
+                    reason: format!(
+                        "Prompt presumes attendance/presence, but {} states \"{cue}\"",
+                        ex.evidence_id
+                    ),
+                });
+            }
+        }
+    }
+
+    None
+}
+
+/// Detect disagreeing currency amounts across distinct excerpts that reference a shared identifier.
+#[must_use]
+pub fn detect_cross_document_conflicts(excerpts: &[EvidenceExcerpt]) -> Vec<CrossDocumentConflict> {
+    let mut conflicts = Vec::new();
+    let mut seen_pairs: BTreeSet<(String, String, String)> = BTreeSet::new();
+
+    for i in 0..excerpts.len() {
+        let Some(ex_a) = excerpts.get(i) else {
+            continue;
+        };
+        let ids_a: BTreeSet<String> = extract_exact_identifiers(&ex_a.content)
+            .into_iter()
+            .collect();
+        if ids_a.is_empty() {
+            continue;
+        }
+        let (curr_a, _) = extract_typed_tokens(&ex_a.content);
+        if curr_a.is_empty() {
+            continue;
+        }
+
+        for j in (i + 1)..excerpts.len() {
+            let Some(ex_b) = excerpts.get(j) else {
+                continue;
+            };
+            if ex_a.evidence_id == ex_b.evidence_id {
+                continue;
+            }
+            let ids_b: BTreeSet<String> = extract_exact_identifiers(&ex_b.content)
+                .into_iter()
+                .collect();
+            let (curr_b, _) = extract_typed_tokens(&ex_b.content);
+            if curr_b.is_empty() || !curr_a.is_disjoint(&curr_b) {
+                continue;
+            }
+
+            if let Some(shared_id) = ids_a.intersection(&ids_b).next() {
+                let (first_id, second_id) = if ex_a.evidence_id < ex_b.evidence_id {
+                    (ex_a.evidence_id.clone(), ex_b.evidence_id.clone())
+                } else {
+                    (ex_b.evidence_id.clone(), ex_a.evidence_id.clone())
+                };
+                if !seen_pairs.insert((shared_id.clone(), first_id, second_id)) {
+                    continue;
+                }
+                let values_a: Vec<String> = curr_a.iter().cloned().collect();
+                let values_b: Vec<String> = curr_b.iter().cloned().collect();
+                conflicts.push(CrossDocumentConflict {
+                    shared_identifier: shared_id.clone(),
+                    evidence_a_id: ex_a.evidence_id.clone(),
+                    evidence_b_id: ex_b.evidence_id.clone(),
+                    detail: format!(
+                        "Disagreeing amount(s) on {shared_id}: {} reports {}, while {} reports {}",
+                        ex_a.evidence_id,
+                        values_a.join(", "),
+                        ex_b.evidence_id,
+                        values_b.join(", ")
+                    ),
+                    values_a,
+                    values_b,
+                });
+            }
+        }
+    }
+
+    conflicts
 }
 
 /// Excerpt passed to the synthesis layer (always tagged with sensitivity + source id).

@@ -9,6 +9,7 @@ use investigate_core::CoreResult;
 
 pub use db::{ChainVerificationResult, CustodyManifest, Database, Fre902CertificationSummary};
 pub use search::{
+    build_deterministic_embedding, chunk_page_with_breadcrumbs, cosine_similarity,
     extract_exact_identifiers, IndexDocument, SearchAuthFilter, SearchHit, SearchIndex,
     SearchResponse,
 };
@@ -444,5 +445,113 @@ mod tests {
         assert!(types.contains(&"uco-observable:File"));
         assert!(types.contains(&"case-investigation:InvestigativeAction"));
         assert!(types.contains(&"uco-core:Annotation"));
+    }
+
+    #[test]
+    fn search_should_retrieve_paraphrased_records_via_lane3_dense_rrf_without_acl_leak() {
+        use investigate_core::SensitivityLevel;
+        use std::collections::BTreeSet;
+
+        let dir = tempfile::tempdir().unwrap();
+        let idx = SearchIndex::open(&dir.path().join("idx")).unwrap();
+        idx.index_text_document_with_policy(
+            &IndexDocument {
+                doc_id: "auth-1",
+                case_id: "case-a",
+                evidence_id: "ev-auth-1",
+                kind: "text",
+                title: "Harbor Wire Invoice",
+                body: "Harbor wire invoice settlement for Pier 4 berth.",
+                page_number: 1,
+                source_label: "authorized",
+            },
+            SensitivityLevel::Internal,
+            false,
+        )
+        .unwrap();
+        idx.index_text_document_with_policy(
+            &IndexDocument {
+                doc_id: "other-case",
+                case_id: "case-b",
+                evidence_id: "ev-other",
+                kind: "text",
+                title: "Maritime Payment Record",
+                body: "Maritime payment record exact match in another case.",
+                page_number: 1,
+                source_label: "other",
+            },
+            SensitivityLevel::Internal,
+            false,
+        )
+        .unwrap();
+        idx.index_text_document_with_policy(
+            &IndexDocument {
+                doc_id: "bio-sealed",
+                case_id: "case-a",
+                evidence_id: "ev-bio",
+                kind: "text",
+                title: "Maritime Payment Record",
+                body: "Maritime payment record restricted biometric template.",
+                page_number: 1,
+                source_label: "bio",
+            },
+            SensitivityLevel::BiometricRestricted,
+            false,
+        )
+        .unwrap();
+        idx.index_text_document_with_policy(
+            &IndexDocument {
+                doc_id: "court-sealed",
+                case_id: "case-a",
+                evidence_id: "ev-sealed",
+                kind: "text",
+                title: "Maritime Payment Record",
+                body: "Maritime payment record sealed by court order.",
+                page_number: 1,
+                source_label: "sealed",
+            },
+            SensitivityLevel::Confidential,
+            true,
+        )
+        .unwrap();
+
+        let filter = SearchAuthFilter {
+            authorized_case_ids: BTreeSet::from(["case-a".to_string()]),
+            max_sensitivity_rank: SensitivityLevel::Restricted.rank(),
+            allow_court_sealed: false,
+            required_policy_epoch: Some(idx.policy_epoch()),
+        };
+
+        let resp = idx
+            .search_authorized(&filter, "maritime payment record", 5)
+            .unwrap();
+        assert_eq!(resp.total_hits, 1);
+        assert_eq!(resp.hits[0].evidence_id, "ev-auth-1");
+
+        let unrelated = idx
+            .search_authorized(&filter, "zebra xylophone quantum", 5)
+            .unwrap();
+        assert_eq!(unrelated.total_hits, 0);
+    }
+
+    #[test]
+    fn chunk_page_with_breadcrumbs_should_split_long_pages_and_preserve_short_pages() {
+        let short = "Short harbor gate memo.";
+        assert_eq!(
+            chunk_page_with_breadcrumbs("memo.txt", 1, short, 1200),
+            vec![short.to_string()]
+        );
+
+        let long = format!(
+            "{}\n\n{}\n\n{}",
+            "A".repeat(40),
+            "B".repeat(40),
+            "C".repeat(40)
+        );
+        let chunks = chunk_page_with_breadcrumbs("report.pdf", 3, &long, 50);
+        assert!(chunks.len() >= 3);
+        assert!(chunks[0].starts_with("[report.pdf · p.3 · c1] "));
+        assert!(chunks[1].starts_with("[report.pdf · p.3 · c2] "));
+        assert!(chunks[2].starts_with("[report.pdf · p.3 · c3] "));
     }
 }

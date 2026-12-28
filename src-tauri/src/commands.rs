@@ -6,12 +6,14 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
 use chrono::Utc;
 use investigate_core::{
-    authorize_biometric_review, authorize_case_access, dual_hash_bytes, validate_human_review_gate,
-    AiProviderConfig, ArtifactAnnotation, ArtifactKind, AuditRecord, CaseRecord, CaseStatus,
-    ChainOfCustodyEvent, ChatMessage, ConversationRecord, CustodyState, DerivedArtifact,
-    EpistemicStatus, EvidenceItem, FindingRecord, HumanReviewRequest, MediaKind, NormRect,
-    OcrDocumentResult, OcrStatus, ProgressEvent, SensitivityLevel, SubjectRecord,
-    WorkspaceArtifact,
+    authorize_biometric_review, authorize_case_access, calibrate_timestamp,
+    cluster_correlation_safe, dual_hash_bytes, evaluate_ach_matrix, evaluate_interval_alibi,
+    score_entity_pair, validate_human_review_gate, AchEvidenceItem, AchMatrixResult,
+    AiProviderConfig, AlibiEvaluation, ArtifactAnnotation, ArtifactKind, AuditRecord,
+    CandidateLink, CaseRecord, CaseStatus, ChainOfCustodyEvent, ChatMessage, ConversationRecord,
+    CustodyState, DerivedArtifact, EntityMention, EpistemicStatus, EvidenceItem, FindingRecord,
+    HumanReviewRequest, LinkageCluster, MediaKind, NormRect, OcrDocumentResult, OcrStatus,
+    ProgressEvent, SensitivityLevel, SubjectRecord, UncertainTimestamp, WorkspaceArtifact,
 };
 use investigate_harness::{HarnessRunResponse, HarnessTurnRequest};
 use investigate_media::{
@@ -114,6 +116,13 @@ pub struct AnnotationInput {
     pub case_id: String,
     pub note: String,
     pub bounds: Option<NormRect>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EntityResolutionReport {
+    pub links: Vec<CandidateLink>,
+    pub clusters: Vec<LinkageCluster>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -1103,6 +1112,80 @@ pub fn list_case_findings(
     let ctx = state.current_auth()?;
     authorize_case_access(&ctx, &case_id, "list_findings").map_err(map_err)?;
     state.storage.db.list_findings(&case_id).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn evaluate_temporal_alibi_cmd(
+    state: State<'_, AppState>,
+    case_id: String,
+    event_a: UncertainTimestamp,
+    event_b: UncertainTimestamp,
+    required_travel_ms: u64,
+) -> Result<AlibiEvaluation, String> {
+    let ctx = state.current_auth()?;
+    authorize_case_access(&ctx, &case_id, "evaluate_temporal_alibi").map_err(map_err)?;
+    let interval_a = calibrate_timestamp(&event_a);
+    let interval_b = calibrate_timestamp(&event_b);
+    let result = evaluate_interval_alibi(&interval_a, &interval_b, required_travel_ms);
+    let _ = state.storage.db.append_audit_record(
+        Some(&case_id),
+        &ctx.actor_id,
+        "evaluate_temporal_alibi",
+        &case_id,
+        "ok",
+        serde_json::json!({
+            "status": result.status,
+            "relation": result.relation,
+            "requiredTravelMs": required_travel_ms,
+        }),
+    );
+    Ok(result)
+}
+
+#[tauri::command]
+pub fn evaluate_ach_matrix_cmd(
+    state: State<'_, AppState>,
+    case_id: String,
+    hypotheses: Vec<String>,
+    evidence_items: Vec<AchEvidenceItem>,
+) -> Result<AchMatrixResult, String> {
+    let ctx = state.current_auth()?;
+    authorize_case_access(&ctx, &case_id, "evaluate_ach_matrix").map_err(map_err)?;
+    Ok(evaluate_ach_matrix(&hypotheses, &evidence_items))
+}
+
+#[tauri::command]
+pub fn resolve_entity_mentions_cmd(
+    state: State<'_, AppState>,
+    case_id: String,
+    mentions: Vec<EntityMention>,
+    min_log2_weight: Option<f64>,
+) -> Result<EntityResolutionReport, String> {
+    let ctx = state.current_auth()?;
+    authorize_case_access(&ctx, &case_id, "resolve_entity_mentions").map_err(map_err)?;
+    let threshold = min_log2_weight.unwrap_or(4.0);
+    let mut links = Vec::new();
+    for i in 0..mentions.len() {
+        for j in (i + 1)..mentions.len() {
+            if let (Some(a), Some(b)) = (mentions.get(i), mentions.get(j)) {
+                links.push(score_entity_pair(a, b));
+            }
+        }
+    }
+    let clusters = cluster_correlation_safe(&mentions, &links, threshold);
+    let _ = state.storage.db.append_audit_record(
+        Some(&case_id),
+        &ctx.actor_id,
+        "resolve_entity_mentions",
+        &case_id,
+        "ok",
+        serde_json::json!({
+            "mentionCount": mentions.len(),
+            "clusterCount": clusters.len(),
+            "minLog2Weight": threshold,
+        }),
+    );
+    Ok(EntityResolutionReport { links, clusters })
 }
 
 #[tauri::command]

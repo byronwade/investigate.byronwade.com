@@ -15,7 +15,10 @@ use investigate_storage::Storage;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::llm::{synthesize_with_policy, EvidenceExcerpt};
+use crate::llm::{
+    detect_contra_factual_premise, detect_cross_document_conflicts, synthesize_with_policy,
+    EvidenceExcerpt,
+};
 
 /// Parameters for executing one conversational harness turn.
 #[derive(Debug, Clone, Copy)]
@@ -667,6 +670,53 @@ impl HarnessOrchestrator {
             opened_artifacts.push(art);
         }
 
+        let mut has_conflict = false;
+        if let Some(premise) = detect_contra_factual_premise(prompt, &excerpts) {
+            has_conflict = true;
+            steps.push(ExecutionStep {
+                id: Uuid::new_v4().to_string(),
+                label: "Contra-factual premise check".to_string(),
+                engine: "investigate-harness/contradiction".to_string(),
+                status: "warning".to_string(),
+                duration_ms: 0,
+                detail: Some(premise.reason.clone()),
+            });
+            summary_lines.insert(
+                0,
+                format!(
+                    "[Contra-Factual Premise Check] {} (record: `{}`)",
+                    premise.reason, premise.evidence_id
+                ),
+            );
+        }
+        let cross_conflicts = detect_cross_document_conflicts(&excerpts);
+        for conflict in &cross_conflicts {
+            has_conflict = true;
+            steps.push(ExecutionStep {
+                id: Uuid::new_v4().to_string(),
+                label: "Cross-document conflict detected".to_string(),
+                engine: "investigate-harness/contradiction".to_string(),
+                status: "warning".to_string(),
+                duration_ms: 0,
+                detail: Some(conflict.detail.clone()),
+            });
+            summary_lines.insert(0, format!("[Cross-Document Conflict] {}", conflict.detail));
+            let _ = self.storage.db.insert_finding(&FindingRecord {
+                id: Uuid::new_v4().to_string(),
+                case_id: case_id.to_string(),
+                summary: conflict.detail.clone(),
+                epistemic_status: EpistemicStatus::Conflicting,
+                evidence_ids: vec![
+                    conflict.evidence_a_id.clone(),
+                    conflict.evidence_b_id.clone(),
+                ],
+                methodology: "deterministic-contradiction-sweep".to_string(),
+                created_by: ctx.actor_id.clone(),
+                requires_human_review: true,
+                created_at: Utc::now(),
+            });
+        }
+
         let deterministic_summary = if summary_lines.is_empty() {
             format!(
                 "No matching indexed evidence was found for that query yet. This case currently holds {} sealed evidence item(s). Attach images, PDFs, DOCX, spreadsheets, or media clips to run local hashing, OCR, metadata inspection, and Tantivy indexing automatically.",
@@ -691,7 +741,9 @@ impl HarnessOrchestrator {
         )
         .await?;
 
-        let epistemic = if wants_integrity && !summary_lines.is_empty() {
+        let epistemic = if has_conflict {
+            EpistemicStatus::Conflicting
+        } else if wants_integrity && !summary_lines.is_empty() {
             EpistemicStatus::Verified
         } else if !citations.is_empty() {
             EpistemicStatus::Reported

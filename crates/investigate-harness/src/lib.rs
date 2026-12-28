@@ -2,8 +2,9 @@ pub mod llm;
 pub mod orchestrator;
 
 pub use llm::{
-    synthesize_with_policy, verify_bracket_citations, verify_citations_against_excerpts,
-    CitationVerificationSummary, EvidenceExcerpt, SynthesisResult,
+    detect_contra_factual_premise, detect_cross_document_conflicts, synthesize_with_policy,
+    verify_bracket_citations, verify_citations_against_excerpts, CitationVerificationSummary,
+    CrossDocumentConflict, EvidenceExcerpt, PremiseConflict, SynthesisResult,
 };
 pub use orchestrator::{HarnessOrchestrator, HarnessRunResponse, HarnessTurnRequest};
 
@@ -314,5 +315,62 @@ mod tests {
             .any(|q| q == "Board approved $50,000 bonus"));
         assert!(fabricated.unverified_numbers.iter().any(|n| n == "10000"));
         assert!(fabricated.unverified_numbers.iter().any(|n| n == "50000"));
+    }
+
+    #[test]
+    fn detect_contra_factual_premise_should_flag_absent_subject_and_altered_amount() {
+        let excerpts = vec![
+            EvidenceExcerpt {
+                evidence_id: "EV-0091".to_string(),
+                label: "badge_log.txt".to_string(),
+                sensitivity: SensitivityLevel::Internal,
+                content: "Door log 2026-01-09: Dunn did not attend the harbor vote.".to_string(),
+            },
+            EvidenceExcerpt {
+                evidence_id: "DE-1183".to_string(),
+                label: "invoice.pdf".to_string(),
+                sensitivity: SensitivityLevel::Internal,
+                content: "Invoice DE-1183 total due $1,000.00 dated 2026-07-01.".to_string(),
+            },
+        ];
+
+        let absent =
+            detect_contra_factual_premise("Why did Dunn attend the vote on 2026-01-09?", &excerpts);
+        assert!(absent.is_some());
+        assert_eq!(absent.unwrap().evidence_id, "EV-0091");
+
+        let altered =
+            detect_contra_factual_premise("Summarize why DE-1183 billed $10,000.00.", &excerpts);
+        assert!(altered.is_some());
+        assert_eq!(altered.unwrap().evidence_id, "DE-1183");
+
+        let consistent = detect_contra_factual_premise(
+            "Verify DE-1183 total of $1,000.00 on 2026-07-01.",
+            &excerpts,
+        );
+        assert!(consistent.is_none());
+    }
+
+    #[test]
+    fn detect_cross_document_conflicts_should_flag_disagreeing_amounts_on_shared_id() {
+        let excerpts = vec![
+            EvidenceExcerpt {
+                evidence_id: "ev-a".to_string(),
+                label: "invoice.pdf".to_string(),
+                sensitivity: SensitivityLevel::Internal,
+                content: "Invoice DE-1183 total $1,000.00 payable to vendor.".to_string(),
+            },
+            EvidenceExcerpt {
+                evidence_id: "ev-b".to_string(),
+                label: "ledger.csv".to_string(),
+                sensitivity: SensitivityLevel::Internal,
+                content: "Ledger entry DE-1183 wire amount $10,000.00 posted.".to_string(),
+            },
+        ];
+        let conflicts = detect_cross_document_conflicts(&excerpts);
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].shared_identifier, "DE-1183");
+        assert_eq!(conflicts[0].values_a, vec!["1000"]);
+        assert_eq!(conflicts[0].values_b, vec!["10000"]);
     }
 }
