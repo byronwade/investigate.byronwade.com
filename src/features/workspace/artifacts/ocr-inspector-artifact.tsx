@@ -3,6 +3,7 @@
 import { Copy } from '@phosphor-icons/react/dist/csr/Copy';
 import { MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
 import { Scan } from '@phosphor-icons/react/dist/csr/Scan';
+import { Warning } from '@phosphor-icons/react/dist/csr/Warning';
 import type * as React from 'react';
 import { useEffect, useMemo, useState } from 'react';
 
@@ -11,10 +12,12 @@ import { Button } from '#/components/ui/button';
 import { Input } from '#/components/ui/input';
 import { ScrollArea } from '#/components/ui/scroll-area';
 import { desktopBridge } from '#/lib/client/tauri-bridge';
-import type {
-  EvidenceItemDto,
-  OcrDocumentResultDto,
-  WorkspaceArtifactDto,
+import {
+  type EvidenceItemDto,
+  type OcrDocumentResultDto,
+  type PdfPageWarningDto,
+  pdfPageWarningSchema,
+  type WorkspaceArtifactDto,
 } from '#/lib/shared/harness-types';
 
 function extractOcrDoc(payload: Record<string, unknown>): OcrDocumentResultDto | null {
@@ -41,6 +44,24 @@ function extractEntityHints(
   );
 }
 
+function extractPdfWarnings(payload: Record<string, unknown>): PdfPageWarningDto[] {
+  const raw = payload.pdfWarnings;
+  if (!Array.isArray(raw)) return [];
+  const warnings: PdfPageWarningDto[] = [];
+  for (const entry of raw) {
+    const parsed = pdfPageWarningSchema.safeParse(entry);
+    if (parsed.success) {
+      warnings.push(parsed.data);
+    }
+  }
+  return warnings;
+}
+
+function tokensDiffer(a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean {
+  if (a.length !== b.length) return true;
+  return a.some((token, idx) => token !== b[idx]);
+}
+
 export function OcrInspectorArtifact({
   artifact,
   evidence,
@@ -55,6 +76,17 @@ export function OcrInspectorArtifact({
     () => extractEntityHints(artifact.payloadJson),
     [artifact.payloadJson],
   );
+  const pdfWarnings = useMemo(
+    () => extractPdfWarnings(artifact.payloadJson),
+    [artifact.payloadJson],
+  );
+  const warningByPage = useMemo(() => {
+    const map = new Map<number, PdfPageWarningDto>();
+    for (const warning of pdfWarnings) {
+      map.set(warning.pageNumber, warning);
+    }
+    return map;
+  }, [pdfWarnings]);
   const [pageIdx, setPageIdx] = useState(0);
   const [filter, setFilter] = useState('');
   const [selectedWord, setSelectedWord] = useState<string | null>(null);
@@ -101,6 +133,15 @@ export function OcrInspectorArtifact({
   const page = ocrDoc.pages[Math.min(pageIdx, ocrDoc.pages.length - 1)];
   if (!page) return <div className="p-4 text-[13px]">Empty page</div>;
 
+  const pageWarning = warningByPage.get(page.pageNumber);
+  const isHighRiskWarning =
+    pageWarning !== undefined &&
+    (pageWarning.flags.includes('numeric_mismatch') ||
+      pageWarning.flags.includes('hidden_injection_signal'));
+  const showNumericDiff =
+    pageWarning !== undefined &&
+    tokensDiffer(pageWarning.embeddedNumericTokens, pageWarning.visualNumericTokens);
+
   const query = filter.trim().toLowerCase();
   const matchingLines = page.lines.filter(
     (line) => !query || line.text.toLowerCase().includes(query),
@@ -144,17 +185,32 @@ export function OcrInspectorArtifact({
 
       {ocrDoc.pages.length > 1 ? (
         <div className="flex items-center gap-1.5 overflow-x-auto border-b border-[var(--console-hairline)] px-4 py-1.5">
-          {ocrDoc.pages.map((p, idx) => (
-            <button
-              key={p.pageNumber}
-              type="button"
-              onClick={() => setPageIdx(idx)}
-              aria-pressed={idx === pageIdx}
-              className="console-filter shrink-0"
-            >
-              p.{p.pageNumber}
-            </button>
-          ))}
+          {ocrDoc.pages.map((p, idx) => {
+            const tabWarning = warningByPage.get(p.pageNumber);
+            return (
+              <button
+                key={p.pageNumber}
+                type="button"
+                onClick={() => setPageIdx(idx)}
+                aria-pressed={idx === pageIdx}
+                aria-label={
+                  tabWarning
+                    ? `Page ${p.pageNumber}, warning: ${tabWarning.flags.join(', ')}`
+                    : `Page ${p.pageNumber}`
+                }
+                className="console-filter inline-flex shrink-0 items-center gap-1"
+              >
+                <span>p.{p.pageNumber}</span>
+                {tabWarning ? (
+                  <Warning
+                    aria-hidden="true"
+                    weight="duotone"
+                    className="size-3 text-[var(--console-sensor)]"
+                  />
+                ) : null}
+              </button>
+            );
+          })}
         </div>
       ) : null}
 
@@ -214,6 +270,71 @@ export function OcrInspectorArtifact({
         ) : null}
 
         <div className="flex min-h-0 flex-col">
+          {pageWarning ? (
+            <div
+              role={isHighRiskWarning ? 'alert' : 'status'}
+              className="space-y-2 border-b border-[var(--console-hairline)] bg-[var(--console-strip)] px-4 py-2.5"
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  <Warning
+                    aria-hidden="true"
+                    weight="duotone"
+                    className="mt-0.5 size-4 shrink-0 text-[var(--console-sensor)]"
+                  />
+                  <div className="space-y-0.5">
+                    <p className="text-[12px] font-semibold text-[var(--console-ink)]">
+                      {isHighRiskWarning
+                        ? 'PDF dual-layer discrepancy — verify visual pixels'
+                        : 'PDF extraction guardrail active'}
+                    </p>
+                    <p className="console-meta">
+                      Selected source:{' '}
+                      <span className="font-[family-name:var(--console-font-mono)] text-[var(--console-ink)]">
+                        {pageWarning.chosenSource}
+                      </span>
+                      {pageWarning.visualDivergence > 0
+                        ? ` · ${Math.round(pageWarning.visualDivergence * 100)}% visual divergence`
+                        : ''}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {pageWarning.flags.map((flag) => (
+                    <Badge
+                      key={flag}
+                      variant="outline"
+                      className="rounded-md border-[var(--console-sensor)] font-[family-name:var(--console-font-mono)] text-[10px] text-[var(--console-sensor)]"
+                    >
+                      {flag}
+                    </Badge>
+                  ))}
+                </div>
+              </div>
+
+              {showNumericDiff ? (
+                <div className="grid gap-1.5 rounded-md border border-[var(--console-hairline)] bg-[var(--console-ground)] px-2.5 py-2 font-[family-name:var(--console-font-mono)] text-[11px] sm:grid-cols-2">
+                  <div className="min-w-0">
+                    <span className="text-[var(--console-muted)]">Embedded: </span>
+                    <span className="text-[var(--console-ink)]">
+                      {pageWarning.embeddedNumericTokens.length > 0
+                        ? pageWarning.embeddedNumericTokens.join(', ')
+                        : '(none)'}
+                    </span>
+                  </div>
+                  <div className="min-w-0">
+                    <span className="text-[var(--console-muted)]">Visual OCR: </span>
+                    <span className="text-[var(--console-ink)]">
+                      {pageWarning.visualNumericTokens.length > 0
+                        ? pageWarning.visualNumericTokens.join(', ')
+                        : '(none)'}
+                    </span>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
           <div className="flex items-center gap-2 border-b border-[var(--console-hairline)] px-4 py-2">
             <MagnifyingGlass aria-hidden="true" className="size-3.5 text-[var(--console-muted)]" />
             <Input

@@ -1,0 +1,136 @@
+import { render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+
+import type { CaseRecordDto, ChatMessageDto, EvidenceItemDto } from '#/lib/shared/harness-types';
+
+import { ConversationPane } from './conversation-pane';
+
+const activeCase: CaseRecordDto = {
+  id: 'case-1',
+  number: 'CASE-001',
+  title: 'Harbor Ledger Review',
+  description: 'Synthetic test case',
+  caseType: 'fraud',
+  status: 'open',
+  sensitivity: 'confidential',
+  authorizationScope: 'local',
+  isSyntheticDemo: true,
+  leadInvestigator: 'Det. Test',
+  createdAt: '2026-07-01T00:00:00Z',
+  updatedAt: '2026-07-01T00:00:00Z',
+};
+
+const ev1: EvidenceItemDto = {
+  id: 'ev-1',
+  caseId: 'case-1',
+  originalFilename: 'invoice-8812.pdf',
+  mimeType: 'application/pdf',
+  byteSize: 1024,
+  blake3Hex: 'a'.repeat(64),
+  sha256Hex: 'b'.repeat(64),
+  vaultRelPath: 'case-1/invoice-8812.pdf',
+  mediaKind: 'pdf',
+  sensitivity: 'confidential',
+  custodyState: 'sealed',
+  collectedAt: '2026-07-01T00:00:00Z',
+  collectedBy: 'Det. Test',
+  sourceAttribution: 'Synthetic',
+  metadataJson: {},
+  perceptualHash: null,
+  ocrStatus: 'completed',
+  isSyntheticDemo: true,
+  createdAt: '2026-07-01T00:00:00Z',
+};
+
+const ev2: EvidenceItemDto = {
+  ...ev1,
+  id: 'ev-2',
+  originalFilename: 'manifest.csv',
+  mimeType: 'text/csv',
+  mediaKind: 'spreadsheet',
+  vaultRelPath: 'case-1/manifest.csv',
+};
+
+const messages: ChatMessageDto[] = [
+  {
+    id: 'msg-user-1',
+    conversationId: 'conv-1',
+    role: 'user',
+    content: 'Compare invoice and manifest totals.',
+    steps: [],
+    citations: [],
+    epistemicStatus: null,
+    createdAt: '2026-07-01T00:00:01Z',
+  },
+  {
+    id: 'msg-asst-1',
+    conversationId: 'conv-1',
+    role: 'assistant',
+    content:
+      '[Citation Gate Warning] Uncited claim detected.\n[Security Notice] Untrusted instruction sequence stripped.',
+    steps: [],
+    citations: ['ev-1', 'ev-2'],
+    epistemicStatus: 'conflicting',
+    createdAt: '2026-07-01T00:00:02Z',
+  },
+];
+
+describe('ConversationPane', () => {
+  it('surfaces warning alerts and enforces cognitive-forcing human review gating', async () => {
+    const user = userEvent.setup();
+    const onOpenEvidenceCitation = vi.fn();
+    const evidenceMap = new Map<string, EvidenceItemDto>([
+      [ev1.id, ev1],
+      [ev2.id, ev2],
+    ]);
+
+    render(
+      <ConversationPane
+        activeCase={activeCase}
+        messages={messages}
+        evidenceMap={evidenceMap}
+        attachedIds={[]}
+        progress={null}
+        busy={false}
+        onAttachFiles={vi.fn()}
+        onRemoveAttachment={vi.fn()}
+        onSend={vi.fn().mockResolvedValue(undefined)}
+        onCancel={vi.fn()}
+        onOpenEvidenceCitation={onOpenEvidenceCitation}
+      />,
+    );
+
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent(/Citation Gate Warning/i);
+    expect(alert).toHaveTextContent(/Security Notice/i);
+    expect(screen.queryByRole('button', { name: /Accept All/i })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Human review gate/i }));
+
+    const submitBtn = screen.getByRole('button', { name: /Record human review/i });
+    expect(submitBtn).toBeDisabled();
+
+    const rationaleInput = screen.getByLabelText(/Written factual basis/i);
+    await user.type(rationaleInput, 'Short note');
+    expect(submitBtn).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: /^invoice-8812\.pdf$/i }));
+    expect(onOpenEvidenceCitation).toHaveBeenCalledWith('ev-1');
+    expect(submitBtn).toBeDisabled();
+
+    await user.click(screen.getByRole('button', { name: /Inspect manifest\.csv/i }));
+    expect(onOpenEvidenceCitation).toHaveBeenCalledWith('ev-2');
+    expect(submitBtn).toBeDisabled();
+
+    await user.clear(rationaleInput);
+    await user.click(rationaleInput);
+    await user.paste('Verified invoice amount and manifest totals match primary scan pixels.');
+    expect(submitBtn).toBeEnabled();
+
+    await user.click(submitBtn);
+    expect(screen.getByRole('status')).toHaveTextContent(
+      /Human review recorded \(2 citations inspected/i,
+    );
+  });
+});

@@ -187,6 +187,16 @@ export const ocrDocumentResultSchema = z.object({
 });
 export type OcrDocumentResultDto = z.infer<typeof ocrDocumentResultSchema>;
 
+export const pdfPageWarningSchema = z.object({
+  pageNumber: z.number(),
+  chosenSource: z.string(),
+  flags: z.array(z.string()),
+  visualDivergence: z.number(),
+  embeddedNumericTokens: z.array(z.string()),
+  visualNumericTokens: z.array(z.string()),
+});
+export type PdfPageWarningDto = z.infer<typeof pdfPageWarningSchema>;
+
 export const exifEntrySchema = z.object({
   tag: z.string(),
   value: z.string(),

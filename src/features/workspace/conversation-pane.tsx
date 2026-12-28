@@ -1,8 +1,10 @@
 'use client';
 
+import { CheckCircle } from '@phosphor-icons/react/dist/csr/CheckCircle';
 import { Lock } from '@phosphor-icons/react/dist/csr/Lock';
 import { Paperclip } from '@phosphor-icons/react/dist/csr/Paperclip';
 import { PaperPlaneRight } from '@phosphor-icons/react/dist/csr/PaperPlaneRight';
+import { ShieldWarning } from '@phosphor-icons/react/dist/csr/ShieldWarning';
 import { Sparkle } from '@phosphor-icons/react/dist/csr/Sparkle';
 import { StopCircle } from '@phosphor-icons/react/dist/csr/StopCircle';
 import { X } from '@phosphor-icons/react/dist/csr/X';
@@ -12,6 +14,7 @@ import { useState } from 'react';
 import { Badge } from '#/components/ui/badge';
 import { Button } from '#/components/ui/button';
 import { ScrollArea } from '#/components/ui/scroll-area';
+import { evaluateCognitiveForcingGate } from '#/lib/shared/accuracy/conformal-calibration';
 import {
   type CaseRecordDto,
   type ChatMessageDto,
@@ -19,6 +22,8 @@ import {
   epistemicLabel,
   type ProgressEventDto,
 } from '#/lib/shared/harness-types';
+
+const MIN_REVIEW_RATIONALE_CHARS = 24;
 
 const QUICK_PROMPTS = [
   'Read text and inspect metadata on attached evidence',
@@ -52,6 +57,25 @@ export function ConversationPane({
   onOpenEvidenceCitation: (evidenceId: string) => void;
 }): React.JSX.Element {
   const [draft, setDraft] = useState('');
+  const [viewedByMsg, setViewedByMsg] = useState<Record<string, string[]>>({});
+  const [openReviewMsgId, setOpenReviewMsgId] = useState<string | null>(null);
+  const [rationalesByMsg, setRationalesByMsg] = useState<Record<string, string>>({});
+  const [submittedByMsg, setSubmittedByMsg] = useState<
+    Record<string, { at: string; citationCount: number }>
+  >({});
+
+  function markCitationViewed(msgId: string, citationId: string) {
+    setViewedByMsg((prev) => {
+      const existing = prev[msgId] ?? [];
+      if (existing.includes(citationId)) return prev;
+      return { ...prev, [msgId]: [...existing, citationId] };
+    });
+  }
+
+  function handleInspectCitation(msgId: string, citationId: string) {
+    markCitationViewed(msgId, citationId);
+    onOpenEvidenceCitation(citationId);
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -84,6 +108,24 @@ export function ConversationPane({
         <div className="mx-auto max-w-2xl space-y-6">
           {messages.map((msg) => {
             const isUser = msg.role === 'user';
+            const hasCitationWarning = !isUser && msg.content.includes('[Citation Gate Warning]');
+            const hasSecurityNotice = !isUser && msg.content.includes('[Security Notice]');
+            const viewedForMsg = viewedByMsg[msg.id] ?? [];
+            const viewedSet = new Set(viewedForMsg);
+            const isReviewOpen = openReviewMsgId === msg.id;
+            const rationale = rationalesByMsg[msg.id] ?? '';
+            const submitted = submittedByMsg[msg.id];
+            const reviewGate = !isUser
+              ? evaluateCognitiveForcingGate(
+                  {
+                    requiredSpanIds: msg.citations,
+                    viewedSpanIds: viewedForMsg,
+                    writtenRationale: rationale,
+                    aiSynthesisRevealed: true,
+                  },
+                  MIN_REVIEW_RATIONALE_CHARS,
+                )
+              : null;
             return (
               <article
                 key={msg.id}
@@ -114,6 +156,32 @@ export function ConversationPane({
                   </div>
                 ) : null}
 
+                {hasCitationWarning || hasSecurityNotice ? (
+                  <div
+                    role="alert"
+                    className="flex items-start gap-2 rounded-md border border-[var(--console-hairline)] bg-[var(--console-strip)] px-3 py-2 text-[12px] text-[var(--console-ink)]"
+                  >
+                    <ShieldWarning
+                      aria-hidden="true"
+                      weight="duotone"
+                      className="mt-0.5 size-4 shrink-0 text-[var(--console-sensor)]"
+                    />
+                    <div className="space-y-0.5">
+                      <p className="font-semibold">
+                        {[
+                          hasCitationWarning ? 'Citation Gate Warning' : null,
+                          hasSecurityNotice ? 'Security Notice' : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </p>
+                      <p className="console-meta">
+                        Verify primary evidence directly before relying on this synthesis.
+                      </p>
+                    </div>
+                  </div>
+                ) : null}
+
                 {msg.steps.length > 0 ? (
                   <ol className="space-y-1 rounded-md border border-[var(--console-hairline)] bg-[var(--console-strip)] p-2.5 text-[12px]">
                     {msg.steps.map((step) => (
@@ -139,20 +207,149 @@ export function ConversationPane({
                 </p>
 
                 {!isUser && msg.citations.length > 0 ? (
-                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                    {msg.citations.map((cid) => {
-                      const ev = evidenceMap.get(cid);
-                      return (
-                        <button
-                          key={cid}
-                          type="button"
-                          onClick={() => onOpenEvidenceCitation(cid)}
-                          className="console-filter font-[family-name:var(--console-font-mono)] text-[11px]"
-                        >
-                          {ev?.originalFilename ?? cid.slice(0, 10)}
-                        </button>
-                      );
-                    })}
+                  <div className="space-y-2 pt-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {msg.citations.map((cid) => {
+                        const ev = evidenceMap.get(cid);
+                        const inspected = viewedSet.has(cid);
+                        return (
+                          <button
+                            key={cid}
+                            type="button"
+                            onClick={() => handleInspectCitation(msg.id, cid)}
+                            aria-label={`${ev?.originalFilename ?? cid.slice(0, 10)}${inspected ? ' (inspected)' : ''}`}
+                            className="console-filter inline-flex items-center gap-1 font-[family-name:var(--console-font-mono)] text-[11px]"
+                          >
+                            {inspected ? (
+                              <CheckCircle
+                                aria-hidden="true"
+                                weight="duotone"
+                                className="size-3 text-[var(--console-activity)]"
+                              />
+                            ) : null}
+                            <span>{ev?.originalFilename ?? cid.slice(0, 10)}</span>
+                          </button>
+                        );
+                      })}
+                      <button
+                        type="button"
+                        aria-expanded={isReviewOpen}
+                        aria-controls={`review-gate-${msg.id}`}
+                        onClick={() => setOpenReviewMsgId(isReviewOpen ? null : msg.id)}
+                        className="console-filter text-[11px]"
+                      >
+                        Human review gate
+                      </button>
+                    </div>
+
+                    {submitted ? (
+                      <p
+                        role="status"
+                        className="flex items-center gap-1.5 text-[12px] text-[var(--console-activity)]"
+                      >
+                        <CheckCircle aria-hidden="true" weight="duotone" className="size-3.5" />
+                        <span>
+                          Human review recorded ({submitted.citationCount} citation
+                          {submitted.citationCount === 1 ? '' : 's'} inspected · {submitted.at}).
+                        </span>
+                      </p>
+                    ) : null}
+
+                    {isReviewOpen && reviewGate ? (
+                      <div
+                        id={`review-gate-${msg.id}`}
+                        className="space-y-3 rounded-md border border-[var(--console-hairline)] bg-[var(--console-strip)] p-3"
+                      >
+                        <div className="space-y-1">
+                          <p className="text-[12px] font-semibold text-[var(--console-ink)]">
+                            Independent evidence verification
+                          </p>
+                          <p className="console-meta">
+                            Open every cited item and record your factual basis before signing off.
+                          </p>
+                        </div>
+
+                        {reviewGate.missingSpanIds.length > 0 ? (
+                          <div className="space-y-1.5">
+                            <p className="text-[11px] font-medium text-[var(--console-sensor)]">
+                              Uninspected citations ({reviewGate.missingSpanIds.length} remaining):
+                            </p>
+                            <div className="flex flex-wrap gap-1.5">
+                              {reviewGate.missingSpanIds.map((cid) => {
+                                const ev = evidenceMap.get(cid);
+                                const label = ev?.originalFilename ?? cid.slice(0, 10);
+                                return (
+                                  <button
+                                    key={cid}
+                                    type="button"
+                                    onClick={() => handleInspectCitation(msg.id, cid)}
+                                    className="console-filter font-[family-name:var(--console-font-mono)] text-[11px]"
+                                  >
+                                    Inspect {label}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        ) : (
+                          <p className="text-[12px] text-[var(--console-activity)]">
+                            All {msg.citations.length} cited evidence item(s) inspected.
+                          </p>
+                        )}
+
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <label
+                              htmlFor={`review-rationale-${msg.id}`}
+                              className="text-[12px] font-medium text-[var(--console-ink)]"
+                            >
+                              Written factual basis (min {MIN_REVIEW_RATIONALE_CHARS} characters)
+                            </label>
+                            <span className="console-meta font-[family-name:var(--console-font-mono)]">
+                              {rationale.trim().length}/{MIN_REVIEW_RATIONALE_CHARS}
+                            </span>
+                          </div>
+                          <textarea
+                            id={`review-rationale-${msg.id}`}
+                            rows={2}
+                            value={rationale}
+                            onChange={(e) =>
+                              setRationalesByMsg((prev) => ({ ...prev, [msg.id]: e.target.value }))
+                            }
+                            placeholder="Record the specific source facts checked from the primary evidence…"
+                            className="console-field w-full resize-y rounded-md border border-[var(--console-hairline)] bg-[var(--console-ground)] px-2.5 py-1.5 text-[12px] text-[var(--console-ink)] placeholder:text-[var(--console-muted)]"
+                          />
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="console-meta">
+                            {reviewGate.canSubmitDecision
+                              ? 'Ready to record investigator review.'
+                              : 'Requires all citations viewed and written rationale.'}
+                          </span>
+                          <Button
+                            type="button"
+                            size="sm"
+                            className="console-action"
+                            disabled={!reviewGate.canSubmitDecision}
+                            onClick={() => {
+                              setSubmittedByMsg((prev) => ({
+                                ...prev,
+                                [msg.id]: {
+                                  at: new Date().toLocaleTimeString([], {
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  }),
+                                  citationCount: msg.citations.length,
+                                },
+                              }));
+                            }}
+                          >
+                            Record human review
+                          </Button>
+                        </div>
+                      </div>
+                    ) : null}
                   </div>
                 ) : null}
               </article>
