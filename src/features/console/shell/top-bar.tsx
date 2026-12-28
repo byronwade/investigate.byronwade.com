@@ -1,7 +1,7 @@
 import { CaretDown } from '@phosphor-icons/react/dist/csr/CaretDown';
 import { MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
 import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
 import { ThemeToggle } from '#/components/theme-toggle';
 import { ActionButton } from '#/components/ui/action-button';
 import { Avatar, AvatarFallback } from '#/components/ui/avatar';
@@ -9,12 +9,17 @@ import { Button } from '#/components/ui/button';
 import { DEFAULT_CASE_ID } from '#/features/console/data/case-id';
 import type { CaseRecord } from '#/features/console/data/types';
 import { ConsoleLink } from './console-link';
+import { lazyControl } from './lazy-control';
 import { paperReferenceNav, shortCaseTitle } from './nav';
 
-const loadNewMenu = () => import('./new-menu');
-const NewMenu = lazy(loadNewMenu);
-const loadPalette = () => import('./command-palette');
-const CommandPalette = lazy(loadPalette);
+const { Control: NewMenu, preload: loadNewMenu } = lazyControl(
+  'create',
+  () => import('./new-menu'),
+);
+const { Control: CommandPalette, preload: loadPalette } = lazyControl(
+  'commands',
+  () => import('./command-palette'),
+);
 
 export function TopBar({ caseRecord, crumb }: { caseRecord?: CaseRecord; crumb?: string }) {
   const title = caseRecord ? shortCaseTitle(caseRecord.title) : crumb;
@@ -28,6 +33,7 @@ export function TopBar({ caseRecord, crumb }: { caseRecord?: CaseRecord; crumb?:
     function togglePalette(event: KeyboardEvent) {
       if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k' || event.repeat)
         return;
+      if (document.querySelector('dialog[open]')) return;
       if (!commandOpen && document.querySelector('[role="dialog"], [role="menu"]')) return;
       event.preventDefault();
       setCommandOpen(!commandOpen);
@@ -118,6 +124,7 @@ export function TopBar({ caseRecord, crumb }: { caseRecord?: CaseRecord; crumb?:
 }
 
 function CreationMenu({ caseId }: { caseId: string }) {
+  const button = useRef<HTMLButtonElement>(null);
   const [activation, setActivation] = useState<'keyboard' | 'pointer'>();
   const trigger = (
     <Button
@@ -126,6 +133,7 @@ function CreationMenu({ caseId }: { caseId: string }) {
       size="sm"
       className="size-11 rounded-full px-0 lg:h-8 lg:w-auto lg:rounded-md lg:bg-primary lg:px-3 lg:text-[13px] lg:text-primary-foreground lg:hover:bg-primary/90 lg:hover:text-primary-foreground"
       aria-label="New"
+      ref={button}
       {...(activation
         ? {}
         : {
@@ -150,7 +158,12 @@ function CreationMenu({ caseId }: { caseId: string }) {
   if (activation)
     return (
       <Suspense fallback={<span aria-busy="true">{trigger}</span>}>
-        <NewMenu caseId={caseId} keyboard={activation === 'keyboard'}>
+        <NewMenu
+          caseId={caseId}
+          keyboard={activation === 'keyboard'}
+          trigger={button}
+          onOpenChange={() => setActivation(undefined)}
+        >
           {trigger}
         </NewMenu>
       </Suspense>

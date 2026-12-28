@@ -6,6 +6,7 @@ import {
   DropdownMenuTrigger,
 } from '#/components/ui/dropdown-menu';
 import { ConsoleLink } from './console-link';
+import { creationDestinations, resolveCaseNavTo } from './nav';
 
 export default function NewMenu({
   caseId,
@@ -25,23 +26,24 @@ export default function NewMenu({
       <DropdownMenuContent
         align="end"
         className="w-44"
+        onCloseAutoFocus={(event) => {
+          // The case shell can outlive a route change and finish closing after
+          // the router has moved focus. Escape should still restore the trigger.
+          if (document.activeElement?.id === 'console-main') event.preventDefault();
+        }}
         onFocus={(event) => {
           if (!focusFirst.current || event.target !== event.currentTarget || !first.current) return;
           focusFirst.current = false;
           first.current.focus({ preventScroll: true });
         }}
       >
-        <DropdownMenuItem asChild>
-          <ConsoleLink ref={first} to={`/console/cases/${caseId}/leads`}>
-            New lead
-          </ConsoleLink>
-        </DropdownMenuItem>
-        <DropdownMenuItem asChild>
-          <ConsoleLink to={`/console/cases/${caseId}/evidence`}>New evidence</ConsoleLink>
-        </DropdownMenuItem>
-        <DropdownMenuItem asChild>
-          <ConsoleLink to={`/console/cases/${caseId}/interview`}>New interview</ConsoleLink>
-        </DropdownMenuItem>
+        {creationDestinations.map(({ to, label }, index) => (
+          <DropdownMenuItem key={label} asChild>
+            <ConsoleLink ref={index === 0 ? first : null} to={resolveCaseNavTo(to, caseId)}>
+              {label}
+            </ConsoleLink>
+          </DropdownMenuItem>
+        ))}
       </DropdownMenuContent>
     </DropdownMenu>
   );

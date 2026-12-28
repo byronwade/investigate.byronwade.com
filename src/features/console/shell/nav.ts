@@ -321,6 +321,12 @@ export const agencyCommandDestinations: CaseNavItem[] = agencySidebarGroups.flat
   (group) => group.items,
 );
 
+export const creationDestinations = [
+  { to: '/console/cases/$caseId/leads', label: 'New lead' },
+  { to: '/console/cases/$caseId/evidence', label: 'New evidence' },
+  { to: '/console/cases/$caseId/interview', label: 'New interview' },
+];
+
 export function resolveCaseNavTo(to: string, caseId: string): string {
   return to.replaceAll('$caseId', caseId);
 }

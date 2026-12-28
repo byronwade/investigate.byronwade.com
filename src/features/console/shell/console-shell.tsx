@@ -1,14 +1,15 @@
-import { lazy, type ReactNode, Suspense, useRef, useState } from 'react';
+import { type ReactNode, Suspense, useRef, useState } from 'react';
 import { DEFAULT_CASE_ID } from '#/features/console/data/case-id';
 import type { CaseRecord } from '#/features/console/data/types';
 import { ConsoleToastProvider } from '#/features/console/ui/console-toast';
 import { CaseTabs } from './case-tabs';
 import { ClassificationStrip } from './classification-strip';
+import { lazyControl } from './lazy-control';
 import { MobileTabBar } from './mobile-tab-bar';
 import { Sidebar } from './sidebar';
 import { TopBar } from './top-bar';
 
-const MobileNav = lazy(() => import('./mobile-nav'));
+const { Control: MobileNav } = lazyControl('more', () => import('./mobile-nav'));
 
 export type ShellContent = { children: ReactNode; rail?: ReactNode };
 type ShellProps = ShellContent &
@@ -73,7 +74,7 @@ function ShellLayout(props: ShellProps) {
             onOpenChange={setOpen}
             variant={variant}
             caseId={caseId}
-            moreButton={moreButton}
+            trigger={moreButton}
           />
         </Suspense>
       ) : null}

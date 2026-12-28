@@ -129,3 +129,17 @@ test('New opens on the first keyboard action and returns focus on Escape', async
   await expect(page).toHaveURL(/northridge\/interview$/);
   await expect(page.locator('#console-main')).toBeFocused();
 });
+
+test('the New menu leaves focus in the case after it finishes closing', async ({ page }) => {
+  await page.goto('/console/cases/northridge/overview');
+  const trigger = page.getByRole('button', { name: 'New', exact: true });
+  await trigger.click();
+  await page.getByRole('menuitem', { name: 'New interview' }).click();
+  await expect(page.getByRole('heading', { level: 1, name: 'Interview transcript' })).toBeVisible();
+  await expect(page.locator('[data-slot="dropdown-menu-content"]')).toHaveCount(0);
+  await expect(page.locator('#console-main')).toBeFocused();
+  await trigger.click();
+  await expect(page.getByRole('menuitem', { name: 'New lead' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(trigger).toBeFocused();
+});

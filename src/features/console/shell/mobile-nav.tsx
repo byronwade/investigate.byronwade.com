@@ -17,12 +17,12 @@ import { SidebarNav } from './sidebar-nav';
 export default function MobileNav({
   open,
   onOpenChange,
-  moreButton,
+  trigger,
   variant = 'case',
   caseId = DEFAULT_CASE_ID,
 }: {
   open: boolean;
-  moreButton: React.RefObject<HTMLButtonElement | null>;
+  trigger: React.RefObject<HTMLButtonElement | null>;
   onOpenChange: (open: boolean) => void;
   variant?: 'agency' | 'case';
   caseId?: string;
@@ -34,7 +34,7 @@ export default function MobileNav({
         side="bottom"
         onCloseAutoFocus={(event) => {
           event.preventDefault();
-          if (!navigating.current) moreButton.current?.focus();
+          if (!navigating.current) trigger.current?.focus();
           navigating.current = false;
         }}
         showCloseButton
