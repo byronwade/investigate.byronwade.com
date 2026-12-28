@@ -283,6 +283,47 @@ class CleanHeadCheck(unittest.TestCase):
             with self.assertRaises(Invalid):
                 delivery.clean_head(allow_catalog=True)
 
+    def test_materialize_bootstraps_shipped_proposed_catalog_and_rejects_unexpected_published(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder).resolve() / "catalog.json"
+            shipped = delivery.CATALOG.read_bytes()
+            target.write_bytes(shipped)
+
+            approved = {
+                "schema": 1,
+                "revision": "a" * 64,
+                "editions": [
+                    {
+                        "version": 1,
+                        "issued": "2026-12-27T00:00:00Z",
+                        "notice": "initial",
+                        "sha256": "b" * 64,
+                        "report": {"id": FIRST, "status": "completed"},
+                    }
+                ],
+            }
+            delivery.materialize(target, approved, None)
+            self.assertEqual(encode(parse(target.read_bytes())), encode(approved))
+
+            other = {
+                "schema": 1,
+                "revision": "c" * 64,
+                "editions": [
+                    {
+                        "version": 2,
+                        "issued": "2026-12-28T00:00:00Z",
+                        "notice": "updated-evidence",
+                        "sha256": "d" * 64,
+                        "report": {"id": FIRST, "status": "completed"},
+                    }
+                ],
+            }
+            with self.assertRaisesRegex(Invalid, "unexpected catalog, reconcile before writing"):
+                delivery.materialize(target, other, None)
+
+            with self.assertRaisesRegex(Invalid, "unexpected catalog, reconcile before writing"):
+                delivery.materialize(target, other, encode({"schema": 1, "editions": []}))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -62,6 +62,22 @@ def register_lock(db):
     return exclusive(path.with_suffix(".delivery.lock"))
 
 
+def _is_bootstrap_catalog(current):
+    editions = current.get("editions") if isinstance(current, dict) else None
+    return (
+        isinstance(current, dict)
+        and current.get("schema") == 1
+        and isinstance(editions, list)
+        and bool(editions)
+        and all(
+            isinstance(e, dict)
+            and isinstance(e.get("report"), dict)
+            and e["report"].get("status") == "proposed"
+            for e in editions
+        )
+    )
+
+
 def materialize(path, catalog, prior):
     """Replace exactly one generated public file with Biome-compliant sorted JSON."""
     require(path.name == "catalog.json" and not path.is_symlink(), "invalid catalog destination")
@@ -76,7 +92,11 @@ def materialize(path, catalog, prior):
         current = parse(path.read_bytes())
         if encode(current) == encode(catalog):
             return
-        require(prior and encode(current) == prior, "unexpected catalog, reconcile before writing")
+        require(
+            (prior and encode(current) == prior)
+            or (prior is None and _is_bootstrap_catalog(current)),
+            "unexpected catalog, reconcile before writing",
+        )
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temp:
         tmp = Path(temp.name)
         temp.write(data)
