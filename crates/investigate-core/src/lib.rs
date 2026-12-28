@@ -473,6 +473,7 @@ mod tests {
         assert_eq!(ocr_normalized_similarity("---", "..."), 0.0);
         assert_eq!(ocr_normalized_similarity("Иван Петров", "Иван Петров"), 1.0);
         assert_eq!(ocr_normalized_similarity("𠮀", "𠮁"), 0.0);
+        assert_eq!(ocr_normalized_similarity("ΟΣ", "ος"), 1.0);
     }
 
     #[test]

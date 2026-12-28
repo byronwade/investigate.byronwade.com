@@ -1,7 +1,7 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Cursor, Read};
 
-use calamine::{open_workbook_auto_from_rs, Reader};
+use calamine::{open_workbook_auto_from_rs, DataRef, Reader, Xlsx};
 use investigate_core::{
     scan_untrusted_evidence, CoreError, CoreResult, EpistemicStatus, MediaKind, OcrPageResult,
 };
@@ -514,6 +514,9 @@ const MAX_TABLE_ROWS: usize = 501;
 const MAX_TABLE_COLS: usize = 64;
 const MAX_TABLE_CELLS: usize = 16_000;
 const MAX_TABLE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_SPREADSHEET_INDEX_ROWS: usize = 1000;
+const MAX_SPREADSHEET_INDEX_COLS: usize = 256;
+const MAX_XLSX_SCAN_CELLS: usize = 200_000;
 
 /// Parse RFC 4180 CSV content handling quoted fields, escaped quotes (`""`), and CRLF/LF.
 /// Preserves raw cell whitespace and empty records (including final quoted empty record);
@@ -1031,11 +1034,149 @@ fn extract_docx(bytes: &[u8]) -> CoreResult<(Vec<OcrPageResult>, Vec<StructuredT
     ))
 }
 
+fn format_xlsx_data_ref(val: &DataRef<'_>) -> String {
+    match val {
+        DataRef::Int(v) => v.to_string(),
+        DataRef::Float(v) => v.to_string(),
+        DataRef::String(v) => v.clone(),
+        DataRef::SharedString(v) => (*v).to_string(),
+        DataRef::Bool(v) => v.to_string(),
+        DataRef::DateTime(v) => format!("{v}"),
+        DataRef::DateTimeIso(v) | DataRef::DurationIso(v) => v.clone(),
+        DataRef::Error(e) => format!("{e}"),
+        DataRef::Empty => String::new(),
+    }
+}
+
+fn extract_xlsx_streaming(bytes: &[u8]) -> CoreResult<(Vec<OcrPageResult>, Vec<StructuredTable>)> {
+    {
+        let mut archive = ZipArchive::new(Cursor::new(bytes))
+            .map_err(|e| CoreError::Validation(format!("XLSX zip decode failed: {e}")))?;
+        if archive.len() > MAX_DOCX_ENTRIES {
+            return Err(CoreError::Validation(
+                "XLSX archive exceeds entry safety limit".to_string(),
+            ));
+        }
+        let mut total_uncompressed = 0_u64;
+        for i in 0..archive.len() {
+            if let Ok(entry) = archive.by_index(i) {
+                total_uncompressed = total_uncompressed.saturating_add(entry.size());
+                if total_uncompressed > MAX_DOCUMENT_INPUT_BYTES as u64 {
+                    return Err(CoreError::Validation(
+                        "XLSX archive exceeds uncompressed safety limit".to_string(),
+                    ));
+                }
+            }
+        }
+    }
+    let mut xlsx: Xlsx<_> = Xlsx::new(Cursor::new(bytes))
+        .map_err(|e| CoreError::Validation(format!("XLSX decode failed: {e}")))?;
+    let sheet_names = xlsx.sheet_names().to_vec();
+    let mut pages = Vec::new();
+    let mut tables = Vec::new();
+    for (idx, name) in sheet_names.into_iter().enumerate() {
+        let page_number = (idx as u32) + 1;
+        let Ok(mut reader) = xlsx.worksheet_cells_reader(&name) else {
+            continue;
+        };
+        let mut index_rows: BTreeMap<usize, BTreeMap<usize, String>> = BTreeMap::new();
+        let mut table_rows: BTreeMap<usize, BTreeMap<usize, String>> = BTreeMap::new();
+        let mut index_bytes = 0_usize;
+        let mut table_cells = 0_usize;
+        let mut table_bytes = 0_usize;
+        let mut scanned_cells = 0_usize;
+        let mut sheet_truncated = false;
+
+        while let Some(cell) = reader
+            .next_cell()
+            .map_err(|e| CoreError::Validation(format!("XLSX stream error: {e}")))?
+        {
+            scanned_cells = scanned_cells.saturating_add(1);
+            if scanned_cells > MAX_XLSX_SCAN_CELLS {
+                sheet_truncated = true;
+                break;
+            }
+            let (r_u32, c_u32) = cell.get_position();
+            let r = r_u32 as usize;
+            let c = c_u32 as usize;
+            let s = format_xlsx_data_ref(cell.get_value());
+            if r < MAX_SPREADSHEET_INDEX_ROWS
+                && c < MAX_SPREADSHEET_INDEX_COLS
+                && index_bytes.saturating_add(s.len()) <= MAX_TEXT_PREVIEW_BYTES
+            {
+                index_bytes = index_bytes.saturating_add(s.len());
+                index_rows.entry(r).or_default().insert(c, s.clone());
+            }
+            if r >= MAX_TABLE_ROWS || c >= MAX_TABLE_COLS {
+                sheet_truncated = true;
+                continue;
+            }
+            if table_cells >= MAX_TABLE_CELLS
+                || table_bytes.saturating_add(s.len()) > MAX_TABLE_BYTES
+            {
+                sheet_truncated = true;
+                continue;
+            }
+            table_bytes = table_bytes.saturating_add(s.len());
+            table_cells = table_cells.saturating_add(1);
+            table_rows.entry(r).or_default().insert(c, s);
+        }
+
+        let mut text = format!("# Sheet: {name}\n");
+        for cols in index_rows.into_values() {
+            if text.len() >= MAX_TEXT_PREVIEW_BYTES {
+                break;
+            }
+            for (pos, val) in cols.into_values().enumerate() {
+                if pos > 0 && text.len() < MAX_TEXT_PREVIEW_BYTES {
+                    text.push('\t');
+                }
+                if text.len().saturating_add(val.len()) > MAX_TEXT_PREVIEW_BYTES {
+                    break;
+                }
+                text.push_str(&val);
+            }
+            if text.len() < MAX_TEXT_PREVIEW_BYTES {
+                text.push('\n');
+            }
+        }
+
+        let sheet_rows: Vec<Vec<String>> = table_rows
+            .into_values()
+            .map(|cols| {
+                let max_col = cols.keys().next_back().copied().unwrap_or(0);
+                let mut row = Vec::with_capacity(max_col.saturating_add(1));
+                for col_idx in 0..=max_col {
+                    row.push(cols.get(&col_idx).cloned().unwrap_or_default());
+                }
+                row
+            })
+            .collect();
+        if let Some(table) = build_structured_table(name, page_number, sheet_rows, sheet_truncated)
+        {
+            tables.push(table);
+        }
+        pages.push(OcrPageResult {
+            page_number,
+            width: 0,
+            height: 0,
+            engine: "calamine-streaming".to_string(),
+            extraction_method: "structured_table".to_string(),
+            duration_ms: 0,
+            text_angle_deg: None,
+            full_text: text.trim().to_string(),
+            lines: Vec::new(),
+        });
+    }
+    Ok((pages, tables))
+}
+
 fn extract_spreadsheet(
     bytes: &[u8],
     filename: &str,
 ) -> CoreResult<(Vec<OcrPageResult>, Vec<StructuredTable>)> {
-    if filename.to_ascii_lowercase().ends_with(".csv") {
+    let lower_name = filename.to_ascii_lowercase();
+    if lower_name.ends_with(".csv") {
         let slice = if bytes.len() > MAX_TEXT_PREVIEW_BYTES {
             &bytes[..MAX_TEXT_PREVIEW_BYTES]
         } else {
@@ -1069,6 +1210,15 @@ fn extract_spreadsheet(
             tables,
         ));
     }
+    let is_xlsx_zip = lower_name.ends_with(".xlsx")
+        || lower_name.ends_with(".xlsm")
+        || (bytes.starts_with(b"PK\x03\x04")
+            && ZipArchive::new(Cursor::new(bytes))
+                .ok()
+                .is_some_and(|mut z| z.by_name("xl/workbook.xml").is_ok()));
+    if is_xlsx_zip {
+        return extract_xlsx_streaming(bytes);
+    }
     let mut workbook = open_workbook_auto_from_rs(Cursor::new(bytes))
         .map_err(|e| CoreError::Validation(format!("spreadsheet decode failed: {e}")))?;
     let sheet_names = workbook.sheet_names().to_vec();
@@ -1083,9 +1233,9 @@ fn extract_spreadsheet(
             let mut sheet_cells = 0_usize;
             let mut sheet_bytes = 0_usize;
             let mut stop_table_collect = false;
-            for (row_idx, row) in range.rows().take(1000).enumerate() {
+            for (row_idx, row) in range.rows().take(MAX_SPREADSHEET_INDEX_ROWS).enumerate() {
                 if text.len() < MAX_TEXT_PREVIEW_BYTES {
-                    for (col_idx, cell) in row.iter().enumerate() {
+                    for (col_idx, cell) in row.iter().take(MAX_SPREADSHEET_INDEX_COLS).enumerate() {
                         let s = cell.to_string();
                         if col_idx > 0 && text.len() < MAX_TEXT_PREVIEW_BYTES {
                             text.push('\t');
@@ -1159,7 +1309,11 @@ fn extract_plain_text(bytes: &[u8]) -> Vec<OcrPageResult> {
     } else {
         bytes
     };
-    let text = String::from_utf8_lossy(slice).to_string();
+    let text = String::from_utf8_lossy(slice);
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
     vec![OcrPageResult {
         page_number: 1,
         width: 0,
@@ -1168,7 +1322,7 @@ fn extract_plain_text(bytes: &[u8]) -> Vec<OcrPageResult> {
         extraction_method: "plain_text".to_string(),
         duration_ms: 0,
         text_angle_deg: None,
-        full_text: text.trim().to_string(),
+        full_text: trimmed.to_string(),
         lines: Vec::new(),
     }]
 }

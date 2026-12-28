@@ -545,4 +545,176 @@ mod tests {
         .unwrap();
         assert!(restricted_target.policy_blocked_external);
     }
+
+    #[test]
+    fn check_api_key_transport_should_reject_spoofed_localhost_and_userinfo() {
+        assert!(
+            llm::check_api_key_transport("http://localhost.evil.com", Some("sk-test")).is_err()
+        );
+        assert!(
+            llm::check_api_key_transport("http://127.0.0.1@evil.com", Some("sk-test")).is_err()
+        );
+        assert!(
+            llm::check_api_key_transport("https://user@api.example.invalid", Some("sk-test"))
+                .is_err()
+        );
+        assert!(llm::check_api_key_transport("http://127.0.0.1:11434", Some("sk-test")).is_ok());
+        assert!(
+            llm::check_api_key_transport("https://api.example.invalid", Some("sk-test")).is_ok()
+        );
+    }
+
+    #[tokio::test]
+    async fn synthesize_should_not_follow_307_redirects_for_local_ollama() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let target_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_addr = target_listener.local_addr().unwrap();
+        let hit_target = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let hit_target_clone = hit_target.clone();
+        let target_task = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = target_listener.accept().await {
+                hit_target_clone.store(true, std::sync::atomic::Ordering::SeqCst);
+                let mut buf = [0_u8; 512];
+                let _ = sock.read(&mut buf).await;
+                let _ = sock
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
+                    .await;
+            }
+        });
+
+        let redirect_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let redirect_addr = redirect_listener.local_addr().unwrap();
+        let redirect_task = tokio::spawn(async move {
+            if let Ok((mut sock, _)) = redirect_listener.accept().await {
+                let mut buf = [0_u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 307 Temporary Redirect\r\nLocation: http://{target_addr}/api/chat\r\nContent-Length: 0\r\n\r\n"
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let ctx =
+            CaseAuthContext::local_investigator("det-1", BTreeSet::from(["case-a".to_string()]));
+        let local_ollama = AiProviderConfig {
+            provider_kind: AiProviderKind::Ollama,
+            base_url: format!("http://{redirect_addr}"),
+            model: "llama3".to_string(),
+            allow_external_for_non_restricted: false,
+            has_api_key: false,
+        };
+        let res = synthesize_with_policy(
+            &ctx,
+            "case-a",
+            &local_ollama,
+            None,
+            "summarize",
+            &[],
+            &[],
+            "local summary",
+            "meta",
+        )
+        .await
+        .unwrap();
+        let _ = redirect_task.await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        target_task.abort();
+        assert!(!hit_target.load(std::sync::atomic::Ordering::SeqCst));
+        assert_eq!(res.provider_used, "deterministic-rust-local");
+    }
+
+    #[test]
+    fn verify_citations_should_split_bare_and_and_check_plain_integers_and_single_digit_currency() {
+        let excerpts = vec![
+            EvidenceExcerpt {
+                evidence_id: "ev-a".to_string(),
+                label: "doc_a.pdf".to_string(),
+                sensitivity: SensitivityLevel::Internal,
+                content: "Invoice A total due $1,000.00.".to_string(),
+            },
+            EvidenceExcerpt {
+                evidence_id: "ev-b".to_string(),
+                label: "doc_b.pdf".to_string(),
+                sensitivity: SensitivityLevel::Internal,
+                content: "Invoice B total due $9,000.00.".to_string(),
+            },
+        ];
+
+        let bad_bare = verify_citations_against_excerpts(
+            "[ev-a] billed $9,000.00 and [ev-b] billed $9,000.00.",
+            &excerpts,
+        );
+        assert!(!bad_bare.all_verified);
+        assert!(bad_bare.unverified_numbers.iter().any(|n| n == "9000"));
+
+        let bad_int = verify_citations_against_excerpts("[ev-a] billed 9000.", &excerpts);
+        assert!(!bad_int.all_verified);
+        assert!(bad_int.unverified_numbers.iter().any(|n| n == "9000"));
+
+        let bad_single_dollar = verify_citations_against_excerpts("[ev-a] billed $5.", &excerpts);
+        assert!(!bad_single_dollar.all_verified);
+        assert!(bad_single_dollar
+            .unverified_numbers
+            .iter()
+            .any(|n| n == "5"));
+
+        let bad_comma_split = verify_citations_against_excerpts(
+            "$9,000.00 [ev-a], [ev-b] billed $9,000.00.",
+            &excerpts,
+        );
+        assert!(!bad_comma_split.all_verified);
+        assert!(bad_comma_split
+            .unverified_numbers
+            .iter()
+            .any(|n| n == "9000"));
+
+        let bad_two_digit = verify_citations_against_excerpts("[ev-a] billed 50.", &excerpts);
+        assert!(!bad_two_digit.all_verified);
+        assert!(bad_two_digit.unverified_numbers.iter().any(|n| n == "50"));
+    }
+
+    #[tokio::test]
+    async fn run_turn_should_reject_stale_policy_epoch_without_persisting_assistant_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let storage = Storage::open(dir.path()).unwrap();
+        let router = OcrRouter::new(dir.path());
+        let orchestrator = HarnessOrchestrator::new(storage.clone(), router);
+        let ctx = CaseAuthContext::local_investigator(
+            "det-1",
+            BTreeSet::from(["case-northridge-demo".to_string()]),
+        );
+        let convo = investigate_core::ConversationRecord {
+            id: Uuid::new_v4().to_string(),
+            case_id: "case-northridge-demo".to_string(),
+            title: "Epoch test".to_string(),
+            created_at: Utc::now(),
+            updated_at: Utc::now(),
+        };
+        storage.db.create_conversation(&convo).unwrap();
+        let stale_epoch = storage.search.policy_epoch();
+        storage.search.bump_policy_epoch();
+
+        let cfg = AiProviderConfig::default();
+        let err = orchestrator
+            .run_turn(
+                &HarnessTurnRequest {
+                    ctx: &ctx,
+                    case_id: "case-northridge-demo",
+                    conversation_id: &convo.id,
+                    prompt: "Check records",
+                    attached_evidence_ids: &[],
+                    provider_config: &cfg,
+                    api_key: None,
+                    policy_epoch: Some(stale_epoch),
+                },
+                |_| {},
+            )
+            .await;
+        assert!(err.is_err());
+        let msgs = storage.db.list_messages(&convo.id).unwrap();
+        assert!(!msgs.iter().any(|m| m.role == "assistant"));
+    }
 }

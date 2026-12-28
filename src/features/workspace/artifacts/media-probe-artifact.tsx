@@ -3,7 +3,7 @@
 import { MagnifyingGlass } from '@phosphor-icons/react/dist/csr/MagnifyingGlass';
 import { Warning } from '@phosphor-icons/react/dist/csr/Warning';
 import type * as React from 'react';
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 
 import { Badge } from '#/components/ui/badge';
 import { Button } from '#/components/ui/button';
@@ -38,10 +38,12 @@ export function MediaProbeArtifact({
   caseId?: string;
   artifact: WorkspaceArtifactDto;
 }): React.JSX.Element {
-  const probe = artifact.payloadJson as unknown as MediaProbeResultDto;
-  const streams = Array.isArray(probe.streams) ? probe.streams : [];
-  const timestamps = Array.isArray(probe.timestamps) ? probe.timestamps : [];
-  const conflicts = Array.isArray(probe.timestampConflicts) ? probe.timestampConflicts : [];
+  const probe = (
+    artifact.payloadJson && typeof artifact.payloadJson === 'object' ? artifact.payloadJson : null
+  ) as Partial<MediaProbeResultDto> | null;
+  const streams = Array.isArray(probe?.streams) ? probe.streams : [];
+  const timestamps = Array.isArray(probe?.timestamps) ? probe.timestamps : [];
+  const conflicts = Array.isArray(probe?.timestampConflicts) ? probe.timestampConflicts : [];
 
   const sourceAInputId = useId();
   const sourceBInputId = useId();
@@ -58,8 +60,25 @@ export function MediaProbeArtifact({
   const [alibiResult, setAlibiResult] = useState<AlibiEvaluationDto | null>(null);
   const [alibiError, setAlibiError] = useState<string | null>(null);
   const [evaluating, setEvaluating] = useState(false);
+  const evalSeqRef = useRef(0);
+
+  function invalidateCalibration() {
+    evalSeqRef.current += 1;
+    setAlibiResult(null);
+    setAlibiError(null);
+    setEvaluating(false);
+  }
+
+  if (!probe || (streams.length === 0 && timestamps.length === 0 && !probe.formatName)) {
+    return (
+      <div className="p-4 text-[13px] text-[var(--console-muted)]">
+        Media probe data is unavailable for this evidence item.
+      </div>
+    );
+  }
 
   async function handleEvaluateAlibi() {
+    const seq = ++evalSeqRef.current;
     setAlibiResult(null);
     setAlibiError(null);
     if (sourceAIdx === sourceBIdx) {
@@ -123,11 +142,15 @@ export function MediaProbeArtifact({
         },
         parsedTravel,
       );
+      if (seq !== evalSeqRef.current) return;
       setAlibiResult(result);
     } catch (err) {
+      if (seq !== evalSeqRef.current) return;
       setAlibiError(err instanceof Error ? err.message : 'Temporal interval evaluation failed.');
     } finally {
-      setEvaluating(false);
+      if (seq === evalSeqRef.current) {
+        setEvaluating(false);
+      }
     }
   }
 
@@ -218,8 +241,7 @@ export function MediaProbeArtifact({
                   value={sourceAIdx}
                   onChange={(e) => {
                     setSourceAIdx(Number(e.target.value));
-                    setAlibiResult(null);
-                    setAlibiError(null);
+                    invalidateCalibration();
                   }}
                   className="console-field h-8 w-full rounded-md border border-[var(--console-hairline)] bg-[var(--console-ground)] px-2 text-[12px] text-[var(--console-ink)]"
                 >
@@ -242,8 +264,7 @@ export function MediaProbeArtifact({
                   value={sourceBIdx}
                   onChange={(e) => {
                     setSourceBIdx(Number(e.target.value));
-                    setAlibiResult(null);
-                    setAlibiError(null);
+                    invalidateCalibration();
                   }}
                   className="console-field h-8 w-full rounded-md border border-[var(--console-hairline)] bg-[var(--console-ground)] px-2 text-[12px] text-[var(--console-ink)]"
                 >
@@ -266,8 +287,7 @@ export function MediaProbeArtifact({
                   value={tzCertainty}
                   onChange={(e) => {
                     setTzCertainty(e.target.value as TzCertaintyDto);
-                    setAlibiResult(null);
-                    setAlibiError(null);
+                    invalidateCalibration();
                   }}
                   className="console-field h-8 w-full rounded-md border border-[var(--console-hairline)] bg-[var(--console-ground)] px-2 text-[12px] text-[var(--console-ink)]"
                 >
@@ -292,8 +312,7 @@ export function MediaProbeArtifact({
                   value={offsetMs}
                   onChange={(e) => {
                     setOffsetMs(e.target.value);
-                    setAlibiResult(null);
-                    setAlibiError(null);
+                    invalidateCalibration();
                   }}
                   className="console-field h-8 bg-[var(--console-ground)]"
                 />
@@ -312,8 +331,7 @@ export function MediaProbeArtifact({
                   value={uncertaintyMs}
                   onChange={(e) => {
                     setUncertaintyMs(e.target.value);
-                    setAlibiResult(null);
-                    setAlibiError(null);
+                    invalidateCalibration();
                   }}
                   className="console-field h-8 bg-[var(--console-ground)]"
                 />
@@ -332,8 +350,7 @@ export function MediaProbeArtifact({
                   value={requiredTravelMs}
                   onChange={(e) => {
                     setRequiredTravelMs(e.target.value);
-                    setAlibiResult(null);
-                    setAlibiError(null);
+                    invalidateCalibration();
                   }}
                   className="console-field h-8 bg-[var(--console-ground)]"
                 />

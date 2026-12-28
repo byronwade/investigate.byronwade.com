@@ -659,51 +659,75 @@ impl HarnessOrchestrator {
             .storage
             .search
             .search_authorized(&search_filter, prompt, 12)?;
-        if search_resp.total_hits > 0 {
+        if search_resp.dense_truncated {
             steps.push(ExecutionStep {
                 id: Uuid::new_v4().to_string(),
-                label: "Tantivy full-text case search".to_string(),
+                label: "Semantic search lane capped".to_string(),
                 engine: "tantivy".to_string(),
-                status: "done".to_string(),
-                duration_ms: search_resp.latency_us / 1000,
-                detail: Some(format!(
-                    "{} hit(s) in {} µs",
-                    search_resp.total_hits, search_resp.latency_us
-                )),
+                status: "warning".to_string(),
+                duration_ms: 0,
+                detail: Some(
+                    "Authorized corpus exceeded the dense scan cap; results may be partial."
+                        .to_string(),
+                ),
             });
-            summary_lines.push(format!(
-                "- **Tantivy search** ({} µs): {} matching page(s) in this case.",
-                search_resp.latency_us, search_resp.total_hits
-            ));
-            trusted_obs_lines.push(format!(
-                "tantivy_search: {} hit(s) in {} us",
-                search_resp.total_hits, search_resp.latency_us
-            ));
-            for hit in search_resp.hits.iter().take(4) {
-                if !citations.contains(&hit.evidence_id) {
-                    citations.push(hit.evidence_id.clone());
-                }
-                summary_lines.push(format!(
-                    "  - `{}` p.{}: {}",
-                    hit.title, hit.page_number, hit.snippet
-                ));
-                let sens = case_evidence
-                    .iter()
-                    .find(|e| e.id == hit.evidence_id)
-                    .map(|e| e.sensitivity)
-                    .unwrap_or(investigate_core::SensitivityLevel::Restricted);
-                excerpts.push(EvidenceExcerpt {
-                    evidence_id: hit.evidence_id.clone(),
-                    label: hit.title.clone(),
-                    sensitivity: sens,
-                    content: hit.snippet.clone(),
+            summary_lines.push(
+                "- **Semantic search lane capped**: authorized corpus exceeded the dense scan cap; results may be partial."
+                    .to_string(),
+            );
+            trusted_obs_lines.push("tantivy_dense_truncated=true".to_string());
+        }
+        if search_resp.total_hits > 0 || search_resp.dense_truncated {
+            if search_resp.total_hits > 0 {
+                steps.push(ExecutionStep {
+                    id: Uuid::new_v4().to_string(),
+                    label: "Tantivy full-text case search".to_string(),
+                    engine: "tantivy".to_string(),
+                    status: "done".to_string(),
+                    duration_ms: search_resp.latency_us / 1000,
+                    detail: Some(format!(
+                        "{} hit(s) in {} µs",
+                        search_resp.total_hits, search_resp.latency_us
+                    )),
                 });
+                summary_lines.push(format!(
+                    "- **Tantivy search** ({} µs): {} matching page(s) in this case.",
+                    search_resp.latency_us, search_resp.total_hits
+                ));
+                trusted_obs_lines.push(format!(
+                    "tantivy_search: {} hit(s) in {} us",
+                    search_resp.total_hits, search_resp.latency_us
+                ));
+                for hit in search_resp.hits.iter().take(4) {
+                    if !citations.contains(&hit.evidence_id) {
+                        citations.push(hit.evidence_id.clone());
+                    }
+                    summary_lines.push(format!(
+                        "  - `{}` p.{}: {}",
+                        hit.title, hit.page_number, hit.snippet
+                    ));
+                    let sens = case_evidence
+                        .iter()
+                        .find(|e| e.id == hit.evidence_id)
+                        .map(|e| e.sensitivity)
+                        .unwrap_or(investigate_core::SensitivityLevel::Restricted);
+                    excerpts.push(EvidenceExcerpt {
+                        evidence_id: hit.evidence_id.clone(),
+                        label: hit.title.clone(),
+                        sensitivity: sens,
+                        content: hit.snippet.clone(),
+                    });
+                }
             }
             let art = WorkspaceArtifact {
                 id: format!("search-{case_id}"),
                 case_id: case_id.to_string(),
                 kind: ArtifactKind::SearchResults,
-                title: format!("Search · {} hits", search_resp.total_hits),
+                title: if search_resp.dense_truncated {
+                    format!("Search · {} hits (partial)", search_resp.total_hits)
+                } else {
+                    format!("Search · {} hits", search_resp.total_hits)
+                },
                 evidence_id: None,
                 payload_json: serde_json::to_value(&search_resp).unwrap_or(serde_json::json!({})),
                 created_at: now,
@@ -798,6 +822,10 @@ impl HarnessOrchestrator {
             outbound_sensitivities.push(item.sensitivity);
         }
 
+        if turn_epoch != self.storage.search.policy_epoch() {
+            return Err(CoreError::Unauthorized("stale_policy_epoch".to_string()));
+        }
+
         let synthesis = synthesize_with_policy(
             ctx,
             case_id,
@@ -810,6 +838,10 @@ impl HarnessOrchestrator {
             &trusted_observations,
         )
         .await?;
+
+        if turn_epoch != self.storage.search.policy_epoch() {
+            return Err(CoreError::Unauthorized("stale_policy_epoch".to_string()));
+        }
 
         let epistemic = if has_conflict || !synthesis.citation_verification.all_verified {
             EpistemicStatus::Conflicting

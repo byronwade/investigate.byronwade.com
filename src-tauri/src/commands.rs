@@ -299,6 +299,84 @@ pub fn create_subject(
     Ok(subject)
 }
 
+fn ocr_has_meaningful_content(
+    ocr: Option<&OcrDocumentResult>,
+    metadata: &serde_json::Value,
+) -> bool {
+    let has_ocr_text = ocr.is_some_and(|o| {
+        o.pages
+            .iter()
+            .any(|p| !p.full_text.trim().is_empty() || !p.lines.is_empty())
+    });
+    let has_tables = metadata
+        .get("tables")
+        .and_then(serde_json::Value::as_array)
+        .is_some_and(|arr| !arr.is_empty());
+    has_ocr_text || has_tables
+}
+
+fn redact_biometric_search_artifact(
+    mut art: WorkspaceArtifact,
+    bio_ids: &std::collections::BTreeSet<String>,
+    biometric_authorized: bool,
+) -> WorkspaceArtifact {
+    if !biometric_authorized && art.kind == ArtifactKind::SearchResults {
+        if let Some(obj) = art.payload_json.as_object_mut() {
+            if let Some(hits) = obj
+                .get_mut("hits")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                let before = hits.len();
+                hits.retain(|hit| {
+                    hit.get("evidenceId")
+                        .and_then(serde_json::Value::as_str)
+                        .is_none_or(|id| !bio_ids.contains(id))
+                });
+                let removed = before.saturating_sub(hits.len());
+                if removed > 0 {
+                    let prev_total = obj
+                        .get("totalHits")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(before as u64);
+                    let next_total = prev_total.saturating_sub(removed as u64);
+                    obj.insert("totalHits".to_string(), serde_json::json!(next_total));
+                    obj.insert(
+                        "redactedBiometricHits".to_string(),
+                        serde_json::json!(removed),
+                    );
+                    art.title = format!("Search · {next_total} hits");
+                }
+            }
+        }
+    }
+    art
+}
+
+fn redact_biometric_message(
+    mut msg: ChatMessage,
+    bio_ids: &std::collections::BTreeSet<String>,
+    biometric_authorized: bool,
+) -> ChatMessage {
+    if !biometric_authorized && msg.citations.iter().any(|cid| bio_ids.contains(cid)) {
+        msg.content = "[Redacted: biometric authorization required to view message citing restricted evidence.]".to_string();
+        msg.steps.clear();
+    }
+    msg
+}
+
+fn biometric_evidence_ids(
+    db: &investigate_storage::Database,
+    case_id: &str,
+) -> Result<std::collections::BTreeSet<String>, String> {
+    Ok(db
+        .list_evidence(case_id)
+        .map_err(map_err)?
+        .into_iter()
+        .filter(|ev| ev.sensitivity == SensitivityLevel::BiometricRestricted)
+        .map(|ev| ev.id)
+        .collect())
+}
+
 fn redact_biometric_evidence_item(
     mut item: EvidenceItem,
     biometric_authorized: bool,
@@ -763,7 +841,7 @@ pub fn get_evidence_detail(
         .db
         .list_custody_events(&item.case_id, Some(&evidence_id))
         .map_err(map_err)?;
-    let has_ocr_pages = ocr_result.as_ref().is_some_and(|o| !o.pages.is_empty());
+    let has_ocr_pages = ocr_has_meaningful_content(ocr_result.as_ref(), &item.metadata_json);
     let _ = state.storage.db.append_audit_record(
         Some(&item.case_id),
         &ctx.actor_id,
@@ -832,6 +910,7 @@ pub fn get_evidence_preview_data_url(
     if bytes.len() > 25 * 1024 * 1024 {
         return Err("file exceeds 25 MiB inline preview limit".to_string());
     }
+    let is_empty = bytes.is_empty();
     let data_url = if mime_type.starts_with("image/") && bytes.len() > 1024 * 1024 {
         let img = investigate_media::decode_image_bounded(&bytes).map_err(map_err)?;
         let thumb = img.thumbnail(1600, 1600);
@@ -848,8 +927,8 @@ pub fn get_evidence_preview_data_url(
         &ctx.actor_id,
         "preview_evidence",
         &evidence_id,
-        "ok",
-        serde_json::json!({ "qualifyingReceipt": true }),
+        if is_empty { "empty_payload" } else { "ok" },
+        serde_json::json!({ "qualifyingReceipt": !is_empty }),
     );
     Ok(data_url)
 }
@@ -973,7 +1052,11 @@ pub fn find_near_duplicates(
         .list_evidence(&case_id)
         .map_err(map_err)?
         .into_iter()
-        .filter(|e| e.perceptual_hash.is_some())
+        .filter(|e| {
+            e.perceptual_hash.is_some()
+                && (ctx.biometric_authorized
+                    || e.sensitivity != SensitivityLevel::BiometricRestricted)
+        })
         .take(500)
         .collect();
 
@@ -1460,11 +1543,19 @@ pub fn get_conversation_messages(
         .get_conversation(&conversation_id)
         .map_err(map_err)?;
     authorize_case_access(&ctx, &convo.case_id, "read_conversation").map_err(map_err)?;
-    state
+    let messages = state
         .storage
         .db
         .list_messages(&conversation_id)
-        .map_err(map_err)
+        .map_err(map_err)?;
+    if ctx.biometric_authorized {
+        return Ok(messages);
+    }
+    let bio_ids = biometric_evidence_ids(&state.storage.db, &convo.case_id)?;
+    Ok(messages
+        .into_iter()
+        .map(|msg| redact_biometric_message(msg, &bio_ids, false))
+        .collect())
 }
 
 #[tauri::command]
@@ -1524,15 +1615,7 @@ pub fn list_workspace_artifacts(
     if ctx.biometric_authorized {
         return Ok(artifacts);
     }
-    let bio_ids: std::collections::BTreeSet<String> = state
-        .storage
-        .db
-        .list_evidence(&case_id)
-        .map_err(map_err)?
-        .into_iter()
-        .filter(|ev| ev.sensitivity == SensitivityLevel::BiometricRestricted)
-        .map(|ev| ev.id)
-        .collect();
+    let bio_ids = biometric_evidence_ids(&state.storage.db, &case_id)?;
     Ok(artifacts
         .into_iter()
         .filter(|a| {
@@ -1540,6 +1623,7 @@ pub fn list_workspace_artifacts(
                 .as_deref()
                 .is_none_or(|id| !bio_ids.contains(id))
         })
+        .map(|a| redact_biometric_search_artifact(a, &bio_ids, false))
         .collect())
 }
 
@@ -1651,7 +1735,7 @@ pub fn open_artifact_for_evidence(
                 .db
                 .get_ocr_result(&evidence_id)
                 .map_err(map_err)?;
-            let inspectable = ocr.as_ref().is_some_and(|o| !o.pages.is_empty());
+            let inspectable = ocr_has_meaningful_content(ocr.as_ref(), &item.metadata_json);
             (
                 build_ocr_inspector_payload(ocr.as_ref(), &item.metadata_json),
                 inspectable,
@@ -1663,7 +1747,17 @@ pub fn open_artifact_for_evidence(
                 .get("inspection")
                 .cloned()
                 .unwrap_or(serde_json::json!(null));
-            let inspectable = !insp.is_null();
+            let inspectable = insp.as_object().is_some_and(|obj| {
+                obj.get("width")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0)
+                    > 0
+                    && obj
+                        .get("height")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(0)
+                        > 0
+            });
             (
                 serde_json::json!({ "evidenceId": evidence_id, "inspection": insp }),
                 inspectable,
@@ -1674,9 +1768,17 @@ pub fn open_artifact_for_evidence(
                 .metadata_json
                 .get("mediaProbe")
                 .cloned()
-                .unwrap_or(serde_json::json!(null));
-            let inspectable = !probe.is_null();
-            (serde_json::json!(probe), inspectable)
+                .unwrap_or_else(|| serde_json::json!({}));
+            let inspectable = probe.as_object().is_some_and(|obj| {
+                obj.get("streams")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|a| !a.is_empty())
+                    || obj
+                        .get("timestamps")
+                        .and_then(serde_json::Value::as_array)
+                        .is_some_and(|a| !a.is_empty())
+            });
+            (probe, inspectable)
         }
         ArtifactKind::CustodyVault => {
             let chain = state
@@ -1822,5 +1924,97 @@ mod tests {
         let allowed = redact_biometric_evidence_item(bio, true);
         assert!(allowed.perceptual_hash.is_some());
         assert!(allowed.metadata_json.get("tables").is_some());
+    }
+
+    #[test]
+    fn ocr_has_meaningful_content_should_reject_blank_pages_and_accept_text_or_tables() {
+        let now = Utc::now();
+        let blank_ocr = OcrDocumentResult {
+            evidence_id: "ev-blank".to_string(),
+            case_id: "case-1".to_string(),
+            engine: "test".to_string(),
+            total_duration_ms: 0,
+            page_count: 1,
+            word_count: 0,
+            pages: vec![investigate_core::OcrPageResult {
+                page_number: 1,
+                width: 0,
+                height: 0,
+                engine: "test".to_string(),
+                extraction_method: "plain_text".to_string(),
+                duration_ms: 0,
+                text_angle_deg: None,
+                full_text: "   \n ".to_string(),
+                lines: Vec::new(),
+            }],
+            completed_at: now,
+        };
+        assert!(!ocr_has_meaningful_content(
+            Some(&blank_ocr),
+            &serde_json::json!({})
+        ));
+        assert!(ocr_has_meaningful_content(
+            Some(&blank_ocr),
+            &serde_json::json!({ "tables": [{ "title": "t1" }] })
+        ));
+        let mut real_ocr = blank_ocr;
+        real_ocr.pages[0].full_text = "invoice total".to_string();
+        assert!(ocr_has_meaningful_content(
+            Some(&real_ocr),
+            &serde_json::json!({})
+        ));
+    }
+
+    #[test]
+    fn redact_biometric_search_artifact_and_message_should_strip_restricted_content() {
+        let now = Utc::now();
+        let bio_ids = std::collections::BTreeSet::from(["ev-bio".to_string()]);
+        let art = WorkspaceArtifact {
+            id: "search-c1".to_string(),
+            case_id: "c1".to_string(),
+            kind: ArtifactKind::SearchResults,
+            title: "Search · 2 hits".to_string(),
+            evidence_id: None,
+            payload_json: serde_json::json!({
+                "totalHits": 2,
+                "hits": [
+                    { "evidenceId": "ev-bio", "snippet": "sensitive" },
+                    { "evidenceId": "ev-open", "snippet": "safe" }
+                ]
+            }),
+            created_at: now,
+            updated_at: now,
+        };
+        let redacted_art = redact_biometric_search_artifact(art, &bio_ids, false);
+        assert_eq!(redacted_art.title, "Search · 1 hits");
+        assert_eq!(
+            redacted_art.payload_json["hits"].as_array().map(Vec::len),
+            Some(1)
+        );
+        assert_eq!(
+            redacted_art.payload_json["hits"][0]["evidenceId"],
+            "ev-open"
+        );
+
+        let msg = ChatMessage {
+            id: "m1".to_string(),
+            conversation_id: "convo-1".to_string(),
+            role: "assistant".to_string(),
+            content: "Secret biometric detail".to_string(),
+            steps: vec![investigate_core::ExecutionStep {
+                id: "s1".to_string(),
+                label: "OCR".to_string(),
+                engine: "test".to_string(),
+                status: "done".to_string(),
+                duration_ms: 1,
+                detail: Some("biometric text".to_string()),
+            }],
+            citations: vec!["ev-bio".to_string()],
+            epistemic_status: Some(EpistemicStatus::Reported),
+            created_at: now,
+        };
+        let redacted_msg = redact_biometric_message(msg, &bio_ids, false);
+        assert!(redacted_msg.content.contains("Redacted"));
+        assert!(redacted_msg.steps.is_empty());
     }
 }

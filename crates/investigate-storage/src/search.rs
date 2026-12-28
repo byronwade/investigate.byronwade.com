@@ -551,6 +551,37 @@ impl SearchIndex {
         Ok(written)
     }
 
+    fn collect_distinct_evidence_ids(index: &Index) -> BTreeSet<String> {
+        let mut present = BTreeSet::new();
+        let Ok(f_evidence_id) = index.schema().get_field("evidence_id") else {
+            return present;
+        };
+        let Ok(reader) = index
+            .reader_builder()
+            .reload_policy(ReloadPolicy::Manual)
+            .try_into()
+        else {
+            return present;
+        };
+        let searcher = reader.searcher();
+        for (segment_ord, segment_reader) in searcher.segment_readers().iter().enumerate() {
+            for doc_id in 0..segment_reader.max_doc() {
+                if segment_reader.is_deleted(doc_id) {
+                    continue;
+                }
+                let addr = DocAddress::new(segment_ord as u32, doc_id);
+                if let Ok(doc) = searcher.doc::<TantivyDocument>(addr) {
+                    if let Some(ev_id) = doc.get_first(f_evidence_id).and_then(|v| v.as_str()) {
+                        if !ev_id.is_empty() {
+                            present.insert(ev_id.to_string());
+                        }
+                    }
+                }
+            }
+        }
+        present
+    }
+
     fn open_internal(dir: &Path, db: Option<&crate::Database>) -> CoreResult<Self> {
         let dir_name = dir
             .file_name()
@@ -561,18 +592,51 @@ impl SearchIndex {
 
         // Recover if a prior migration was interrupted between directory renames.
         if !dir.join("meta.json").exists() {
-            if staging_dir.join("meta.json").exists() {
-                if let Ok(candidate) = Index::open_in_dir(&staging_dir) {
-                    let ok = Self::schema_is_current(&candidate);
-                    drop(candidate);
-                    if ok {
-                        if dir.exists() {
-                            let _ = fs::remove_dir_all(dir);
+            if staging_dir.exists() {
+                let mut recovered_staging = false;
+                if staging_dir.join("meta.json").exists() {
+                    if let Ok(candidate) = Index::open_in_dir(&staging_dir) {
+                        let schema_ok = Self::schema_is_current(&candidate);
+                        let coverage_ok = if schema_ok {
+                            if let Some(database) = db {
+                                match database.list_all_ocr_results_with_evidence() {
+                                    Ok(records) => {
+                                        let expected: BTreeSet<String> = records
+                                            .iter()
+                                            .filter(|(_, ocr)| {
+                                                ocr.pages
+                                                    .iter()
+                                                    .any(|p| !p.full_text.trim().is_empty())
+                                            })
+                                            .map(|(ev, _)| ev.id.clone())
+                                            .collect();
+                                        let present =
+                                            Self::collect_distinct_evidence_ids(&candidate);
+                                        expected.is_subset(&present)
+                                    }
+                                    Err(_) => false,
+                                }
+                            } else {
+                                !backup_dir.join("meta.json").exists()
+                            }
+                        } else {
+                            false
+                        };
+                        drop(candidate);
+                        if schema_ok && coverage_ok {
+                            if dir.exists() {
+                                let _ = fs::remove_dir_all(dir);
+                            }
+                            fs::rename(&staging_dir, dir)?;
+                            recovered_staging = true;
                         }
-                        fs::rename(&staging_dir, dir)?;
                     }
                 }
-            } else if backup_dir.join("meta.json").exists() {
+                if !recovered_staging {
+                    let _ = fs::remove_dir_all(&staging_dir);
+                }
+            }
+            if !dir.join("meta.json").exists() && backup_dir.join("meta.json").exists() {
                 if dir.exists() {
                     let _ = fs::remove_dir_all(dir);
                 }
@@ -609,6 +673,7 @@ impl SearchIndex {
                     .ok()
                     .map(|r: IndexReader| r.searcher().num_docs())
                     .unwrap_or(0);
+                let legacy_evidence_ids = Self::collect_distinct_evidence_ids(&existing);
                 drop(existing);
                 let Some(database) = db else {
                     return Err(CoreError::Internal(
@@ -620,7 +685,7 @@ impl SearchIndex {
                 }
                 fs::create_dir_all(&staging_dir)?;
 
-                let migrate_result = (|| -> CoreResult<u64> {
+                let migrate_result = (|| -> CoreResult<(u64, BTreeSet<String>)> {
                     let staging_index = Index::create_in_dir(&staging_dir, schema.clone())
                         .map_err(|e| CoreError::Internal(format!("tantivy staging create: {e}")))?;
                     let mut staging_writer = staging_index
@@ -628,34 +693,38 @@ impl SearchIndex {
                         .map_err(|e| CoreError::Internal(format!("tantivy staging writer: {e}")))?;
                     let records = database.list_all_ocr_results_with_evidence()?;
                     let mut expected_docs = 0_u64;
+                    let mut migrated_evidence_ids = BTreeSet::new();
                     for (evidence, ocr_doc) in &records {
                         let court_sealed = evidence
                             .metadata_json
                             .get("courtSealed")
                             .and_then(serde_json::Value::as_bool)
                             .unwrap_or(false);
-                        expected_docs =
-                            expected_docs.saturating_add(Self::write_ocr_pages_to_writer(
-                                &mut staging_writer,
-                                f_doc_id,
-                                f_case_id,
-                                f_evidence_id,
-                                f_kind,
-                                f_title,
-                                f_body,
-                                f_page_number,
-                                f_source_label,
-                                f_exact_ids,
-                                f_sensitivity_rank,
-                                f_court_sealed,
-                                &evidence.case_id,
-                                &evidence.id,
-                                &evidence.original_filename,
-                                &evidence.source_attribution,
-                                evidence.sensitivity,
-                                court_sealed,
-                                &ocr_doc.pages,
-                            )?);
+                        let written = Self::write_ocr_pages_to_writer(
+                            &mut staging_writer,
+                            f_doc_id,
+                            f_case_id,
+                            f_evidence_id,
+                            f_kind,
+                            f_title,
+                            f_body,
+                            f_page_number,
+                            f_source_label,
+                            f_exact_ids,
+                            f_sensitivity_rank,
+                            f_court_sealed,
+                            &evidence.case_id,
+                            &evidence.id,
+                            &evidence.original_filename,
+                            &evidence.source_attribution,
+                            evidence.sensitivity,
+                            court_sealed,
+                            &ocr_doc.pages,
+                        )?;
+                        if written > 0 {
+                            migrated_evidence_ids.insert(evidence.id.clone());
+                        }
+                        expected_docs = expected_docs.saturating_add(written);
                     }
                     staging_writer
                         .commit()
@@ -674,11 +743,11 @@ impl SearchIndex {
                     }
                     drop(verify_reader);
                     drop(staging_index);
-                    Ok(staged_doc_count)
+                    Ok((staged_doc_count, migrated_evidence_ids))
                 })();
 
-                let staged_doc_count = match migrate_result {
-                    Ok(count) => count,
+                let (staged_doc_count, migrated_evidence_ids) = match migrate_result {
+                    Ok(res) => res,
                     Err(err) => {
                         let _ = fs::remove_dir_all(&staging_dir);
                         return Err(err);
@@ -696,8 +765,10 @@ impl SearchIndex {
                 }
                 let reopened = Index::open_in_dir(dir)
                     .map_err(|e| CoreError::Internal(format!("tantivy reopened: {e}")))?;
-                // Only discard backup when all legacy documents were represented in SQLite.
-                if staged_doc_count >= legacy_doc_count {
+                // Only discard backup when all legacy documents and evidence IDs survived.
+                if staged_doc_count >= legacy_doc_count
+                    && legacy_evidence_ids.is_subset(&migrated_evidence_ids)
+                {
                     let _ = fs::remove_dir_all(&backup_dir);
                 }
                 reopened

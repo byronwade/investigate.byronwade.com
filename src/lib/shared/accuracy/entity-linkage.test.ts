@@ -20,6 +20,7 @@ describe('entity-linkage', () => {
     expect(ocrNormalizedSimilarity('Иван Петров', 'Иван Петров')).toBe(1);
     expect(jaroWinklerSimilarity('𠮀', '𠮁')).toBe(0);
     expect(ocrNormalizedSimilarity('𠮀', '𠮁')).toBe(0);
+    expect(ocrNormalizedSimilarity('ΟΣ', 'ος')).toBe(1);
   });
 
   it('enforces hard must-not-link constraints for distinct ID, DOB, and location overlap', () => {

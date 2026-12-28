@@ -31,6 +31,7 @@ export function CommandSearchDialog({
   const [query, setQuery] = useState('');
   const [hits, setHits] = useState<SearchHitDto[]>([]);
   const [latencyUs, setLatencyUs] = useState<number | null>(null);
+  const [denseTruncated, setDenseTruncated] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -41,9 +42,13 @@ export function CommandSearchDialog({
         if (!active) return;
         setHits(res.hits);
         setLatencyUs(res.latencyUs);
+        setDenseTruncated(Boolean(res.denseTruncated));
       })
       .catch(() => {
-        if (active) setHits([]);
+        if (active) {
+          setHits([]);
+          setDenseTruncated(false);
+        }
       });
     return () => {
       active = false;
@@ -58,6 +63,11 @@ export function CommandSearchDialog({
         placeholder="Search case OCR, documents, manifests (Tantivy)…"
       />
       <CommandList>
+        {denseTruncated ? (
+          <p role="status" className="px-3 py-1.5 text-[11px] text-[var(--console-sensor)]">
+            Semantic scan capped — results may be partial.
+          </p>
+        ) : null}
         <CommandEmpty>No matching evidence passages.</CommandEmpty>
         {hits.length > 0 ? (
           <CommandGroup

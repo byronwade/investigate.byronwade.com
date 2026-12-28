@@ -1,8 +1,9 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import type { WorkspaceArtifactDto } from '#/lib/shared/harness-types';
+import { desktopBridge } from '#/lib/client/tauri-bridge';
+import type { AlibiEvaluationDto, WorkspaceArtifactDto } from '#/lib/shared/harness-types';
 
 import { MediaProbeArtifact } from './media-probe-artifact';
 
@@ -79,5 +80,41 @@ describe('MediaProbeArtifact', () => {
     await waitFor(() => {
       expect(screen.getByRole('status')).toHaveTextContent(/Provably disjoint contradiction/i);
     });
+  });
+
+  it('renders unavailable state when payloadJson is null or empty', () => {
+    const nullArtifact: WorkspaceArtifactDto = {
+      ...buildMediaArtifact(),
+      payloadJson: null as unknown as Record<string, unknown>,
+    };
+    render(<MediaProbeArtifact caseId="case-1" artifact={nullArtifact} />);
+    expect(screen.getByText(/Media probe data is unavailable/i)).toBeInTheDocument();
+  });
+
+  it('discards stale pending calibration result when inputs change mid-evaluation', async () => {
+    const user = userEvent.setup();
+    let resolvePending!: (val: AlibiEvaluationDto) => void;
+    const spy = vi.spyOn(desktopBridge, 'evaluateTemporalAlibi').mockImplementationOnce(
+      () =>
+        new Promise<AlibiEvaluationDto>((resolve) => {
+          resolvePending = resolve;
+        }),
+    );
+
+    render(<MediaProbeArtifact caseId="case-1" artifact={buildMediaArtifact()} />);
+    await user.click(screen.getByRole('button', { name: /Evaluate interval alibi/i }));
+    await user.type(screen.getByLabelText(/Clock B offset/i), '500');
+
+    resolvePending({
+      status: 'provably_disjoint_contradiction',
+      relation: 'before',
+      gapMs: 60000,
+      requiredTravelMs: 0,
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Evaluate interval alibi/i })).toBeEnabled();
+    spy.mockRestore();
   });
 });

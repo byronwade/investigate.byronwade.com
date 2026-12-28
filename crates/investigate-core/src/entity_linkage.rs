@@ -146,7 +146,7 @@ pub fn jaro_winkler_similarity(a: &str, b: &str) -> f64 {
 fn normalize_ocr_string(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut last_was_space = true;
-    for ch in input.chars().flat_map(char::to_lowercase) {
+    for ch in input.to_lowercase().chars() {
         let mapped = match ch {
             '0' => 'o',
             '1' | 'l' => 'i',

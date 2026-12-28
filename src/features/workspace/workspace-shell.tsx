@@ -65,10 +65,24 @@ export function WorkspaceShell(): React.JSX.Element {
         typeof art.payloadJson.ocr === 'object' && art.payloadJson.ocr !== null
           ? (art.payloadJson.ocr as Record<string, unknown>)
           : art.payloadJson;
-      return Array.isArray(ocrObj.pages) && ocrObj.pages.length > 0;
+      const pagesOk =
+        Array.isArray(ocrObj.pages) &&
+        ocrObj.pages.some((p) => {
+          if (typeof p !== 'object' || p === null) return false;
+          const rec = p as Record<string, unknown>;
+          return (
+            (typeof rec.fullText === 'string' && rec.fullText.trim().length > 0) ||
+            (Array.isArray(rec.lines) && rec.lines.length > 0)
+          );
+        });
+      const tablesOk = Array.isArray(art.payloadJson.tables) && art.payloadJson.tables.length > 0;
+      return pagesOk || tablesOk;
     }
     if (art.kind === 'photoLab') {
-      return art.payloadJson.inspection !== null && art.payloadJson.inspection !== undefined;
+      const insp = art.payloadJson.inspection;
+      if (typeof insp !== 'object' || insp === null) return false;
+      const rec = insp as Record<string, unknown>;
+      return Number(rec.width) > 0 && Number(rec.height) > 0;
     }
     if (art.kind === 'mediaProbe') {
       return (
@@ -113,6 +127,7 @@ export function WorkspaceShell(): React.JSX.Element {
     setAudit(aud);
     setFindings(fnds);
     setActiveArtifactId((prev) => prev ?? arts[0]?.id ?? null);
+    if (convoGen !== convoGenRef.current) return;
     if (convos[0]) {
       setActiveConvoId(convos[0].id);
       const msgs = await desktopBridge.getConversationMessages(convos[0].id);
@@ -359,6 +374,13 @@ export function WorkspaceShell(): React.JSX.Element {
       if (gen !== caseGenRef.current) return false;
       upsertArtifacts([art]);
       setSection('chat');
+      if (
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        !window.matchMedia('(min-width: 1280px)').matches
+      ) {
+        setArtifactFullscreen(true);
+      }
       if (!hasInspectableArtifactContent(art)) {
         showStatus('No extracted content available yet — run OCR or preview before signing off.');
         return false;
@@ -587,66 +609,66 @@ export function WorkspaceShell(): React.JSX.Element {
         ) : null}
 
         {/* Main conversational harness / section view */}
-        {!artifactFullscreen ? (
-          <main
-            id="console-main"
-            tabIndex={-1}
-            className="min-w-0 flex-1 overflow-hidden outline-none"
-          >
-            {section === 'chat' ? (
-              <ConversationPane
-                activeCase={activeCase}
-                messages={messages}
-                evidenceMap={evidenceMap}
-                attachedIds={attachedIds}
-                progress={progress}
-                busy={busy}
-                onAttachFiles={() => {
-                  void handleImportFiles();
-                }}
-                onRemoveAttachment={(id) =>
-                  setAttachedIds((curr) => curr.filter((entry) => entry !== id))
-                }
-                onSend={handleSend}
-                onCancel={handleCancel}
-                onOpenEvidenceCitation={(id) => handleOpenEvidenceArtifact(id)}
-                onRecordHumanReview={handleRecordHumanReview}
-              />
-            ) : (
-              <SectionsPanel
-                section={section}
-                activeCase={activeCase}
-                cases={cases}
-                subjects={subjects}
-                evidence={evidence}
-                artifacts={artifacts}
-                audit={audit}
-                findings={findings}
-                systemStatus={systemStatus}
-                onCreateCase={handleCreateCase}
-                onCreateSubject={handleCreateSubject}
-                onImportFiles={() => {
-                  void handleImportFiles();
-                }}
-                onRunOcrAll={() => {
-                  void handleRunOcrAll();
-                }}
-                onOpenArtifact={(id) => {
-                  setActiveArtifactId(id);
-                  setSection('chat');
-                }}
-                onOpenEvidenceArtifact={(id) => {
-                  void handleOpenEvidenceArtifact(id);
-                }}
-                onVerifyIntegrity={() => {
-                  void handleVerifyIntegrity();
-                }}
-                onProviderUpdated={refreshSystem}
-                onStatus={showStatus}
-              />
-            )}
-          </main>
-        ) : null}
+        <main
+          id="console-main"
+          tabIndex={-1}
+          hidden={artifactFullscreen}
+          className={artifactFullscreen ? 'hidden' : 'min-w-0 flex-1 overflow-hidden outline-none'}
+        >
+          {section === 'chat' ? (
+            <ConversationPane
+              key={activeCaseId || 'no-case'}
+              activeCase={activeCase}
+              messages={messages}
+              evidenceMap={evidenceMap}
+              attachedIds={attachedIds}
+              progress={progress}
+              busy={busy}
+              onAttachFiles={() => {
+                void handleImportFiles();
+              }}
+              onRemoveAttachment={(id) =>
+                setAttachedIds((curr) => curr.filter((entry) => entry !== id))
+              }
+              onSend={handleSend}
+              onCancel={handleCancel}
+              onOpenEvidenceCitation={(id) => handleOpenEvidenceArtifact(id)}
+              onRecordHumanReview={handleRecordHumanReview}
+            />
+          ) : (
+            <SectionsPanel
+              section={section}
+              activeCase={activeCase}
+              cases={cases}
+              subjects={subjects}
+              evidence={evidence}
+              artifacts={artifacts}
+              audit={audit}
+              findings={findings}
+              systemStatus={systemStatus}
+              onCreateCase={handleCreateCase}
+              onCreateSubject={handleCreateSubject}
+              onImportFiles={() => {
+                void handleImportFiles();
+              }}
+              onRunOcrAll={() => {
+                void handleRunOcrAll();
+              }}
+              onOpenArtifact={(id) => {
+                setActiveArtifactId(id);
+                setSection('chat');
+              }}
+              onOpenEvidenceArtifact={(id) => {
+                void handleOpenEvidenceArtifact(id);
+              }}
+              onVerifyIntegrity={() => {
+                void handleVerifyIntegrity();
+              }}
+              onProviderUpdated={refreshSystem}
+              onStatus={showStatus}
+            />
+          )}
+        </main>
 
         {/* Persistent Dynamic Artifact Runtime (split pane on desktop, full when toggled) */}
         <div

@@ -151,41 +151,71 @@ fn is_iso_date(token: &str) -> bool {
         && bytes[8..10].iter().all(u8::is_ascii_digit)
 }
 
-fn extract_numeric_date_tokens(text: &str) -> Vec<String> {
-    let cleaned = strip_bracket_sections(text);
-    let mut tokens = Vec::new();
-    for raw_word in cleaned.split_whitespace() {
-        let word = raw_word
-            .trim_matches(|c: char| {
-                !c.is_ascii_alphanumeric() && c != '$' && c != '-' && c != '.' && c != ','
-            })
-            .trim_end_matches(['.', ',']);
-        if word.is_empty() {
-            continue;
-        }
-        if is_iso_date(word) {
-            tokens.push(word.to_string());
-            continue;
-        }
-        let is_currency = word.starts_with('$') && word.chars().any(|c| c.is_ascii_digit());
-        let has_formatting = word.contains(',') || word.contains('.');
-        let digit_count = word.chars().filter(char::is_ascii_digit).count();
-        let all_numeric_chars = word
-            .trim_start_matches('$')
-            .chars()
-            .all(|c| c.is_ascii_digit() || c == ',' || c == '.');
-        if digit_count >= 2 && all_numeric_chars && (is_currency || has_formatting) {
-            let norm = normalize_numeric_token(word);
-            if !norm.is_empty() {
-                tokens.push(norm);
-            }
+fn parse_numeric_or_date_word(raw_word: &str) -> Option<String> {
+    let word = raw_word
+        .trim_matches(|c: char| {
+            !c.is_ascii_alphanumeric() && c != '$' && c != '-' && c != '.' && c != ','
+        })
+        .trim_end_matches(['.', ',']);
+    if word.is_empty() {
+        return None;
+    }
+    if is_iso_date(word) {
+        return Some(word.to_string());
+    }
+    let is_currency = word.starts_with('$') && word.chars().any(|c| c.is_ascii_digit());
+    let has_formatting = word.contains(',') || word.contains('.');
+    let digit_count = word.chars().filter(char::is_ascii_digit).count();
+    let all_numeric_chars = word
+        .trim_start_matches('$')
+        .chars()
+        .all(|c| c.is_ascii_digit() || c == ',' || c == '.');
+    if all_numeric_chars
+        && ((is_currency && digit_count >= 1)
+            || (has_formatting && digit_count >= 2)
+            || digit_count >= 2)
+    {
+        let norm = normalize_numeric_token(word);
+        if !norm.is_empty() {
+            return Some(norm);
         }
     }
-    tokens
+    None
+}
+
+fn extract_numeric_date_tokens(text: &str) -> Vec<String> {
+    let cleaned = strip_bracket_sections(text);
+    cleaned
+        .split_whitespace()
+        .filter_map(parse_numeric_or_date_word)
+        .collect()
+}
+
+fn has_bracket_citation(segment: &str) -> bool {
+    let mut offset = 0_usize;
+    while let Some(rel_open) = segment[offset..].find('[') {
+        let open = offset + rel_open;
+        if let Some(rel_close) = segment[open + 1..].find(']') {
+            let token = segment[open + 1..open + 1 + rel_close].trim();
+            if !token.is_empty() && !token.contains(' ') {
+                return true;
+            }
+            offset = open + 1 + rel_close + 1;
+        } else {
+            break;
+        }
+    }
+    false
+}
+
+fn has_claim_token(segment: &str) -> bool {
+    !extract_numeric_date_tokens(segment).is_empty()
+        || !extract_double_quoted_spans_with_pos(segment).is_empty()
 }
 
 fn split_into_clauses(text: &str) -> Vec<&str> {
-    let conjunctions = [", while ", ", whereas ", ", but ", ", and "];
+    let comma_conjunctions = [", while ", ", whereas ", ", but ", ", and "];
+    let bare_conjunctions = [" while ", " whereas ", " but ", " and "];
     let mut clauses = Vec::new();
     for line in text.lines() {
         let mut start = 0_usize;
@@ -218,7 +248,10 @@ fn split_into_clauses(text: &str) -> Vec<&str> {
                     .take(12)
                     .collect::<String>()
                     .to_ascii_lowercase();
-                if let Some(conj) = conjunctions.iter().find(|c| tail_lower.starts_with(**c)) {
+                if let Some(conj) = comma_conjunctions
+                    .iter()
+                    .find(|c| tail_lower.starts_with(**c))
+                {
                     let seg = line[start..i].trim();
                     if !seg.is_empty() {
                         clauses.push(seg);
@@ -226,6 +259,49 @@ fn split_into_clauses(text: &str) -> Vec<&str> {
                     i += conj.len();
                     start = i;
                     continue;
+                }
+                if tail_lower.starts_with(", ") {
+                    let left = line[start..i].trim();
+                    let right = line[i + 2..].trim_start();
+                    if has_bracket_citation(left)
+                        && has_claim_token(left)
+                        && has_bracket_citation(right)
+                        && has_claim_token(right)
+                    {
+                        if !left.is_empty() {
+                            clauses.push(left);
+                        }
+                        i += 2;
+                        start = i;
+                        continue;
+                    }
+                }
+            }
+            if !in_quotes && bytes[i] == b' ' {
+                let tail = &line[i..];
+                let tail_lower: String = tail
+                    .chars()
+                    .take(12)
+                    .collect::<String>()
+                    .to_ascii_lowercase();
+                if let Some(conj) = bare_conjunctions
+                    .iter()
+                    .find(|c| tail_lower.starts_with(**c))
+                {
+                    let left = line[start..i].trim();
+                    let right = line[i + conj.len()..].trim_start();
+                    if has_bracket_citation(left)
+                        && has_claim_token(left)
+                        && has_bracket_citation(right)
+                        && has_claim_token(right)
+                    {
+                        if !left.is_empty() {
+                            clauses.push(left);
+                        }
+                        i += conj.len();
+                        start = i;
+                        continue;
+                    }
                 }
             }
             i += 1;
@@ -348,30 +424,8 @@ fn extract_numeric_date_tokens_with_pos(text: &str) -> Vec<(usize, usize, String
             i += cur.len_utf8();
         }
         let raw_word = &text[start..i];
-        let word = raw_word
-            .trim_matches(|c: char| {
-                !c.is_ascii_alphanumeric() && c != '$' && c != '-' && c != '.' && c != ','
-            })
-            .trim_end_matches(['.', ',']);
-        if word.is_empty() {
-            continue;
-        }
-        if is_iso_date(word) {
-            tokens.push((start, i, word.to_string()));
-            continue;
-        }
-        let is_currency = word.starts_with('$') && word.chars().any(|c| c.is_ascii_digit());
-        let has_formatting = word.contains(',') || word.contains('.');
-        let digit_count = word.chars().filter(char::is_ascii_digit).count();
-        let all_numeric_chars = word
-            .trim_start_matches('$')
-            .chars()
-            .all(|c| c.is_ascii_digit() || c == ',' || c == '.');
-        if digit_count >= 2 && all_numeric_chars && (is_currency || has_formatting) {
-            let norm = normalize_numeric_token(word);
-            if !norm.is_empty() {
-                tokens.push((start, i, norm));
-            }
+        if let Some(parsed) = parse_numeric_or_date_word(raw_word) {
+            tokens.push((start, i, parsed));
         }
     }
     tokens
@@ -819,6 +873,7 @@ pub async fn synthesize_with_policy(
     );
 
     let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(30))
         .build()
         .map_err(|e| investigate_core::CoreError::Internal(format!("http client: {e}")))?;
@@ -969,18 +1024,17 @@ fn validate_api_key_transport(base_url: &str, api_key: Option<&str>) -> Result<(
     if key.trim().is_empty() {
         return Ok(());
     }
-    let trimmed = base_url.trim().to_ascii_lowercase();
-    if trimmed.starts_with("https://") {
+    let trimmed = base_url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("https://") {
+        let rest = &trimmed[8..];
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if authority.contains('@') {
+            return Err("refusing API key endpoint with userinfo (@) in URL".to_string());
+        }
         return Ok(());
     }
-    let rest = trimmed
-        .strip_prefix("http://")
-        .ok_or_else(|| "API key endpoint must use https:// (or localhost http://)".to_string())?;
-    let host_port = rest.split('/').next().unwrap_or("");
-    let is_loopback = host_port.starts_with("127.0.0.1")
-        || host_port.starts_with("localhost")
-        || host_port.starts_with("[::1]");
-    if is_loopback {
+    if lower.starts_with("http://") && investigate_core::is_loopback_base_url(trimmed) {
         return Ok(());
     }
     Err(

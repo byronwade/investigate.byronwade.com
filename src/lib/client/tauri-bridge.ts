@@ -1018,10 +1018,24 @@ export const desktopBridge = {
         typeof targetPayload.ocr === 'object' && targetPayload.ocr !== null
           ? (targetPayload.ocr as Record<string, unknown>)
           : targetPayload;
-      qualifyingReceipt = Array.isArray(ocrObj.pages) && ocrObj.pages.length > 0;
+      const pagesOk =
+        Array.isArray(ocrObj.pages) &&
+        ocrObj.pages.some((p) => {
+          if (typeof p !== 'object' || p === null) return false;
+          const rec = p as Record<string, unknown>;
+          return (
+            (typeof rec.fullText === 'string' && rec.fullText.trim().length > 0) ||
+            (Array.isArray(rec.lines) && rec.lines.length > 0)
+          );
+        });
+      const tablesOk = Array.isArray(targetPayload.tables) && targetPayload.tables.length > 0;
+      qualifyingReceipt = pagesOk || tablesOk;
     } else if (kind === 'photoLab') {
-      qualifyingReceipt =
-        targetPayload.inspection !== null && targetPayload.inspection !== undefined;
+      const insp = targetPayload.inspection;
+      if (typeof insp === 'object' && insp !== null) {
+        const rec = insp as Record<string, unknown>;
+        qualifyingReceipt = Number(rec.width) > 0 && Number(rec.height) > 0;
+      }
     } else if (kind === 'mediaProbe') {
       qualifyingReceipt =
         (Array.isArray(targetPayload.streams) && targetPayload.streams.length > 0) ||
