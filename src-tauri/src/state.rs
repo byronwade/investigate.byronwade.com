@@ -50,12 +50,32 @@ impl AppState {
             .map_err(|_| "auth context lock poisoned".to_string())
     }
 
+    /// Snapshot the authorization context together with the current search policy epoch
+    /// under the same mutex acquisition so they cannot skew relative to each other.
+    pub fn current_auth_with_epoch(&self) -> Result<(CaseAuthContext, u64), String> {
+        let guard = self
+            .auth_ctx
+            .lock()
+            .map_err(|_| "auth context lock poisoned".to_string())?;
+        let epoch = self.storage.search.policy_epoch();
+        Ok((guard.clone(), epoch))
+    }
+
+    pub fn bump_policy_epoch_synchronized(&self) -> Result<u64, String> {
+        let _guard = self
+            .auth_ctx
+            .lock()
+            .map_err(|_| "auth context lock poisoned".to_string())?;
+        Ok(self.storage.search.bump_policy_epoch())
+    }
+
     pub fn grant_case_access(&self, case_id: &str) -> Result<(), String> {
         let mut guard = self
             .auth_ctx
             .lock()
             .map_err(|_| "auth context lock poisoned".to_string())?;
         guard.grant_case(case_id);
+        self.storage.search.bump_policy_epoch();
         Ok(())
     }
 

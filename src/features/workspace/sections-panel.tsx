@@ -6,25 +6,54 @@ import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
 import { ShieldCheck } from '@phosphor-icons/react/dist/csr/ShieldCheck';
 import { UploadSimple } from '@phosphor-icons/react/dist/csr/UploadSimple';
 import type * as React from 'react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { Badge } from '#/components/ui/badge';
 import { Button } from '#/components/ui/button';
 import { Input } from '#/components/ui/input';
 import { ScrollArea } from '#/components/ui/scroll-area';
 import { desktopBridge } from '#/lib/client/tauri-bridge';
-import { formatBytes, shortHash } from '#/lib/shared/harness-display';
+import { epistemicLabel, formatBytes, shortHash } from '#/lib/shared/harness-display';
 import type {
   AiProviderKind,
   AuditRecordDto,
   CaseRecordDto,
+  EntityMentionDto,
+  EntityResolutionReportDto,
   EvidenceItemDto,
+  FindingRecordDto,
+  LinkClassificationDto,
   OcrBenchmarkResultDto,
   SensitivityLevel,
   SubjectRecordDto,
   SystemStatusDto,
   WorkspaceArtifactDto,
 } from '#/lib/shared/harness-types';
+
+function subjectsToMentions(subjects: ReadonlyArray<SubjectRecordDto>): EntityMentionDto[] {
+  return subjects.map((subject) => {
+    const dobMatch = subject.notes.match(/dob\s*:\s*(\d{4}-\d{2}-\d{2})/i);
+    const mention: EntityMentionDto = {
+      mentionId: subject.id,
+      name: subject.displayName,
+    };
+    if (dobMatch?.[1]) mention.dob = dobMatch[1];
+    return mention;
+  });
+}
+
+function formatLinkClassification(classification: LinkClassificationDto): string {
+  switch (classification) {
+    case 'must_not_link':
+      return 'Must not link';
+    case 'candidate_link':
+      return 'Candidate link';
+    case 'exact_identity':
+      return 'Exact identity';
+    case 'non_match':
+      return 'Non-match';
+  }
+}
 
 import type { WorkspaceSection } from './workspace-sidebar';
 
@@ -36,6 +65,7 @@ export function SectionsPanel({
   evidence,
   artifacts,
   audit,
+  findings = [],
   systemStatus,
   onCreateCase,
   onCreateSubject,
@@ -54,6 +84,7 @@ export function SectionsPanel({
   evidence: EvidenceItemDto[];
   artifacts: WorkspaceArtifactDto[];
   audit: AuditRecordDto[];
+  findings?: FindingRecordDto[];
   systemStatus: SystemStatusDto | null;
   onCreateCase: (input: {
     number: string;
@@ -82,6 +113,43 @@ export function SectionsPanel({
 
   const [subjName, setSubjName] = useState('');
   const [subjRole, setSubjRole] = useState('');
+  const [linkageReport, setLinkageReport] = useState<EntityResolutionReportDto | null>(null);
+  const [checkingLinks, setCheckingLinks] = useState(false);
+  const linkageReqIdRef = useRef(0);
+  const linkageScopeKey = `${activeCase?.id ?? ''}:${subjects.map((s) => `${s.id}:${s.displayName}:${s.notes}`).join('|')}`;
+  const prevLinkageScopeRef = useRef(linkageScopeKey);
+
+  useEffect(() => {
+    if (prevLinkageScopeRef.current === linkageScopeKey) return;
+    prevLinkageScopeRef.current = linkageScopeKey;
+    linkageReqIdRef.current += 1;
+    setLinkageReport(null);
+    setCheckingLinks(false);
+  }, [linkageScopeKey]);
+
+  async function handleCheckEntityLinks() {
+    if (!activeCase || subjects.length < 2) return;
+    const reqId = ++linkageReqIdRef.current;
+    setCheckingLinks(true);
+    try {
+      const report = await desktopBridge.resolveEntityMentions(
+        activeCase.id,
+        subjectsToMentions(subjects),
+      );
+      if (reqId !== linkageReqIdRef.current) return;
+      setLinkageReport(report);
+      onStatus(
+        `Checked ${report.links.length} subject pair(s): ${report.clusters.length} cluster(s)`,
+      );
+    } catch (err) {
+      if (reqId !== linkageReqIdRef.current) return;
+      onStatus(err instanceof Error ? err.message : 'Entity linkage check failed');
+    } finally {
+      if (reqId === linkageReqIdRef.current) {
+        setCheckingLinks(false);
+      }
+    }
+  }
 
   const [benchResult, setBenchResult] = useState<OcrBenchmarkResultDto | null>(null);
   const [benching, setBenching] = useState(false);
@@ -281,6 +349,93 @@ export function SectionsPanel({
                 </li>
               ))}
             </ul>
+
+            <section
+              aria-labelledby="entity-linkage-heading"
+              className="space-y-3 border-t border-[var(--console-hairline)] pt-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="space-y-0.5">
+                  <h2
+                    id="entity-linkage-heading"
+                    className="text-[14px] font-semibold tracking-[-0.01em] text-[var(--console-ink)]"
+                  >
+                    Correlation-safe entity linkage check
+                  </h2>
+                  <p className="console-meta">
+                    Scores Fellegi-Sunter weights and hard must-not-link constraints (`DOB:` in
+                    notes) without treating free-text note IDs as verified identity or auto-merging.
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="console-action"
+                  disabled={!activeCase || subjects.length < 2 || checkingLinks}
+                  onClick={() => {
+                    void handleCheckEntityLinks();
+                  }}
+                >
+                  {checkingLinks ? 'Checking…' : 'Check candidate links'}
+                </Button>
+              </div>
+
+              {linkageReport ? (
+                <div role="status" className="space-y-2">
+                  <p className="console-meta">
+                    {linkageReport.clusters.length} cluster(s) ·{' '}
+                    {linkageReport.clusters.reduce((acc, c) => acc + c.mustNotLinkViolations, 0)}{' '}
+                    must-not-link violations
+                  </p>
+                  <ul className="console-list">
+                    {linkageReport.links.map((link) => {
+                      const aName =
+                        subjects.find((s) => s.id === link.aId)?.displayName ?? link.aId;
+                      const bName =
+                        subjects.find((s) => s.id === link.bId)?.displayName ?? link.bId;
+                      const isBlocked = link.classification === 'must_not_link';
+                      return (
+                        <li
+                          key={`${link.aId}-${link.bId}`}
+                          className="console-row flex-col items-stretch gap-1.5 py-2.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[13px] font-medium text-[var(--console-ink)]">
+                              {aName} ↔ {bName}
+                            </span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <Badge
+                                variant="outline"
+                                className={
+                                  isBlocked
+                                    ? 'rounded-md border-[var(--console-sensor)] text-[10px] text-[var(--console-sensor)]'
+                                    : 'rounded-md text-[10px]'
+                                }
+                              >
+                                {formatLinkClassification(link.classification)}
+                              </Badge>
+                              {link.requiresHumanApproval ? (
+                                <Badge variant="secondary" className="rounded-md text-[10px]">
+                                  Human approval required
+                                </Badge>
+                              ) : null}
+                            </div>
+                          </div>
+                          <p className="console-meta">
+                            log2 weight: {link.totalLog2Weight.toFixed(1)} · posterior:{' '}
+                            {Math.round(link.posteriorProbability * 100)}%
+                            {link.mustNotLinkReasons.length > 0
+                              ? ` · blocked: ${link.mustNotLinkReasons.join(', ')}`
+                              : ''}
+                          </p>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              ) : null}
+            </section>
           </>
         ) : null}
 
@@ -364,25 +519,107 @@ export function SectionsPanel({
             <header className="space-y-1 border-b border-[var(--console-hairline)] pb-3">
               <h1 className="text-[20px] font-semibold tracking-[-0.02em]">Activity & audit log</h1>
               <p className="text-[13px] text-[var(--console-muted)]">
-                Hash-chained record of evidence access, OCR runs, integrity checks, and AI policy
-                decisions.
+                Adjudicated findings, conflict flags, and hash-chained record of evidence access,
+                OCR runs, integrity checks, and AI policy decisions.
               </p>
             </header>
-            <ul className="console-list">
-              {audit.map((a) => (
-                <li key={a.id} className="console-row flex-col items-stretch gap-1 py-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-[13px] font-medium">{a.action}</span>
-                    <Badge variant="outline" className="rounded-md text-[10px]">
-                      {a.outcome}
-                    </Badge>
-                  </div>
-                  <p className="console-meta">
-                    #{a.seq} · {a.actor} · {a.resource} · {shortHash(a.recordHash)}
-                  </p>
-                </li>
-              ))}
-            </ul>
+
+            <section aria-labelledby="findings-heading" className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h2
+                  id="findings-heading"
+                  className="text-[14px] font-semibold tracking-[-0.01em] text-[var(--console-ink)]"
+                >
+                  Adjudicated & conflicting findings
+                </h2>
+                <span className="console-meta">{findings.length} recorded</span>
+              </div>
+              {findings.length === 0 ? (
+                <p className="console-meta py-2">
+                  No persisted findings yet. Record a cognitive-forcing human review from chat or
+                  run evidence analysis to surface conflicts.
+                </p>
+              ) : (
+                <ul className="console-list">
+                  {findings.map((finding) => {
+                    const isConflict = finding.epistemicStatus === 'conflicting';
+                    return (
+                      <li
+                        key={finding.id}
+                        className="console-row flex-col items-stretch gap-2 py-3"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge
+                              variant="outline"
+                              className={
+                                isConflict
+                                  ? 'rounded-md border-[var(--console-sensor)] text-[10px] text-[var(--console-sensor)]'
+                                  : finding.epistemicStatus === 'verified'
+                                    ? 'rounded-md border-[var(--console-activity)] text-[10px] text-[var(--console-activity)]'
+                                    : 'rounded-md text-[10px]'
+                              }
+                            >
+                              {epistemicLabel(finding.epistemicStatus)}
+                            </Badge>
+                            {finding.requiresHumanReview ? (
+                              <Badge
+                                variant="secondary"
+                                className="rounded-md text-[10px] text-[var(--console-sensor)]"
+                              >
+                                Needs review
+                              </Badge>
+                            ) : null}
+                          </div>
+                          <span className="console-meta">
+                            {finding.methodology} · {finding.createdBy}
+                          </span>
+                        </div>
+                        <p className="text-[13px] text-[var(--console-ink)]">{finding.summary}</p>
+                        {finding.evidenceIds.length > 0 ? (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {finding.evidenceIds.map((eid) => (
+                              <button
+                                key={eid}
+                                type="button"
+                                onClick={() => onOpenEvidenceArtifact(eid)}
+                                className="console-filter font-[family-name:var(--console-font-mono)] text-[11px]"
+                              >
+                                {eid}
+                              </button>
+                            ))}
+                          </div>
+                        ) : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </section>
+
+            <section aria-labelledby="audit-log-heading" className="space-y-2">
+              <h2
+                id="audit-log-heading"
+                className="text-[14px] font-semibold tracking-[-0.01em] text-[var(--console-ink)]"
+              >
+                Hash-chained audit ledger
+              </h2>
+              <ul className="console-list">
+                {audit.map((a) => (
+                  <li key={a.id} className="console-row flex-col items-stretch gap-1 py-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[13px] font-medium">{a.action}</span>
+                      <Badge variant="outline" className="rounded-md text-[10px]">
+                        {a.outcome}
+                      </Badge>
+                    </div>
+                    <p className="console-meta">
+                      #{a.seq} · {a.actor} · {a.resource} · {shortHash(a.recordHash)}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            </section>
           </>
         ) : null}
 

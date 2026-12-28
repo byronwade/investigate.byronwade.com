@@ -83,6 +83,83 @@ describe('tauri-bridge', () => {
     const manifest = await desktopBridge.exportCustodyManifest(caseId);
     expect(manifest.syntheticPreview).toBe(true);
 
+    const reviewInput = {
+      caseId,
+      messageId: 'msg-demo-1',
+      requiredEvidenceIds: ['ev-demo-photo-1'],
+      viewedEvidenceIds: ['ev-demo-photo-1'],
+      rationale: 'Verified synthetic manifest identifiers match the preview fixture.',
+      epistemicStatus: 'verified' as const,
+    };
+    await expect(
+      desktopBridge.recordHumanReview({
+        ...reviewInput,
+        viewedEvidenceIds: [],
+      }),
+    ).rejects.toThrow(/24 characters/);
+    const finding = await desktopBridge.recordHumanReview(reviewInput);
+    expect(finding.methodology).toBe('cognitive-forcing-human-review');
+    expect((await desktopBridge.listCaseFindings(caseId)).some((f) => f.id === finding.id)).toBe(
+      true,
+    );
+
+    const jsonld = await desktopBridge.exportCaseUcoJsonLd(caseId);
+    expect(jsonld.syntheticPreview).toBe(true);
+    expect(jsonld['@context']).toBeDefined();
+    expect(Array.isArray(jsonld['@graph'])).toBe(true);
+    expect(
+      (jsonld['@graph'] as Array<Record<string, unknown>>).some(
+        (node) => node['@type'] === 'uco-core:Annotation',
+      ),
+    ).toBe(true);
+
+    const alibi = await desktopBridge.evaluateTemporalAlibi(
+      caseId,
+      {
+        rawTimestampStr: '2026-07-01T12:00:00Z',
+        nominalEpochMs: 1_782_907_200_000,
+        precisionWindowMs: 0,
+        tzCertainty: 'explicit_utc',
+        skewModel: {
+          sourceClockId: 'a',
+          offsetMs: 0,
+          uncertaintyMs: 15_000,
+          driftPpm: 0,
+          elapsedFromAnchorMs: 0,
+        },
+      },
+      {
+        rawTimestampStr: '2026-07-01T12:02:00Z',
+        nominalEpochMs: 1_782_907_320_000,
+        precisionWindowMs: 0,
+        tzCertainty: 'explicit_utc',
+        skewModel: {
+          sourceClockId: 'b',
+          offsetMs: 300_000,
+          uncertaintyMs: 0,
+          driftPpm: 0,
+          elapsedFromAnchorMs: 0,
+        },
+      },
+      180_000,
+    );
+    expect(alibi.status).toBe('ambiguous_verify_clock');
+
+    const ach = await desktopBridge.evaluateAchMatrix(
+      caseId,
+      ['h1', 'h2'],
+      [{ id: 'ev-1', ratings: { h1: 'consistent', h2: 'strong_inconsistent' } }],
+    );
+    expect(ach.leastInconsistentHypothesis).toBe('h1');
+    expect(ach.diagnosticEvidenceIds).toEqual(['ev-1']);
+
+    const resolved = await desktopBridge.resolveEntityMentions(caseId, [
+      { mentionId: 's1', name: 'Alex Morgan', dob: '1980-01-01', city: 'Seattle' },
+      { mentionId: 's2', name: 'Alex Morgan', dob: '1992-05-05', city: 'Seattle' },
+    ]);
+    expect(resolved.clusters).toHaveLength(2);
+    expect(resolved.links[0]?.classification).toBe('must_not_link');
+
     expect((await desktopBridge.listAuditRecords(caseId, 10)).length).toBeGreaterThanOrEqual(1);
     expect((await desktopBridge.listCustodyEvents(caseId)).length).toBeGreaterThanOrEqual(1);
     expect((await desktopBridge.listEvidence(caseId)).length).toBeGreaterThanOrEqual(1);
@@ -241,6 +318,59 @@ describe('tauri-bridge', () => {
     await desktopBridge.applyImageEnhancement('ev-1', 'enh', DEFAULT_ENHANCEMENT_RECIPE);
     await desktopBridge.verifyCaseIntegrity('case-1');
     await desktopBridge.exportCustodyManifest('case-1');
+    await desktopBridge.exportCaseUcoJsonLd('case-1');
+    expect(invokeMock).toHaveBeenCalledWith('export_case_uco_jsonld', { caseId: 'case-1' });
+    await desktopBridge.recordHumanReview({
+      caseId: 'case-1',
+      messageId: 'msg-1',
+      requiredEvidenceIds: ['ev-1'],
+      viewedEvidenceIds: ['ev-1'],
+      rationale: 'Verified primary evidence bytes match the cited statement.',
+      epistemicStatus: 'conflicting',
+    });
+    expect(invokeMock).toHaveBeenCalledWith(
+      'record_human_review',
+      expect.objectContaining({
+        input: expect.objectContaining({ caseId: 'case-1', epistemicStatus: 'conflicting' }),
+      }),
+    );
+    await desktopBridge.listCaseFindings('case-1');
+    expect(invokeMock).toHaveBeenCalledWith('list_case_findings', { caseId: 'case-1' });
+
+    const tsBase = {
+      rawTimestampStr: '2026-07-01T12:00:00Z',
+      nominalEpochMs: 1_782_907_200_000,
+      precisionWindowMs: 0,
+      tzCertainty: 'explicit_utc' as const,
+      skewModel: {
+        sourceClockId: 'cam-1',
+        offsetMs: 0,
+        uncertaintyMs: 5000,
+        driftPpm: 0,
+        elapsedFromAnchorMs: 0,
+      },
+    };
+    await desktopBridge.evaluateTemporalAlibi('case-1', tsBase, tsBase, 180_000);
+    expect(invokeMock).toHaveBeenCalledWith(
+      'evaluate_temporal_alibi_cmd',
+      expect.objectContaining({ caseId: 'case-1', requiredTravelMs: 180_000 }),
+    );
+    await desktopBridge.evaluateAchMatrix('case-1', ['h1', 'h2'], []);
+    expect(invokeMock).toHaveBeenCalledWith('evaluate_ach_matrix_cmd', {
+      caseId: 'case-1',
+      hypotheses: ['h1', 'h2'],
+      evidenceItems: [],
+    });
+    await desktopBridge.resolveEntityMentions(
+      'case-1',
+      [{ mentionId: 's1', name: 'Alex Morgan' }],
+      5.0,
+    );
+    expect(invokeMock).toHaveBeenCalledWith('resolve_entity_mentions_cmd', {
+      caseId: 'case-1',
+      mentions: [{ mentionId: 's1', name: 'Alex Morgan' }],
+      minLog2Weight: 5.0,
+    });
     await desktopBridge.listAuditRecords('case-1', 50);
     await desktopBridge.listCustodyEvents('case-1', 'ev-1');
     await desktopBridge.searchCaseIndex('case-1', 'pier', 10);
