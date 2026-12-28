@@ -1,0 +1,1342 @@
+use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::time::Instant;
+
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine;
+use chrono::Utc;
+use investigate_core::{
+    authorize_biometric_review, authorize_case_access, AiProviderConfig, ArtifactAnnotation,
+    ArtifactKind, AuditRecord, CaseRecord, CaseStatus, ChainOfCustodyEvent, ChatMessage,
+    ConversationRecord, CustodyState, DerivedArtifact, EpistemicStatus, EvidenceItem, MediaKind,
+    NormRect, OcrDocumentResult, OcrStatus, ProgressEvent, SensitivityLevel, SubjectRecord,
+    WorkspaceArtifact,
+};
+use investigate_harness::{HarnessRunResponse, HarnessTurnRequest};
+use investigate_media::{
+    apply_enhancement_recipe, detect_media_tools, dhash_hamming_distance, extract_document,
+    inspect_image, probe_media, EnhancementRecipe, ImageInspection, MediaProbeResult,
+    MediaToolAvailability,
+};
+use investigate_ocr::{OcrBenchmarkResult, OcrEngineStatus};
+use investigate_storage::{
+    ChainVerificationResult, CustodyManifest, IntegrityCheckItem, SearchResponse,
+};
+use serde::{Deserialize, Serialize};
+use tauri::ipc::Channel;
+use tauri::State;
+use uuid::Uuid;
+
+use crate::state::AppState;
+
+fn map_err<E: std::fmt::Display>(err: E) -> String {
+    err.to_string()
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemStatusResponse {
+    pub runtime: String,
+    pub os: String,
+    pub cpu_threads: usize,
+    pub data_dir: String,
+    pub vault_root: String,
+    pub ocr_engines: Vec<OcrEngineStatus>,
+    pub media_tools: MediaToolAvailability,
+    pub provider_config: AiProviderConfig,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EvidenceDetailResponse {
+    pub item: EvidenceItem,
+    pub ocr_result: Option<OcrDocumentResult>,
+    pub derived_artifacts: Vec<DerivedArtifact>,
+    pub custody_events: Vec<ChainOfCustodyEvent>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IntegrityReportResponse {
+    pub case_id: String,
+    pub checked_at: String,
+    pub total_files: usize,
+    pub verified_files: usize,
+    pub checks: Vec<IntegrityCheckItem>,
+    pub chain_verification: ChainVerificationResult,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NearDuplicatePair {
+    pub evidence_a_id: String,
+    pub evidence_a_name: String,
+    pub evidence_b_id: String,
+    pub evidence_b_name: String,
+    pub hamming_distance: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateCaseInput {
+    pub number: String,
+    pub title: String,
+    pub description: String,
+    pub case_type: String,
+    pub sensitivity: SensitivityLevel,
+    pub authorization_scope: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateSubjectInput {
+    pub case_id: String,
+    pub display_name: String,
+    pub role_label: String,
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderConfigUpdate {
+    pub provider_kind: investigate_core::AiProviderKind,
+    pub base_url: String,
+    pub model: String,
+    pub allow_external_for_non_restricted: bool,
+    pub api_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnotationInput {
+    pub artifact_id: String,
+    pub case_id: String,
+    pub note: String,
+    pub bounds: Option<NormRect>,
+}
+
+#[tauri::command]
+pub fn get_system_status(state: State<'_, AppState>) -> Result<SystemStatusResponse, String> {
+    let cpu_threads = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1);
+    let provider_config = state
+        .provider_config
+        .lock()
+        .map(|g| g.clone())
+        .map_err(|_| "provider config lock poisoned".to_string())?;
+    Ok(SystemStatusResponse {
+        runtime: "tauri-rust-native".to_string(),
+        os: std::env::consts::OS.to_string(),
+        cpu_threads,
+        data_dir: state.data_dir.display().to_string(),
+        vault_root: state.storage.vault.root().display().to_string(),
+        ocr_engines: state.ocr_router.engine_statuses(),
+        media_tools: detect_media_tools(),
+        provider_config,
+    })
+}
+
+#[tauri::command]
+pub async fn run_ocr_benchmark(
+    state: State<'_, AppState>,
+    page_count: Option<u32>,
+) -> Result<OcrBenchmarkResult, String> {
+    let router = state.ocr_router.clone();
+    let count = page_count.unwrap_or(6);
+    tokio::task::spawn_blocking(move || router.run_benchmark(count))
+        .await
+        .map_err(map_err)?
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn update_provider_config(
+    state: State<'_, AppState>,
+    input: ProviderConfigUpdate,
+) -> Result<AiProviderConfig, String> {
+    let mut key_guard = state
+        .api_key
+        .lock()
+        .map_err(|_| "api key lock poisoned".to_string())?;
+    if let Some(ref k) = input.api_key {
+        let trimmed = k.trim();
+        if trimmed.is_empty() {
+            *key_guard = None;
+        } else {
+            *key_guard = Some(trimmed.to_string());
+        }
+    }
+    let cfg = AiProviderConfig {
+        provider_kind: input.provider_kind,
+        base_url: input.base_url.trim().to_string(),
+        model: input.model.trim().to_string(),
+        allow_external_for_non_restricted: input.allow_external_for_non_restricted,
+        has_api_key: key_guard.is_some(),
+    };
+    state
+        .storage
+        .db
+        .save_provider_config(&cfg)
+        .map_err(map_err)?;
+    let mut cfg_guard = state
+        .provider_config
+        .lock()
+        .map_err(|_| "provider config lock poisoned".to_string())?;
+    *cfg_guard = cfg.clone();
+    Ok(cfg)
+}
+
+#[tauri::command]
+pub fn list_cases(state: State<'_, AppState>) -> Result<Vec<CaseRecord>, String> {
+    let ctx = state.current_auth()?;
+    let cases = state.storage.db.list_cases().map_err(map_err)?;
+    Ok(cases
+        .into_iter()
+        .filter(|c| ctx.authorized_case_ids.contains(&c.id))
+        .collect())
+}
+
+#[tauri::command]
+pub fn create_case(
+    state: State<'_, AppState>,
+    input: CreateCaseInput,
+) -> Result<CaseRecord, String> {
+    if input.title.trim().is_empty() {
+        return Err("case title is required".to_string());
+    }
+    let ctx = state.current_auth()?;
+    let now = Utc::now();
+    let case = CaseRecord {
+        id: format!("case-{}", Uuid::new_v4().simple()),
+        number: if input.number.trim().is_empty() {
+            format!("INV-{}", now.format("%Y%m%d"))
+        } else {
+            input.number.trim().to_string()
+        },
+        title: input.title.trim().to_string(),
+        description: input.description.trim().to_string(),
+        case_type: if input.case_type.trim().is_empty() {
+            "General Investigation".to_string()
+        } else {
+            input.case_type.trim().to_string()
+        },
+        status: CaseStatus::Open,
+        sensitivity: input.sensitivity,
+        authorization_scope: if input.authorization_scope.trim().is_empty() {
+            "Local authorized case file".to_string()
+        } else {
+            input.authorization_scope.trim().to_string()
+        },
+        is_synthetic_demo: false,
+        lead_investigator: ctx.actor_id.clone(),
+        created_at: now,
+        updated_at: now,
+    };
+    state.storage.db.create_case(&case).map_err(map_err)?;
+    state.grant_case_access(&case.id)?;
+    let _ = state.storage.db.append_audit_record(
+        Some(&case.id),
+        &ctx.actor_id,
+        "create_case",
+        &case.id,
+        "ok",
+        serde_json::json!({ "number": case.number, "sensitivity": case.sensitivity }),
+    );
+    Ok(case)
+}
+
+#[tauri::command]
+pub fn list_subjects(
+    state: State<'_, AppState>,
+    case_id: String,
+) -> Result<Vec<SubjectRecord>, String> {
+    let ctx = state.current_auth()?;
+    authorize_case_access(&ctx, &case_id, "list_subjects").map_err(map_err)?;
+    state.storage.db.list_subjects(&case_id).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn create_subject(
+    state: State<'_, AppState>,
+    input: CreateSubjectInput,
+) -> Result<SubjectRecord, String> {
+    let ctx = state.current_auth()?;
+    authorize_case_access(&ctx, &input.case_id, "create_subject").map_err(map_err)?;
+    let subject = SubjectRecord {
+        id: Uuid::new_v4().to_string(),
+        case_id: input.case_id,
+        display_name: input.display_name.trim().to_string(),
+        role_label: input.role_label.trim().to_string(),
+        notes: input.notes.trim().to_string(),
+        verification_status: EpistemicStatus::Reported,
+        created_at: Utc::now(),
+    };
+    state.storage.db.create_subject(&subject).map_err(map_err)?;
+    Ok(subject)
+}
+
+#[tauri::command]
+pub fn list_evidence(
+    state: State<'_, AppState>,
+    case_id: String,
+) -> Result<Vec<EvidenceItem>, String> {
+    let ctx = state.current_auth()?;
+    authorize_case_access(&ctx, &case_id, "list_evidence").map_err(map_err)?;
+    state.storage.db.list_evidence(&case_id).map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn ingest_evidence_files(
+    state: State<'_, AppState>,
+    case_id: String,
+    paths: Vec<String>,
+    sensitivity: Option<SensitivityLevel>,
+    source_attribution: Option<String>,
+    on_progress: Channel<ProgressEvent>,
+) -> Result<Vec<EvidenceItem>, String> {
+    let ctx = state.current_auth()?;
+    authorize_case_access(&ctx, &case_id, "ingest_evidence").map_err(map_err)?;
+
+    let storage = state.storage.clone();
+    let ocr_router = state.ocr_router.clone();
+    let job_id = Uuid::new_v4().to_string();
+    let sens = sensitivity.unwrap_or(SensitivityLevel::Confidential);
+    let source = source_attribution
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "local-file-import".to_string());
+
+    tokio::task::spawn_blocking(move || {
+        let total = paths.len() as u32;
+        let mut ingested = Vec::with_capacity(paths.len());
+
+        for (idx, path_str) in paths.iter().enumerate() {
+            let p = Path::new(path_str);
+            let filename = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("evidence.bin")
+                .to_string();
+            let _ = on_progress.send(ProgressEvent {
+                job_id: job_id.clone(),
+                phase: "ingest".to_string(),
+                completed: idx as u32,
+                total,
+                message: format!("Hashing & sealing {filename} (BLAKE3 + SHA-256)"),
+                done: false,
+            });
+
+            let write = storage.vault.ingest_file(p).map_err(map_err)?;
+            let mime = guess_mime(&filename);
+            let media_kind = MediaKind::from_filename_and_mime(&filename, &mime);
+            let ev_id = Uuid::new_v4().to_string();
+            let now = Utc::now();
+
+            let mut item = EvidenceItem {
+                id: ev_id.clone(),
+                case_id: case_id.clone(),
+                original_filename: filename.clone(),
+                mime_type: mime.clone(),
+                byte_size: write.byte_size,
+                blake3_hex: write.blake3_hex.clone(),
+                sha256_hex: write.sha256_hex.clone(),
+                vault_rel_path: write.rel_path.clone(),
+                media_kind,
+                sensitivity: sens,
+                custody_state: CustodyState::Sealed,
+                collected_at: now,
+                collected_by: ctx.actor_id.clone(),
+                source_attribution: source.clone(),
+                metadata_json: serde_json::json!({ "deduplicated": write.deduplicated }),
+                perceptual_hash: None,
+                ocr_status: if matches!(
+                    media_kind,
+                    MediaKind::Image
+                        | MediaKind::Pdf
+                        | MediaKind::Document
+                        | MediaKind::Spreadsheet
+                        | MediaKind::Text
+                ) {
+                    OcrStatus::Pending
+                } else {
+                    OcrStatus::NotApplicable
+                },
+                is_synthetic_demo: false,
+                created_at: now,
+            };
+
+            storage.db.insert_evidence(&item).map_err(map_err)?;
+            storage
+                .db
+                .append_custody_event(
+                    &case_id,
+                    &ev_id,
+                    "ingested_and_sealed",
+                    &ctx.actor_id,
+                    &format!(
+                        "blake3={} sha256={} bytes={} dedup={}",
+                        item.blake3_hex, item.sha256_hex, item.byte_size, write.deduplicated
+                    ),
+                )
+                .map_err(map_err)?;
+
+            // Immediately index text/documents/images into Tantivy for instant search
+            if let Ok(bytes) = storage.vault.read_bytes(&item.vault_rel_path) {
+                match media_kind {
+                    MediaKind::Image => {
+                        if let Ok(insp) = inspect_image(&bytes) {
+                            item.perceptual_hash = Some(insp.dhash_hex.clone());
+                            item.metadata_json = serde_json::json!({
+                                "deduplicated": write.deduplicated,
+                                "inspection": insp,
+                            });
+                        }
+                        if let Ok(page) = ocr_router.recognize_image_bytes(&bytes, 1) {
+                            let words = page.lines.iter().map(|l| l.words.len() as u32).sum();
+                            let ocr_doc = OcrDocumentResult {
+                                evidence_id: ev_id.clone(),
+                                case_id: case_id.clone(),
+                                engine: page.engine.clone(),
+                                total_duration_ms: page.duration_ms,
+                                page_count: 1,
+                                word_count: words,
+                                pages: vec![page],
+                                completed_at: Utc::now(),
+                            };
+                            let _ = storage.db.save_ocr_result(&ocr_doc);
+                            let _ = storage.search.index_ocr_pages(
+                                &case_id,
+                                &ev_id,
+                                &filename,
+                                &source,
+                                &ocr_doc.pages,
+                            );
+                            item.ocr_status = OcrStatus::Completed;
+                        }
+                        let _ = storage.db.update_evidence_analysis(
+                            &ev_id,
+                            item.ocr_status,
+                            item.perceptual_hash.as_deref(),
+                            &item.metadata_json,
+                        );
+                    }
+                    MediaKind::Pdf
+                    | MediaKind::Document
+                    | MediaKind::Spreadsheet
+                    | MediaKind::Text => {
+                        if let Ok(doc) = extract_document(&bytes, &filename, &mime, &ocr_router) {
+                            let words: u32 = doc
+                                .pages
+                                .iter()
+                                .map(|pg| pg.full_text.split_whitespace().count() as u32)
+                                .sum();
+                            let ocr_doc = OcrDocumentResult {
+                                evidence_id: ev_id.clone(),
+                                case_id: case_id.clone(),
+                                engine: if doc.ocr_pages_run > 0 {
+                                    format!("hybrid+ocr({}p)", doc.ocr_pages_run)
+                                } else {
+                                    "embedded-extractor".to_string()
+                                },
+                                total_duration_ms: doc.pages.iter().map(|pg| pg.duration_ms).sum(),
+                                page_count: doc.page_count,
+                                word_count: words,
+                                pages: doc.pages,
+                                completed_at: Utc::now(),
+                            };
+                            let _ = storage.db.save_ocr_result(&ocr_doc);
+                            let _ = storage.search.index_ocr_pages(
+                                &case_id,
+                                &ev_id,
+                                &filename,
+                                &source,
+                                &ocr_doc.pages,
+                            );
+                            item.ocr_status = OcrStatus::Completed;
+                            item.metadata_json = serde_json::json!({
+                                "deduplicated": write.deduplicated,
+                                "entityHints": doc.entity_hints,
+                                "ocrPagesRun": doc.ocr_pages_run,
+                            });
+                            let _ = storage.db.update_evidence_analysis(
+                                &ev_id,
+                                item.ocr_status,
+                                None,
+                                &item.metadata_json,
+                            );
+                        }
+                    }
+                    MediaKind::Video | MediaKind::Audio => {
+                        if let Ok(full_p) = storage.vault.resolve_vault_path(&item.vault_rel_path) {
+                            if let Ok(probe) = probe_media(&full_p) {
+                                item.metadata_json = serde_json::json!({
+                                    "deduplicated": write.deduplicated,
+                                    "mediaProbe": probe,
+                                });
+                                let _ = storage.db.update_evidence_analysis(
+                                    &ev_id,
+                                    item.ocr_status,
+                                    None,
+                                    &item.metadata_json,
+                                );
+                            }
+                        }
+                    }
+                    MediaKind::Binary => {}
+                }
+            }
+
+            let _ = storage.db.append_audit_record(
+                Some(&case_id),
+                &ctx.actor_id,
+                "ingest_evidence",
+                &ev_id,
+                "ok",
+                serde_json::json!({ "filename": filename, "blake3": item.blake3_hex }),
+            );
+            ingested.push(item);
+        }
+
+        let _ = on_progress.send(ProgressEvent {
+            job_id,
+            phase: "complete".to_string(),
+            completed: total,
+            total,
+            message: format!("Sealed and processed {total} file(s)"),
+            done: true,
+        });
+        Ok(ingested)
+    })
+    .await
+    .map_err(map_err)?
+}
+
+#[tauri::command]
+pub async fn run_batch_ocr(
+    state: State<'_, AppState>,
+    case_id: String,
+    evidence_ids: Vec<String>,
+    job_id: Option<String>,
+    on_progress: Channel<ProgressEvent>,
+) -> Result<Vec<OcrDocumentResult>, String> {
+    let ctx = state.current_auth()?;
+    authorize_case_access(&ctx, &case_id, "run_ocr").map_err(map_err)?;
+
+    let jid = job_id.unwrap_or_else(|| Uuid::new_v4().to_string());
+    let cancel_flag = state.register_job_cancel(&jid)?;
+    let storage = state.storage.clone();
+    let ocr_router = state.ocr_router.clone();
+    let jid_bg = jid.clone();
+
+    let result = tokio::task::spawn_blocking(move || {
+        let total = evidence_ids.len() as u32;
+        let mut results = Vec::new();
+        for (idx, eid) in evidence_ids.iter().enumerate() {
+            if cancel_flag.load(Ordering::Relaxed) {
+                return Err("operation cancelled".to_string());
+            }
+            let item = storage.db.get_evidence(eid).map_err(map_err)?;
+            if item.case_id != case_id {
+                return Err(format!(
+                    "unauthorized: evidence '{eid}' does not belong to case '{case_id}'"
+                ));
+            }
+            authorize_case_access(&ctx, &item.case_id, "run_ocr").map_err(map_err)?;
+            if item.sensitivity == SensitivityLevel::BiometricRestricted {
+                authorize_biometric_review(&ctx, &item.case_id).map_err(map_err)?;
+            }
+            let bytes = storage
+                .vault
+                .read_bytes(&item.vault_rel_path)
+                .map_err(map_err)?;
+            let _ = on_progress.send(ProgressEvent {
+                job_id: jid_bg.clone(),
+                phase: "ocr".to_string(),
+                completed: idx as u32,
+                total,
+                message: format!("Running local OCR on {}", item.original_filename),
+                done: false,
+            });
+            let t0 = Instant::now();
+            let pages = if item.media_kind == MediaKind::Image {
+                vec![ocr_router
+                    .recognize_image_bytes(&bytes, 1)
+                    .map_err(map_err)?]
+            } else {
+                extract_document(
+                    &bytes,
+                    &item.original_filename,
+                    &item.mime_type,
+                    &ocr_router,
+                )
+                .map_err(map_err)?
+                .pages
+            };
+            let word_count = pages
+                .iter()
+                .map(|p| {
+                    if p.lines.is_empty() {
+                        p.full_text.split_whitespace().count() as u32
+                    } else {
+                        p.lines.iter().map(|l| l.words.len() as u32).sum()
+                    }
+                })
+                .sum();
+            let engine = pages
+                .first()
+                .map(|p| p.engine.clone())
+                .unwrap_or_else(|| "unknown".to_string());
+            let doc = OcrDocumentResult {
+                evidence_id: eid.clone(),
+                case_id: case_id.clone(),
+                engine,
+                total_duration_ms: t0.elapsed().as_millis() as u64,
+                page_count: pages.len() as u32,
+                word_count,
+                pages,
+                completed_at: Utc::now(),
+            };
+            storage.db.save_ocr_result(&doc).map_err(map_err)?;
+            let _ = storage.search.index_ocr_pages(
+                &case_id,
+                eid,
+                &item.original_filename,
+                &item.source_attribution,
+                &doc.pages,
+            );
+            let _ = storage.db.update_evidence_analysis(
+                eid,
+                OcrStatus::Completed,
+                None,
+                &item.metadata_json,
+            );
+            results.push(doc);
+        }
+        let _ = on_progress.send(ProgressEvent {
+            job_id: jid_bg,
+            phase: "complete".to_string(),
+            completed: total,
+            total,
+            message: format!("Completed OCR on {total} evidence item(s)"),
+            done: true,
+        });
+        Ok(results)
+    })
+    .await
+    .map_err(map_err)?;
+
+    state.clear_job_cancel(&jid);
+    result
+}
+
+#[tauri::command]
+pub fn cancel_job(state: State<'_, AppState>, job_id: String) -> Result<bool, String> {
+    let guard = state
+        .cancel_flags
+        .lock()
+        .map_err(|_| "cancel registry lock poisoned".to_string())?;
+    if let Some(flag) = guard.get(&job_id) {
+        flag.store(true, Ordering::Relaxed);
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+#[tauri::command]
+pub fn get_evidence_detail(
+    state: State<'_, AppState>,
+    evidence_id: String,
+) -> Result<EvidenceDetailResponse, String> {
+    let item = state
+        .storage
+        .db
+        .get_evidence(&evidence_id)
+        .map_err(map_err)?;
+    let ctx = state.current_auth()?;
+    authorize_case_access(&ctx, &item.case_id, "read_evidence").map_err(map_err)?;
+    let ocr_result = state
+        .storage
+        .db
+        .get_ocr_result(&evidence_id)
+        .map_err(map_err)?;
+    let derived_artifacts = state
+        .storage
+        .db
+        .list_derived_artifacts(&item.case_id)
+        .map_err(map_err)?
+        .into_iter()
+        .filter(|d| d.source_evidence_id == evidence_id)
+        .collect();
+    let custody_events = state
+        .storage
+        .db
+        .list_custody_events(&item.case_id, Some(&evidence_id))
+        .map_err(map_err)?;
+    Ok(EvidenceDetailResponse {
+        item,
+        ocr_result,
+        derived_artifacts,
+        custody_events,
+    })
+}
+
+#[tauri::command]
+pub fn get_evidence_preview_data_url(
+    state: State<'_, AppState>,
+    evidence_id: String,
+    derived_id: Option<String>,
+) -> Result<String, String> {
+    let ctx = state.current_auth()?;
+    let (vault_rel_path, mime_type, sensitivity, case_id) = if let Some(did) = derived_id {
+        let derived = state
+            .storage
+            .db
+            .get_derived_artifact(&did)
+            .map_err(map_err)?;
+        if derived.source_evidence_id != evidence_id {
+            return Err("derived artifact does not belong to specified evidence".to_string());
+        }
+        let parent = state
+            .storage
+            .db
+            .get_evidence(&evidence_id)
+            .map_err(map_err)?;
+        (
+            derived.vault_rel_path,
+            "image/png".to_string(),
+            parent.sensitivity,
+            derived.case_id,
+        )
+    } else {
+        let item = state
+            .storage
+            .db
+            .get_evidence(&evidence_id)
+            .map_err(map_err)?;
+        (
+            item.vault_rel_path,
+            item.mime_type,
+            item.sensitivity,
+            item.case_id,
+        )
+    };
+    authorize_case_access(&ctx, &case_id, "preview_evidence").map_err(map_err)?;
+    if sensitivity == SensitivityLevel::BiometricRestricted {
+        authorize_biometric_review(&ctx, &case_id).map_err(map_err)?;
+    }
+    let bytes = state
+        .storage
+        .vault
+        .read_bytes(&vault_rel_path)
+        .map_err(map_err)?;
+    if bytes.len() > 25 * 1024 * 1024 {
+        return Err("file exceeds 25 MiB inline preview limit".to_string());
+    }
+    if mime_type.starts_with("image/") && bytes.len() > 1024 * 1024 {
+        let img = investigate_media::decode_image_bounded(&bytes).map_err(map_err)?;
+        let thumb = img.thumbnail(1600, 1600);
+        let mut png = Vec::new();
+        thumb
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .map_err(map_err)?;
+        return Ok(format!("data:image/png;base64,{}", BASE64.encode(png)));
+    }
+    Ok(format!("data:{mime_type};base64,{}", BASE64.encode(bytes)))
+}
+
+#[tauri::command]
+pub fn inspect_image_evidence(
+    state: State<'_, AppState>,
+    evidence_id: String,
+) -> Result<ImageInspection, String> {
+    let item = state
+        .storage
+        .db
+        .get_evidence(&evidence_id)
+        .map_err(map_err)?;
+    let ctx = state.current_auth()?;
+    authorize_case_access(&ctx, &item.case_id, "inspect_image").map_err(map_err)?;
+    if item.sensitivity == SensitivityLevel::BiometricRestricted {
+        authorize_biometric_review(&ctx, &item.case_id).map_err(map_err)?;
+    }
+    let bytes = state
+        .storage
+        .vault
+        .read_bytes(&item.vault_rel_path)
+        .map_err(map_err)?;
+    let insp = inspect_image(&bytes).map_err(map_err)?;
+    let mut meta = item.metadata_json.clone();
+    if let Some(obj) = meta.as_object_mut() {
+        obj.insert(
+            "inspection".to_string(),
+            serde_json::to_value(&insp).unwrap_or(serde_json::json!({})),
+        );
+    }
+    let _ = state.storage.db.update_evidence_analysis(
+        &evidence_id,
+        item.ocr_status,
+        Some(&insp.dhash_hex),
+        &meta,
+    );
+    Ok(insp)
+}
+
+#[tauri::command]
+pub fn apply_image_enhancement(
+    state: State<'_, AppState>,
+    evidence_id: String,
+    label: String,
+    recipe: EnhancementRecipe,
+) -> Result<DerivedArtifact, String> {
+    let item = state
+        .storage
+        .db
+        .get_evidence(&evidence_id)
+        .map_err(map_err)?;
+    let ctx = state.current_auth()?;
+    authorize_case_access(&ctx, &item.case_id, "derive_image").map_err(map_err)?;
+    if item.sensitivity == SensitivityLevel::BiometricRestricted {
+        authorize_biometric_review(&ctx, &item.case_id).map_err(map_err)?;
+    }
+    let bytes = state
+        .storage
+        .vault
+        .read_bytes(&item.vault_rel_path)
+        .map_err(map_err)?;
+    let png = apply_enhancement_recipe(&bytes, &recipe).map_err(map_err)?;
+    let write = state
+        .storage
+        .vault
+        .store_derived_bytes(&png, "png")
+        .map_err(map_err)?;
+    let derived = DerivedArtifact {
+        id: Uuid::new_v4().to_string(),
+        case_id: item.case_id.clone(),
+        source_evidence_id: item.id.clone(),
+        kind: if recipe.redactions.is_empty() {
+            "enhanced_image".to_string()
+        } else {
+            "redacted_image".to_string()
+        },
+        label: label.trim().to_string(),
+        vault_rel_path: write.rel_path,
+        blake3_hex: write.blake3_hex,
+        sha256_hex: write.sha256_hex,
+        recipe_json: serde_json::to_value(&recipe).map_err(map_err)?,
+        tool_name: "investigate-media/image-intel".to_string(),
+        tool_version: env!("CARGO_PKG_VERSION").to_string(),
+        created_by: ctx.actor_id.clone(),
+        created_at: Utc::now(),
+    };
+    state
+        .storage
+        .db
+        .insert_derived_artifact(&derived)
+        .map_err(map_err)?;
+    let _ = state.storage.db.append_custody_event(
+        &item.case_id,
+        &item.id,
+        "derived_artifact_created",
+        &ctx.actor_id,
+        &format!(
+            "derived={} kind={} redactions={}",
+            derived.id,
+            derived.kind,
+            recipe.redactions.len()
+        ),
+    );
+    Ok(derived)
+}
+
+#[tauri::command]
+pub fn find_near_duplicates(
+    state: State<'_, AppState>,
+    case_id: String,
+    max_distance: Option<u32>,
+) -> Result<Vec<NearDuplicatePair>, String> {
+    let ctx = state.current_auth()?;
+    authorize_case_access(&ctx, &case_id, "find_duplicates").map_err(map_err)?;
+    let threshold = max_distance.unwrap_or(8);
+    let items: Vec<_> = state
+        .storage
+        .db
+        .list_evidence(&case_id)
+        .map_err(map_err)?
+        .into_iter()
+        .filter(|e| e.perceptual_hash.is_some())
+        .take(500)
+        .collect();
+
+    let mut pairs = Vec::new();
+    'outer: for i in 0..items.len() {
+        for j in (i + 1)..items.len() {
+            if let (Some(ha), Some(hb)) = (
+                items[i].perceptual_hash.as_deref(),
+                items[j].perceptual_hash.as_deref(),
+            ) {
+                if let Some(dist) = dhash_hamming_distance(ha, hb) {
+                    if dist <= threshold {
+                        pairs.push(NearDuplicatePair {
+                            evidence_a_id: items[i].id.clone(),
+                            evidence_a_name: items[i].original_filename.clone(),
+                            evidence_b_id: items[j].id.clone(),
+                            evidence_b_name: items[j].original_filename.clone(),
+                            hamming_distance: dist,
+                        });
+                        if pairs.len() >= 200 {
+                            break 'outer;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(pairs)
+}
+
+#[tauri::command]
+pub fn probe_video_evidence(
+    state: State<'_, AppState>,
+    evidence_id: String,
+) -> Result<MediaProbeResult, String> {
+    let item = state
+        .storage
+        .db
+        .get_evidence(&evidence_id)
+        .map_err(map_err)?;
+    let ctx = state.current_auth()?;
+    authorize_case_access(&ctx, &item.case_id, "probe_media").map_err(map_err)?;
+    let full = state
+        .storage
+        .vault
+        .resolve_vault_path(&item.vault_rel_path)
+        .map_err(map_err)?;
+    probe_media(&full).map_err(map_err)
+}
+
+#[tauri::command]
+pub fn verify_case_integrity(
+    state: State<'_, AppState>,
+    case_id: String,
+) -> Result<IntegrityReportResponse, String> {
+    let ctx = state.current_auth()?;
+    authorize_case_access(&ctx, &case_id, "verify_integrity").map_err(map_err)?;
+    let items = state.storage.db.list_evidence(&case_id).map_err(map_err)?;
+    let checks: Vec<IntegrityCheckItem> = items
+        .iter()
+        .map(|ev| {
+            state.storage.vault.verify_file_integrity(
+                &ev.id,
+                &ev.original_filename,
+                &ev.vault_rel_path,
+                &ev.blake3_hex,
+                &ev.sha256_hex,
+            )
+        })
+        .collect();
+    let verified_files = checks.iter().filter(|c| c.ok).count();
+    let chain_verification = state
+        .storage
+        .db
+        .verify_custody_chain(&case_id)
+        .map_err(map_err)?;
+    let _ = state.storage.db.append_audit_record(
+        Some(&case_id),
+        &ctx.actor_id,
+        "verify_case_integrity",
+        &case_id,
+        if verified_files == checks.len() && chain_verification.valid {
+            "ok"
+        } else {
+            "integrity_warning"
+        },
+        serde_json::json!({ "verified": verified_files, "total": checks.len(), "chainValid": chain_verification.valid }),
+    );
+    Ok(IntegrityReportResponse {
+        case_id,
+        checked_at: Utc::now().to_rfc3339(),
+        total_files: checks.len(),
+        verified_files,
+        checks,
+        chain_verification,
+    })
+}
+
+#[tauri::command]
+pub fn export_custody_manifest(
+    state: State<'_, AppState>,
+    case_id: String,
+) -> Result<CustodyManifest, String> {
+    let ctx = state.current_auth()?;
+    authorize_case_access(&ctx, &case_id, "export_manifest").map_err(map_err)?;
+    state
+        .storage
+        .db
+        .export_custody_manifest(&case_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_custody_events(
+    state: State<'_, AppState>,
+    case_id: String,
+    evidence_id: Option<String>,
+) -> Result<Vec<ChainOfCustodyEvent>, String> {
+    let ctx = state.current_auth()?;
+    authorize_case_access(&ctx, &case_id, "list_custody").map_err(map_err)?;
+    state
+        .storage
+        .db
+        .list_custody_events(&case_id, evidence_id.as_deref())
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_audit_records(
+    state: State<'_, AppState>,
+    case_id: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<AuditRecord>, String> {
+    let ctx = state.current_auth()?;
+    if let Some(ref cid) = case_id {
+        authorize_case_access(&ctx, cid, "read_audit").map_err(map_err)?;
+    }
+    let records = state
+        .storage
+        .db
+        .list_audit_records(case_id.as_deref(), limit.unwrap_or(100))
+        .map_err(map_err)?;
+    if case_id.is_some() {
+        return Ok(records);
+    }
+    Ok(records
+        .into_iter()
+        .filter(|r| {
+            r.case_id
+                .as_deref()
+                .is_none_or(|c| ctx.authorized_case_ids.contains(c))
+        })
+        .collect())
+}
+
+#[tauri::command]
+pub fn search_case_index(
+    state: State<'_, AppState>,
+    case_id: Option<String>,
+    query: String,
+    limit: Option<usize>,
+) -> Result<SearchResponse, String> {
+    let ctx = state.current_auth()?;
+    if let Some(ref cid) = case_id {
+        authorize_case_access(&ctx, cid, "search").map_err(map_err)?;
+    }
+    let mut resp = state
+        .storage
+        .search
+        .search(case_id.as_deref(), &query, limit.unwrap_or(25))
+        .map_err(map_err)?;
+    if case_id.is_none() {
+        resp.hits
+            .retain(|hit| ctx.authorized_case_ids.contains(&hit.case_id));
+        resp.total_hits = resp.hits.len();
+    }
+    Ok(resp)
+}
+
+#[tauri::command]
+pub fn list_conversations(
+    state: State<'_, AppState>,
+    case_id: String,
+) -> Result<Vec<ConversationRecord>, String> {
+    let ctx = state.current_auth()?;
+    authorize_case_access(&ctx, &case_id, "list_conversations").map_err(map_err)?;
+    state
+        .storage
+        .db
+        .list_conversations(&case_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn create_conversation(
+    state: State<'_, AppState>,
+    case_id: String,
+    title: String,
+) -> Result<ConversationRecord, String> {
+    let ctx = state.current_auth()?;
+    authorize_case_access(&ctx, &case_id, "create_conversation").map_err(map_err)?;
+    let now = Utc::now();
+    let convo = ConversationRecord {
+        id: Uuid::new_v4().to_string(),
+        case_id,
+        title: if title.trim().is_empty() {
+            "New investigation chat".to_string()
+        } else {
+            title.trim().to_string()
+        },
+        created_at: now,
+        updated_at: now,
+    };
+    state
+        .storage
+        .db
+        .create_conversation(&convo)
+        .map_err(map_err)?;
+    Ok(convo)
+}
+
+#[tauri::command]
+pub fn get_conversation_messages(
+    state: State<'_, AppState>,
+    conversation_id: String,
+) -> Result<Vec<ChatMessage>, String> {
+    let ctx = state.current_auth()?;
+    let convo = state
+        .storage
+        .db
+        .get_conversation(&conversation_id)
+        .map_err(map_err)?;
+    authorize_case_access(&ctx, &convo.case_id, "read_conversation").map_err(map_err)?;
+    state
+        .storage
+        .db
+        .list_messages(&conversation_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub async fn send_harness_message(
+    state: State<'_, AppState>,
+    case_id: String,
+    conversation_id: String,
+    prompt: String,
+    attached_evidence_ids: Vec<String>,
+    on_progress: Channel<ProgressEvent>,
+) -> Result<HarnessRunResponse, String> {
+    let ctx = state.current_auth()?;
+    let cfg = state
+        .provider_config
+        .lock()
+        .map(|g| g.clone())
+        .map_err(|_| "provider config lock poisoned".to_string())?;
+    let key = state
+        .api_key
+        .lock()
+        .map(|g| g.clone())
+        .map_err(|_| "api key lock poisoned".to_string())?;
+
+    state
+        .orchestrator
+        .run_turn(
+            &HarnessTurnRequest {
+                ctx: &ctx,
+                case_id: &case_id,
+                conversation_id: &conversation_id,
+                prompt: &prompt,
+                attached_evidence_ids: &attached_evidence_ids,
+                provider_config: &cfg,
+                api_key: key.as_deref(),
+            },
+            |ev| {
+                let _ = on_progress.send(ev);
+            },
+        )
+        .await
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn list_workspace_artifacts(
+    state: State<'_, AppState>,
+    case_id: String,
+) -> Result<Vec<WorkspaceArtifact>, String> {
+    let ctx = state.current_auth()?;
+    authorize_case_access(&ctx, &case_id, "list_artifacts").map_err(map_err)?;
+    state
+        .storage
+        .db
+        .list_workspace_artifacts(&case_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn save_artifact_annotation(
+    state: State<'_, AppState>,
+    input: AnnotationInput,
+) -> Result<ArtifactAnnotation, String> {
+    let ctx = state.current_auth()?;
+    let artifact = state
+        .storage
+        .db
+        .get_workspace_artifact(&input.artifact_id)
+        .map_err(map_err)?;
+    if artifact.case_id != input.case_id {
+        return Err(format!(
+            "unauthorized: artifact '{}' does not belong to case '{}'",
+            input.artifact_id, input.case_id
+        ));
+    }
+    authorize_case_access(&ctx, &artifact.case_id, "annotate_artifact").map_err(map_err)?;
+    let ann = ArtifactAnnotation {
+        id: Uuid::new_v4().to_string(),
+        artifact_id: input.artifact_id,
+        case_id: input.case_id,
+        author: ctx.actor_id,
+        note: input.note.trim().to_string(),
+        bounds: input.bounds,
+        created_at: Utc::now(),
+    };
+    state
+        .storage
+        .db
+        .save_artifact_annotation(&ann)
+        .map_err(map_err)?;
+    Ok(ann)
+}
+
+#[tauri::command]
+pub fn list_artifact_annotations(
+    state: State<'_, AppState>,
+    artifact_id: String,
+) -> Result<Vec<ArtifactAnnotation>, String> {
+    let ctx = state.current_auth()?;
+    let artifact = state
+        .storage
+        .db
+        .get_workspace_artifact(&artifact_id)
+        .map_err(map_err)?;
+    authorize_case_access(&ctx, &artifact.case_id, "read_annotations").map_err(map_err)?;
+    state
+        .storage
+        .db
+        .list_artifact_annotations(&artifact_id)
+        .map_err(map_err)
+}
+
+#[tauri::command]
+pub fn open_artifact_for_evidence(
+    state: State<'_, AppState>,
+    case_id: String,
+    evidence_id: String,
+    kind: ArtifactKind,
+) -> Result<WorkspaceArtifact, String> {
+    let ctx = state.current_auth()?;
+    let item = state
+        .storage
+        .db
+        .get_evidence(&evidence_id)
+        .map_err(map_err)?;
+    if item.case_id != case_id {
+        return Err(format!(
+            "unauthorized: evidence '{evidence_id}' does not belong to case '{case_id}'"
+        ));
+    }
+    authorize_case_access(&ctx, &item.case_id, "open_artifact").map_err(map_err)?;
+    if item.sensitivity == SensitivityLevel::BiometricRestricted {
+        authorize_biometric_review(&ctx, &item.case_id).map_err(map_err)?;
+    }
+    let now = Utc::now();
+    let payload = match kind {
+        ArtifactKind::OcrInspector => {
+            let ocr = state
+                .storage
+                .db
+                .get_ocr_result(&evidence_id)
+                .map_err(map_err)?;
+            serde_json::json!({ "ocr": ocr })
+        }
+        ArtifactKind::PhotoLab => {
+            let insp = item
+                .metadata_json
+                .get("inspection")
+                .cloned()
+                .unwrap_or(serde_json::json!(null));
+            serde_json::json!({ "evidenceId": evidence_id, "inspection": insp })
+        }
+        ArtifactKind::MediaProbe => {
+            let probe = item
+                .metadata_json
+                .get("mediaProbe")
+                .cloned()
+                .unwrap_or(serde_json::json!(null));
+            serde_json::json!(probe)
+        }
+        ArtifactKind::CustodyVault => {
+            let chain = state
+                .storage
+                .db
+                .verify_custody_chain(&case_id)
+                .map_err(map_err)?;
+            serde_json::json!({ "chainVerification": chain })
+        }
+        ArtifactKind::SearchResults => serde_json::json!({}),
+    };
+    let art = WorkspaceArtifact {
+        id: format!("{:?}-{evidence_id}", kind).to_ascii_lowercase(),
+        case_id,
+        kind,
+        title: format!("{} · {}", artifact_prefix(kind), item.original_filename),
+        evidence_id: Some(evidence_id),
+        payload_json: payload,
+        created_at: now,
+        updated_at: now,
+    };
+    state
+        .storage
+        .db
+        .upsert_workspace_artifact(&art)
+        .map_err(map_err)?;
+    Ok(art)
+}
+
+fn artifact_prefix(kind: ArtifactKind) -> &'static str {
+    match kind {
+        ArtifactKind::OcrInspector => "OCR",
+        ArtifactKind::PhotoLab => "Photo Lab",
+        ArtifactKind::CustodyVault => "Custody",
+        ArtifactKind::MediaProbe => "Media",
+        ArtifactKind::SearchResults => "Search",
+    }
+}
+
+fn guess_mime(filename: &str) -> String {
+    let lower = filename.to_ascii_lowercase();
+    if lower.ends_with(".png") {
+        "image/png"
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        "image/jpeg"
+    } else if lower.ends_with(".webp") {
+        "image/webp"
+    } else if lower.ends_with(".tif") || lower.ends_with(".tiff") {
+        "image/tiff"
+    } else if lower.ends_with(".bmp") {
+        "image/bmp"
+    } else if lower.ends_with(".gif") {
+        "image/gif"
+    } else if lower.ends_with(".pdf") {
+        "application/pdf"
+    } else if lower.ends_with(".docx") {
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    } else if lower.ends_with(".xlsx") {
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    } else if lower.ends_with(".csv") {
+        "text/csv"
+    } else if lower.ends_with(".json") {
+        "application/json"
+    } else if lower.ends_with(".txt") || lower.ends_with(".md") || lower.ends_with(".log") {
+        "text/plain"
+    } else if lower.ends_with(".mp4") {
+        "video/mp4"
+    } else if lower.ends_with(".mov") {
+        "video/quicktime"
+    } else if lower.ends_with(".webm") {
+        "video/webm"
+    } else if lower.ends_with(".wav") {
+        "audio/wav"
+    } else if lower.ends_with(".mp3") {
+        "audio/mpeg"
+    } else {
+        "application/octet-stream"
+    }
+    .to_string()
+}

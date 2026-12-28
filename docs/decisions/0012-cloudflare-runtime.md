@@ -1,4 +1,4 @@
-# ADR 0011. Run the Nitro Worker locally and keep the Node build explicit
+# ADR 0012. Run the Nitro Worker locally and keep the Node build explicit
 
 Accepted on 2026-12-27. This updates the runtime choice in [ADR 0002](./0002-vite-nitro-build.md).
 
@@ -13,7 +13,7 @@ The default Nitro build emits a Cloudflare module. Running that module directly 
 - `pnpm start` checks `.output/nitro.json` before choosing the local Worker or the standalone Node listener. `pnpm build:node` explicitly builds the Node preset. Both builds write to the same output directory.
 - `pnpm worker:check` runs a dry run. Run it on a fresh Worker build. No publish or account configuration change is part of verification.
 - Use immutable caching for fingerprinted `/assets/*` via Nitro’s generated `_headers`. Keep HTML and server-function results outside that rule. Server rendering must never share a mutable query client between requests.
-- Use intent preloading and the route-specific freshness window for Foundation status. Split archive chunks into `assets/paper/` so console pages with the same name are counted against working-app budgets. Client source maps are for local `ANALYZE=true` builds.
+- Use intent preloading and the route-specific freshness window for Foundation status. Split archive chunks into `assets/paper/` so console pages with the same name are counted against working-app budgets. Load the desktop preview shell from `assets/workspace/` only on demand. Check its 200 KiB budget separately. Client source maps are for local `ANALYZE=true` builds.
 
 ## Consequences
 

@@ -103,3 +103,26 @@ test('Paper annotations keep their labels without a colored left edge', async ({
   );
   expect(accents).toEqual([]);
 });
+
+test('compact workspace wraps prompts and preserves drafts while inspecting artifacts', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/workspace');
+  const main = page.getByRole('main');
+  const draft = main.getByRole('textbox', { name: 'Investigative objective' });
+  await expect(main.getByRole('heading', { name: /Northridge Harbor/ })).toBeVisible();
+  const viewport = main.locator('[data-slot="scroll-area-viewport"]');
+  await expect(main.getByRole('button', { name: /Open Photo Lab/ })).toBeVisible();
+  await expect.poll(() => viewport.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+  await draft.fill('Keep this draft');
+  const toggle = page.getByRole('button', { name: 'Artifacts', exact: true });
+  await toggle.click();
+  await expect(page.getByRole('tab', { name: /OCR · pier4_gate_manifest/ })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(draft).toHaveValue('Keep this draft');
+  await page.setViewportSize({ width: 1100, height: 800 });
+  await toggle.click();
+  await page.getByRole('button', { name: 'Back to workspace', exact: true }).click();
+  await expect(draft).toHaveValue('Keep this draft');
+});

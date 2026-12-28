@@ -207,6 +207,14 @@ If a new value is needed, add a token and document it here.
 - Use 120ms or 180ms transitions for focus, color and press feedback. Honor reduced motion. Avoid moving a target on hover.
 - Keep the 40 original Paper files and registry intact at `/console/reference` and `/console/reference/$slug`. The viewer hides one-sided accent borders while retaining the original spacing and timeline markers.
 
+### Dark mode console tokens & Conversational Harness (`/workspace`)
+
+- The console and workspace share the semantic tokens in [the theme palette](src/styles/tokens.css). The [console stylesheet](src/features/console/styles/console.css) maps the `--console-*` aliases to that palette. The Paper archive retains its original light theme.
+- Conversational AI Harness & Dynamic Artifact Runtime (`src/features/workspace/`, served at `/workspace` on web in honest Browser Preview mode and directly via `desktop.html` in Tauri v2):
+  - Default sidebar strictly includes New chat, Search (`⌘K`), Activity, Cases, Subjects (case-scoped), Evidence, Sources, Library, Workspaces, Recent conversations, Connections, and Settings — no permanent nav items for specialized forensic tools.
+  - Persistent tabbed right-hand `ArtifactRuntime` opens contextual `OCR Inspector`, `Photo Lab` (non-destructive sliders, redaction boxes, undo/redo), `Custody & Integrity`, `Media Probe`, and `Search Results` panes with persistent annotations and fullscreen toggle.
+  - `role="tablist"` contains only `<button role="tab">` elements; the close button lives beside annotations/fullscreen in the artifact toolbar for strict ARIA compliance.
+
 ## Extending the design system
 
 1. Define shared tokens in `src/styles/tokens.css` and map console aliases in `src/features/console/styles/console.css`

@@ -1,0 +1,638 @@
+'use client';
+
+import { Cpu } from '@phosphor-icons/react/dist/csr/Cpu';
+import { Gauge } from '@phosphor-icons/react/dist/csr/Gauge';
+import { Plus } from '@phosphor-icons/react/dist/csr/Plus';
+import { ShieldCheck } from '@phosphor-icons/react/dist/csr/ShieldCheck';
+import { UploadSimple } from '@phosphor-icons/react/dist/csr/UploadSimple';
+import type * as React from 'react';
+import { useState } from 'react';
+
+import { Badge } from '#/components/ui/badge';
+import { Button } from '#/components/ui/button';
+import { Input } from '#/components/ui/input';
+import { ScrollArea } from '#/components/ui/scroll-area';
+import { desktopBridge } from '#/lib/client/tauri-bridge';
+import { formatBytes, shortHash } from '#/lib/shared/harness-display';
+import type {
+  AiProviderKind,
+  AuditRecordDto,
+  CaseRecordDto,
+  EvidenceItemDto,
+  OcrBenchmarkResultDto,
+  SensitivityLevel,
+  SubjectRecordDto,
+  SystemStatusDto,
+  WorkspaceArtifactDto,
+} from '#/lib/shared/harness-types';
+
+import type { WorkspaceSection } from './workspace-sidebar';
+
+export function SectionsPanel({
+  section,
+  activeCase,
+  cases,
+  subjects,
+  evidence,
+  artifacts,
+  audit,
+  systemStatus,
+  onCreateCase,
+  onCreateSubject,
+  onImportFiles,
+  onRunOcrAll,
+  onOpenArtifact,
+  onOpenEvidenceArtifact,
+  onVerifyIntegrity,
+  onProviderUpdated,
+  onStatus,
+}: {
+  section: Exclude<WorkspaceSection, 'chat'>;
+  activeCase: CaseRecordDto | undefined;
+  cases: CaseRecordDto[];
+  subjects: SubjectRecordDto[];
+  evidence: EvidenceItemDto[];
+  artifacts: WorkspaceArtifactDto[];
+  audit: AuditRecordDto[];
+  systemStatus: SystemStatusDto | null;
+  onCreateCase: (input: {
+    number: string;
+    title: string;
+    description: string;
+    caseType: string;
+    sensitivity: SensitivityLevel;
+    authorizationScope: string;
+  }) => Promise<void>;
+  onCreateSubject: (input: {
+    displayName: string;
+    roleLabel: string;
+    notes: string;
+  }) => Promise<void>;
+  onImportFiles: () => void;
+  onRunOcrAll: () => void;
+  onOpenArtifact: (id: string) => void;
+  onOpenEvidenceArtifact: (evidenceId: string) => void;
+  onVerifyIntegrity: () => void;
+  onProviderUpdated: () => Promise<void>;
+  onStatus: (msg: string) => void;
+}): React.JSX.Element {
+  const [caseTitle, setCaseTitle] = useState('');
+  const [caseNumber, setCaseNumber] = useState('');
+  const [caseSens, setCaseSens] = useState<SensitivityLevel>('confidential');
+
+  const [subjName, setSubjName] = useState('');
+  const [subjRole, setSubjRole] = useState('');
+
+  const [benchResult, setBenchResult] = useState<OcrBenchmarkResultDto | null>(null);
+  const [benching, setBenching] = useState(false);
+
+  const [providerKind, setProviderKind] = useState<AiProviderKind>(
+    systemStatus?.providerConfig.providerKind ?? 'deterministicLocal',
+  );
+  const [baseUrl, setBaseUrl] = useState(
+    systemStatus?.providerConfig.baseUrl ?? 'http://127.0.0.1:11434',
+  );
+  const [modelName, setModelName] = useState(
+    systemStatus?.providerConfig.model ?? 'deterministic-rust-v1',
+  );
+  const [allowExternal, setAllowExternal] = useState(
+    systemStatus?.providerConfig.allowExternalForNonRestricted ?? false,
+  );
+  const [apiKey, setApiKey] = useState('');
+
+  async function handleRunBenchmark() {
+    setBenching(true);
+    try {
+      const res = await desktopBridge.runOcrBenchmark(6);
+      setBenchResult(res);
+      onStatus(
+        `OCR benchmark: ${res.avgMsPerPage.toFixed(1)} ms/page (${res.pagesPerSecond.toFixed(1)} p/s)`,
+      );
+    } catch (err) {
+      onStatus(err instanceof Error ? err.message : 'Benchmark unavailable');
+    } finally {
+      setBenching(false);
+    }
+  }
+
+  async function handleSaveProvider(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      await desktopBridge.updateProviderConfig({
+        providerKind,
+        baseUrl,
+        model: modelName,
+        allowExternalForNonRestricted: allowExternal,
+        ...(apiKey.trim() ? { apiKey: apiKey.trim() } : {}),
+      });
+      setApiKey('');
+      await onProviderUpdated();
+      onStatus('AI provider & sensitivity policy updated');
+    } catch (err) {
+      onStatus(err instanceof Error ? err.message : 'Failed to update provider');
+    }
+  }
+
+  return (
+    <ScrollArea className="h-full bg-[var(--console-ground)]">
+      <div className="mx-auto max-w-3xl space-y-6 p-6">
+        {section === 'cases' ? (
+          <>
+            <header className="space-y-1 border-b border-[var(--console-hairline)] pb-3">
+              <h1 className="text-[20px] font-semibold tracking-[-0.02em]">Cases</h1>
+              <p className="text-[13px] text-[var(--console-muted)]">
+                Every query, search, OCR run, and evidence record is scoped to an authorized case.
+              </p>
+            </header>
+
+            <form
+              className="console-panel console-panel-pad grid gap-3 sm:grid-cols-[140px_1fr_150px_auto]"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!caseTitle.trim()) return;
+                void onCreateCase({
+                  number: caseNumber.trim(),
+                  title: caseTitle.trim(),
+                  description: '',
+                  caseType: 'General Investigation',
+                  sensitivity: caseSens,
+                  authorizationScope: 'Local authorized case file',
+                }).then(() => {
+                  setCaseTitle('');
+                  setCaseNumber('');
+                });
+              }}
+            >
+              <Input
+                value={caseNumber}
+                onChange={(e) => setCaseNumber(e.target.value)}
+                placeholder="Case #"
+                aria-label="Case number"
+                className="console-field"
+              />
+              <Input
+                value={caseTitle}
+                onChange={(e) => setCaseTitle(e.target.value)}
+                placeholder="New authorized case title…"
+                aria-label="New case title"
+                className="console-field"
+              />
+              <select
+                value={caseSens}
+                onChange={(e) => setCaseSens(e.target.value as SensitivityLevel)}
+                aria-label="Sensitivity level"
+                className="console-field px-2"
+              >
+                <option value="public">Public</option>
+                <option value="internal">Internal</option>
+                <option value="confidential">Confidential</option>
+                <option value="restricted">Restricted</option>
+              </select>
+              <Button type="submit" size="sm" className="console-action gap-1">
+                <Plus aria-hidden="true" className="size-3.5" />
+                Create
+              </Button>
+            </form>
+
+            <ul className="console-list">
+              {cases.map((c) => (
+                <li key={c.id} className="console-row flex-col items-stretch gap-1 py-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[13px] font-semibold text-[var(--console-ink)]">
+                      {c.title}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {c.isSyntheticDemo ? (
+                        <Badge variant="outline" className="rounded-md text-[10px]">
+                          synthetic demo
+                        </Badge>
+                      ) : null}
+                      <Badge variant="secondary" className="rounded-md text-[10px]">
+                        {c.sensitivity}
+                      </Badge>
+                    </div>
+                  </div>
+                  <p className="console-meta">
+                    {c.number} · {c.authorizationScope}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          </>
+        ) : null}
+
+        {section === 'subjects' ? (
+          <>
+            <header className="space-y-1 border-b border-[var(--console-hairline)] pb-3">
+              <h1 className="text-[20px] font-semibold tracking-[-0.02em]">Case-scoped subjects</h1>
+              <p className="text-[13px] text-[var(--console-muted)]">
+                Scoped strictly to {activeCase?.number ?? 'the active case'}. Never exposed as a
+                global people directory.
+              </p>
+            </header>
+
+            <form
+              className="console-panel console-panel-pad grid gap-3 sm:grid-cols-[1fr_1fr_auto]"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!subjName.trim()) return;
+                void onCreateSubject({
+                  displayName: subjName.trim(),
+                  roleLabel: subjRole.trim() || 'Associated Party',
+                  notes: '',
+                }).then(() => {
+                  setSubjName('');
+                  setSubjRole('');
+                });
+              }}
+            >
+              <Input
+                value={subjName}
+                onChange={(e) => setSubjName(e.target.value)}
+                placeholder="Subject / witness name"
+                aria-label="Subject name"
+                className="console-field"
+              />
+              <Input
+                value={subjRole}
+                onChange={(e) => setSubjRole(e.target.value)}
+                placeholder="Role in case"
+                aria-label="Subject role"
+                className="console-field"
+              />
+              <Button type="submit" size="sm" className="console-action">
+                Add
+              </Button>
+            </form>
+
+            <ul className="console-list">
+              {subjects.map((s) => (
+                <li key={s.id} className="console-row flex-col items-stretch gap-1 py-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[13px] font-medium">{s.displayName}</span>
+                    <Badge variant="outline" className="rounded-md text-[10px]">
+                      {s.verificationStatus}
+                    </Badge>
+                  </div>
+                  <p className="console-meta">{s.roleLabel}</p>
+                  {s.notes ? (
+                    <p className="text-[12px] text-[var(--console-body)]">{s.notes}</p>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          </>
+        ) : null}
+
+        {section === 'evidence' ? (
+          <>
+            <header className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--console-hairline)] pb-3">
+              <div className="space-y-1">
+                <h1 className="text-[20px] font-semibold tracking-[-0.02em]">
+                  Immutable evidence vault
+                </h1>
+                <p className="text-[13px] text-[var(--console-muted)]">
+                  Single-pass BLAKE3 + SHA-256 sealing with read-only content-addressed originals.
+                </p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="console-action gap-1.5"
+                  onClick={onVerifyIntegrity}
+                >
+                  <ShieldCheck aria-hidden="true" className="size-3.5" />
+                  Verify hashes
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="console-action"
+                  onClick={onRunOcrAll}
+                >
+                  Run batch OCR
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  className="console-action gap-1.5"
+                  onClick={onImportFiles}
+                >
+                  <UploadSimple aria-hidden="true" className="size-3.5" />
+                  Import files
+                </Button>
+              </div>
+            </header>
+
+            <ul className="console-list">
+              {evidence.map((item) => (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    onClick={() => onOpenEvidenceArtifact(item.id)}
+                    className="console-row flex-col items-stretch gap-1 py-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[13px] font-medium text-[var(--console-ink)]">
+                        {item.originalFilename}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <Badge variant="outline" className="rounded-md text-[10px]">
+                          {item.mediaKind}
+                        </Badge>
+                        <Badge variant="secondary" className="rounded-md text-[10px]">
+                          ocr: {item.ocrStatus}
+                        </Badge>
+                      </div>
+                    </div>
+                    <p className="console-meta">
+                      {formatBytes(item.byteSize)} · BLAKE3 {shortHash(item.blake3Hex)} · SHA-256{' '}
+                      {shortHash(item.sha256Hex)}
+                    </p>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </>
+        ) : null}
+
+        {section === 'activity' ? (
+          <>
+            <header className="space-y-1 border-b border-[var(--console-hairline)] pb-3">
+              <h1 className="text-[20px] font-semibold tracking-[-0.02em]">Activity & audit log</h1>
+              <p className="text-[13px] text-[var(--console-muted)]">
+                Hash-chained record of evidence access, OCR runs, integrity checks, and AI policy
+                decisions.
+              </p>
+            </header>
+            <ul className="console-list">
+              {audit.map((a) => (
+                <li key={a.id} className="console-row flex-col items-stretch gap-1 py-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[13px] font-medium">{a.action}</span>
+                    <Badge variant="outline" className="rounded-md text-[10px]">
+                      {a.outcome}
+                    </Badge>
+                  </div>
+                  <p className="console-meta">
+                    #{a.seq} · {a.actor} · {a.resource} · {shortHash(a.recordHash)}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          </>
+        ) : null}
+
+        {section === 'workspaces' || section === 'library' ? (
+          <>
+            <header className="space-y-1 border-b border-[var(--console-hairline)] pb-3">
+              <h1 className="text-[20px] font-semibold tracking-[-0.02em]">
+                {section === 'workspaces' ? 'Workspaces & artifacts' : 'Case library'}
+              </h1>
+              <p className="text-[13px] text-[var(--console-muted)]">
+                Reopen any persisted OCR inspector, Photo Lab, custody vault, or media probe tab.
+              </p>
+            </header>
+            <ul className="console-list">
+              {artifacts.length === 0 ? (
+                <li className="py-4 text-[13px] text-[var(--console-muted)]">
+                  No saved artifacts yet. Ask the assistant to inspect evidence to create one.
+                </li>
+              ) : (
+                artifacts.map((art) => (
+                  <li key={art.id}>
+                    <button
+                      type="button"
+                      onClick={() => onOpenArtifact(art.id)}
+                      className="console-row justify-between py-2.5"
+                    >
+                      <span className="text-[13px] font-medium">{art.title}</span>
+                      <Badge variant="outline" className="rounded-md text-[10px]">
+                        {art.kind}
+                      </Badge>
+                    </button>
+                  </li>
+                ))
+              )}
+            </ul>
+          </>
+        ) : null}
+
+        {section === 'sources' ? (
+          <>
+            <header className="space-y-1 border-b border-[var(--console-hairline)] pb-3">
+              <h1 className="text-[20px] font-semibold tracking-[-0.02em]">Authorized sources</h1>
+              <p className="text-[13px] text-[var(--console-muted)]">
+                External public-record connectors (NamUs, PACER, SEC EDGAR, GIS) are queued for
+                Phase 4. No fabricated endpoints are enabled.
+              </p>
+            </header>
+            <div className="console-panel console-panel-pad space-y-2 text-[13px] text-[var(--console-body)]">
+              <p className="font-medium text-[var(--console-ink)]">Active local sources</p>
+              <ul className="list-disc space-y-1 pl-5">
+                <li>Content-addressed local Evidence Vault (read-only originals)</li>
+                <li>SQLite WAL case database with SHA-256 hash-chained custody & audit tables</li>
+                <li>Tantivy full-text index scoped by case authorization</li>
+              </ul>
+            </div>
+          </>
+        ) : null}
+
+        {section === 'connections' ? (
+          <>
+            <header className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--console-hairline)] pb-3">
+              <div className="space-y-1">
+                <h1 className="text-[20px] font-semibold tracking-[-0.02em]">
+                  Engines & connections
+                </h1>
+                <p className="text-[13px] text-[var(--console-muted)]">
+                  Hardware-aware local OCR backends, FFmpeg/FFprobe availability, and live measured
+                  benchmarks.
+                </p>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                className="console-action gap-1.5"
+                disabled={benching}
+                onClick={handleRunBenchmark}
+              >
+                <Gauge aria-hidden="true" className="size-3.5" />
+                {benching ? 'Running…' : 'Run OCR benchmark'}
+              </Button>
+            </header>
+
+            {systemStatus ? (
+              <div className="space-y-4">
+                <div className="console-metric-strip">
+                  <div className="console-metric-cell">
+                    <span className="console-meta">Runtime</span>
+                    <span className="text-[13px] font-semibold">{systemStatus.runtime}</span>
+                  </div>
+                  <div className="console-metric-cell">
+                    <span className="console-meta">OS / Threads</span>
+                    <span className="text-[13px] font-semibold">
+                      {systemStatus.os} · {systemStatus.cpuThreads} cores
+                    </span>
+                  </div>
+                  <div className="console-metric-cell">
+                    <span className="console-meta">FFprobe</span>
+                    <span className="text-[13px] font-semibold">
+                      {systemStatus.mediaTools.ffprobeAvailable ? 'Available' : 'Missing'}
+                    </span>
+                  </div>
+                  <div className="console-metric-cell">
+                    <span className="console-meta">FFmpeg</span>
+                    <span className="text-[13px] font-semibold">
+                      {systemStatus.mediaTools.ffmpegAvailable ? 'Available' : 'Missing'}
+                    </span>
+                  </div>
+                </div>
+
+                {benchResult ? (
+                  <div className="console-panel console-panel-pad space-y-2">
+                    <div className="flex items-center gap-2">
+                      <Cpu aria-hidden="true" className="size-4 text-[var(--console-activity)]" />
+                      <span className="text-[13px] font-semibold">
+                        Measured OCR benchmark ({benchResult.engine})
+                      </span>
+                    </div>
+                    <p className="console-meta">
+                      {benchResult.pagesProcessed} pages · {benchResult.totalMs} ms total ·{' '}
+                      {benchResult.avgMsPerPage.toFixed(2)} ms/page ·{' '}
+                      {benchResult.pagesPerSecond.toFixed(2)} pages/sec · recall{' '}
+                      {benchResult.tokenRecallPct.toFixed(1)}%
+                    </p>
+                  </div>
+                ) : null}
+
+                <section className="space-y-2">
+                  <h2 className="text-[13px] font-semibold">OCR backends</h2>
+                  <ul className="console-list">
+                    {systemStatus.ocrEngines.map((eng) => (
+                      <li key={eng.id} className="console-row flex-col items-stretch gap-1 py-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[13px] font-medium">{eng.name}</span>
+                          <Badge
+                            variant={eng.available ? 'secondary' : 'outline'}
+                            className="rounded-md text-[10px]"
+                          >
+                            {eng.available ? 'ready' : 'unavailable'}
+                          </Badge>
+                        </div>
+                        <p className="console-meta">{eng.detail}</p>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              </div>
+            ) : null}
+          </>
+        ) : null}
+
+        {section === 'settings' ? (
+          <>
+            <header className="space-y-1 border-b border-[var(--console-hairline)] pb-3">
+              <h1 className="text-[20px] font-semibold tracking-[-0.02em]">Settings & AI policy</h1>
+              <p className="text-[13px] text-[var(--console-muted)]">
+                Provider-independent routing. Restricted and biometricRestricted evidence is blocked
+                from leaving this workstation.
+              </p>
+            </header>
+
+            <form
+              onSubmit={handleSaveProvider}
+              className="console-panel console-panel-pad space-y-4"
+            >
+              <label className="block space-y-1 text-[12px]">
+                <span className="font-medium text-[var(--console-ink)]">AI provider</span>
+                <select
+                  value={providerKind}
+                  onChange={(e) => setProviderKind(e.target.value as AiProviderKind)}
+                  className="console-field h-9 w-full px-2"
+                >
+                  <option value="deterministicLocal">
+                    Deterministic Rust Engine (Local, offline)
+                  </option>
+                  <option value="ollama">Ollama (Localhost)</option>
+                  <option value="openAiCompatible">OpenAI-compatible endpoint</option>
+                  <option value="anthropic">Anthropic API</option>
+                </select>
+              </label>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1 text-[12px]">
+                  <label
+                    htmlFor="provider-base-url"
+                    className="block font-medium text-[var(--console-ink)]"
+                  >
+                    Base URL
+                  </label>
+                  <Input
+                    id="provider-base-url"
+                    value={baseUrl}
+                    onChange={(e) => setBaseUrl(e.target.value)}
+                    className="console-field h-9"
+                  />
+                </div>
+                <div className="space-y-1 text-[12px]">
+                  <label
+                    htmlFor="provider-model"
+                    className="block font-medium text-[var(--console-ink)]"
+                  >
+                    Model
+                  </label>
+                  <Input
+                    id="provider-model"
+                    value={modelName}
+                    onChange={(e) => setModelName(e.target.value)}
+                    className="console-field h-9"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1 text-[12px]">
+                <label
+                  htmlFor="provider-api-key"
+                  className="block font-medium text-[var(--console-ink)]"
+                >
+                  API key (kept in memory only — never logged)
+                </label>
+                <Input
+                  id="provider-api-key"
+                  type="password"
+                  value={apiKey}
+                  onChange={(e) => setApiKey(e.target.value)}
+                  placeholder={
+                    systemStatus?.providerConfig.hasApiKey ? 'Configured in session' : 'Optional'
+                  }
+                  className="console-field h-9"
+                />
+              </div>
+
+              <label className="flex items-start gap-2.5 text-[12px] text-[var(--console-body)]">
+                <input
+                  type="checkbox"
+                  checked={allowExternal}
+                  onChange={(e) => setAllowExternal(e.target.checked)}
+                  className="mt-0.5 accent-[var(--console-offence)]"
+                />
+                <span>
+                  Allow external AI providers for public/internal/confidential excerpts only
+                  (Restricted & BiometricRestricted stay strictly local).
+                </span>
+              </label>
+
+              <Button type="submit" size="sm" className="console-action">
+                Save provider settings
+              </Button>
+            </form>
+          </>
+        ) : null}
+      </div>
+    </ScrollArea>
+  );
+}

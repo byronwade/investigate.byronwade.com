@@ -28,6 +28,7 @@ export default defineConfig({
       ...process.env,
       PORT: String(port),
       WRANGLER_SEND_METRICS: 'false',
+      HOST: '127.0.0.1',
       NODE_ENV: 'production',
       VITE_APP_NAME: 'Investigate',
       VITE_APP_URL: baseURL,

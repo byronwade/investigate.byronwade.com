@@ -9,7 +9,9 @@ const startupBudgets = [
 ];
 
 for (const { path, kib } of startupBudgets) {
-  test(`${path} hydrates within the startup budget without any Paper chunks`, async ({ page }) => {
+  test(`${path} hydrates within the startup budget without loading Paper or workspace chunks`, async ({
+    page,
+  }) => {
     const response = await page.goto(path);
     expect(response?.status()).toBe(200);
     await expect(page.getByRole('button', { name: /Switch to .* theme/ })).toBeEnabled();
@@ -26,12 +28,12 @@ for (const { path, kib } of startupBudgets) {
       }
       return {
         bytes,
-        archive: resources
-          .filter((entry) => entry.name.includes('/assets/paper/'))
+        deferred: resources
+          .filter((entry) => /\/assets\/(?:paper|workspace)\//.test(entry.name))
           .map((entry) => entry.name),
       };
     });
-    expect(startup.archive).toEqual([]);
+    expect(startup.deferred).toEqual([]);
     expect(startup.bytes).toBeGreaterThan(0);
     expect(startup.bytes).toBeLessThanOrEqual(kib * 1024);
   });
@@ -74,4 +76,21 @@ test('console intake actions confirm with status feedback', async ({ page }) => 
   await page.goto('/console/intake');
   await page.getByRole('button', { name: /^Decline$/i }).click();
   await expect(page.getByRole('status')).toContainText(/Declined/i);
+});
+
+test('workspace conversational harness renders and opens dynamic artifact tabs', async ({
+  page,
+}) => {
+  await page.goto('/workspace');
+  await expect(page.getByRole('region', { name: 'Dynamic artifact runtime' })).toHaveCSS(
+    'border-left-width',
+    '0px',
+  );
+  await expect(page.getByRole('heading', { name: /Northridge Harbor/i })).toBeVisible();
+  await expect(page.getByRole('tab', { name: /OCR · pier4_gate_manifest/i })).toBeVisible();
+  await page
+    .getByRole('textbox', { name: /Investigative objective/i })
+    .fill('verify integrity hashes');
+  await page.getByRole('button', { name: /^Run$/i }).click();
+  await expect(page.getByRole('tab', { name: /Custody & Integrity/i })).toBeVisible();
 });

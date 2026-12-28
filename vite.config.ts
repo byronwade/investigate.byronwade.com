@@ -44,6 +44,11 @@ export default defineConfig(({ mode }) => ({
                   name: 'public-icons',
                   test: /[\\/]@phosphor-icons[\\/]react[\\/]dist[\\/](?:defs|csr)[\\/](?:ArrowRight|ArrowUpRight|Sun|Moon|MapTrifold|Users|Folder|SquaresFour|Tray)\./,
                 },
+                // Share only the refresh icon between Foundation and the workspace.
+                {
+                  name: 'refresh-icon',
+                  test: /[\\/]@phosphor-icons[\\/]react[\\/]dist[\\/](?:defs|csr)[\\/]ArrowClockwise\./,
+                },
                 {
                   name: 'console-icons',
                   test: /[\\/]@phosphor-icons[\\/]react[\\/]dist[\\/](?:defs|csr)[\\/]/,
@@ -51,11 +56,17 @@ export default defineConfig(({ mode }) => ({
                 },
               ],
             },
-            // Only the exact Paper artboards are excluded from the working-app JS budget.
-            chunkFileNames: ({ facadeModuleId }) =>
-              facadeModuleId?.replaceAll('\\', '/').includes('/src/features/console/screens/paper/')
-                ? 'assets/paper/[name]-[hash].js'
-                : 'assets/[name]-[hash].js',
+            // Keep each deferred budget tied to the source, even when route slugs overlap.
+            chunkFileNames: ({ facadeModuleId }) => {
+              const source = facadeModuleId?.replaceAll('\\', '/');
+              if (source?.includes('/src/features/console/screens/paper/')) {
+                return 'assets/paper/[name]-[hash].js';
+              }
+              if (source?.endsWith('/src/features/workspace/workspace-shell.tsx')) {
+                return 'assets/workspace/[name]-[hash].js';
+              }
+              return 'assets/[name]-[hash].js';
+            },
           },
         },
       },
@@ -66,7 +77,7 @@ export default defineConfig(({ mode }) => ({
     nitro({
       ...(mode === 'node'
         ? { preset: 'node_server' }
-        : process.env.VERCEL
+        : process.env.VERCEL || process.env.NITRO_PRESET
           ? {}
           : { preset: 'cloudflare_module', minify: true, cloudflare: { deployConfig: false } }),
       rollupConfig: { external: [/^@sentry\//] },

@@ -348,6 +348,14 @@ a.console-queue:hover { background: var(--selected); }
   font-size: 13px;
   white-space: nowrap;
 }
+.console-filter.workspace-prompt {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+  border-radius: var(--radius-md);
+  padding-block: var(--space-2);
+}
 .console-filter:hover { background: var(--tint); }
 .console-filter[aria-pressed='true'] {
   background: var(--selected);

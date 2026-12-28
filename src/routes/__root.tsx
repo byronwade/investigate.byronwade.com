@@ -66,15 +66,18 @@ function RootDocument({ children }: { children: ReactNode }) {
 }
 
 function RootComponent() {
-  const isConsole = useRouterState({
-    select: ({ location }) =>
-      location.pathname === '/console' || location.pathname.startsWith('/console/'),
+  const hasOwnShell = useRouterState({
+    select: ({ location: { pathname } }) =>
+      pathname === '/console' ||
+      pathname.startsWith('/console/') ||
+      pathname === '/workspace' ||
+      pathname.startsWith('/workspace/'),
   });
 
   return (
     <>
       <FocusOnNavigate />
-      {isConsole ? (
+      {hasOwnShell ? (
         <Outlet />
       ) : (
         <>
